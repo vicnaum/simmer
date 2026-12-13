@@ -1,0 +1,342 @@
+import { expect, test } from 'vitest'
+import { append, apply, receive, reveal, useStore } from './store'
+import { organize, type SessionFold } from './layout'
+import type { Snapshot, Session } from './types'
+const row = (key: string, fields: Partial<Session> = {}) =>
+  ({
+    key,
+    sid: key,
+    cwd: '/project',
+    state: 'active',
+    role: 'session',
+    running: true,
+    status: 'idle',
+    ...fields,
+  }) as Session
+function snapshot(): Snapshot {
+  const sessions = {
+    parent: row('parent'),
+    worker: row('worker', { parent: 'parent', role: 'worker', cwd: '/project/tree' }),
+  }
+  const projects = Object.fromEntries(
+    Object.values(sessions).map((s) => [
+      s.cwd,
+      { cwd: s.cwd, short: s.cwd, name: s.cwd, folder: s.cwd, last: 0, sessions: [s.key] },
+    ]),
+  )
+  return {
+    projects,
+    order: Object.keys(projects),
+    sessions,
+    dialogs: [],
+    usage: {},
+    warnings: [],
+    totals: { running: 2 },
+    codex: true,
+    codex_models: [],
+    days: 3650,
+    now: Date.now() / 1000,
+  }
+}
+test('only changed rows get new references, null deletes, nested values replace', () => {
+  const data = snapshot()
+  const next = apply(data, { sessions: { parent: { agent: null, ctx: 123 } }, usage: { claude: null } })
+  expect(next.sessions.worker).toBe(data.sessions.worker)
+  expect(next.sessions.parent).not.toBe(data.sessions.parent)
+  expect(next.sessions.parent.agent).toBeNull()
+  expect(next.projects).toBe(data.projects)
+  expect(apply(next, { sessions: { worker: null } }).sessions.worker).toBeUndefined()
+})
+test('patch preserves pending overlay and skips layout work for text changes', () => {
+  receive('snapshot', snapshot())
+  const previous = useStore.getState()
+  useStore.setState({ optimistic: { sessions: { parent: { title: 'pending' } } } })
+  receive('patch', { sessions: { parent: { title: 'old', last_prompt: 'p' } } })
+  const next = useStore.getState()
+  expect(next.layoutRevision).toBe(previous.layoutRevision)
+  expect(next.data?.sessions.parent.title).toBe('pending')
+  expect(next.server?.sessions.parent.title).toBe('old')
+  useStore.setState({ optimistic: {} })
+})
+test('nested worktree, archived parent release and search', () => {
+  const data = snapshot()
+  expect(organize(data, false, '').kids.get('parent')).toEqual([data.sessions.worker])
+  data.sessions.worker.last_prompt = 'match'
+  const search = organize(data, false, 'match')
+  expect(search.open[0].top).toEqual([data.sessions.parent])
+  expect(search.kids.get('parent')).toEqual([data.sessions.worker])
+  data.sessions.parent.running = false
+  data.sessions.parent.state = 'done'
+  expect(organize(data, false, '').kids.get('parent')).toBeUndefined()
+})
+test('incremental windows retain history, errors keep cursor, rewind invalidates earlier requests', () => {
+  const row = { k: 'text', pos: 1, text: 'hi', ts: 0 }
+  const first = append(undefined, { rows: [row], start: 42, end: 'a:1' })
+  const second = append(first, { rows: [row], start: null, end: 'a:2' })
+  expect(second.rows).toHaveLength(2)
+  expect(second.start).toBe(42)
+  const failed = append(second, { error: 'retry' })
+  expect(failed.end).toBe('a:2')
+  const replacement = append(failed, { rows: [], start: 0, end: 'b:1', replace: true })
+  expect(replacement.error).toBeUndefined()
+  expect(replacement.generation).toBeGreaterThan(first.generation)
+  expect(replacement.rows).toHaveLength(0)
+})
+
+import { plan, changes, updatePlan, type Settings } from './plan'
+import { rank } from './layout'
+test('folded workers keep counts without row entries', () => {
+  const data = snapshot()
+  const prefs = { ...useStore.getState().prefs, projectClosed: {} }
+  const settings = { query: '', prefs, expansion: { workers: { parent: false }, stopped: {} } }
+  data.sessions.worker.running = false
+  const open = plan(data, settings)
+  expect(open.groups['/project'].top).toMatchObject([{ branch: 'parent', count: 1, open: false }])
+  expect(open.badges['/project'].idle).toBe(1)
+  data.sessions.worker.warm_until = Date.now() / 1000 + 60
+  const next = plan(data, settings)
+  const merged = updatePlan(open, changes(open, next))
+  expect(merged.groups).toBe(open.groups)
+  expect(merged.roots).toBe(open.roots)
+  expect(merged.badges).toEqual(next.badges)
+})
+test('running rank uses start time and stopped rank tracks recent activity', () => {
+  const r = row('a', { started_at: 1, last_activity: 120 })
+  const compare = (s: Session) => rank(s, false)
+  expect(compare({ ...r, req_sent: 80, last_activity: 181 })).toBe(compare(r))
+  r.running = false
+  expect(compare({ ...r, last_activity: 180 })).not.toBe(compare(r))
+})
+import { display } from './store'
+test('pending relocation preserves other changes to the same projects', () => {
+  const data = snapshot()
+  data.sessions.new = row('new')
+  data.projects['/project'].sessions.push('new')
+  const moved = display(data, { sessions: { parent: { cwd: '/project/tree' } } })
+  expect(moved.projects['/project'].sessions).toEqual(['new'])
+  expect(moved.projects['/project/tree'].sessions).toEqual(['parent', 'worker'])
+  expect(data.projects['/project'].sessions).toEqual(['parent', 'new'])
+})
+
+test('Working shows turns, background tasks and the parents of working workers, nothing idle', () => {
+  const data = snapshot()
+  const prefs = { ...useStore.getState().prefs, onlyWorking: true }
+  const settings = { query: '', prefs, expansion: { workers: {}, stopped: {} } }
+  const base = { running: true, status: 'idle', pending: [] }
+  Object.assign(data.sessions.parent, base)
+  Object.assign(data.sessions.worker, base)
+  expect(plan(data, settings).groups['/project']).toBeUndefined()
+  data.sessions.worker.status = 'busy'
+  expect(plan(data, settings).groups['/project'].top).toMatchObject([
+    { branch: 'parent', count: 1, busy: 1, open: true },
+    { branch: 'worker', kid: true },
+  ])
+  data.sessions.worker.status = 'idle'
+  data.sessions.parent.pending = ['Bash "build"']
+  expect(plan(data, settings).groups['/project'].top).toMatchObject([{ branch: 'parent', count: 0 }])
+})
+
+function browseSettings(data: Snapshot, collapse = false): Settings {
+  return {
+    query: '',
+    prefs: {
+      onlyWorking: false,
+      allProjects: true,
+      sessionFolds: {},
+      projectClosed: Object.fromEntries(Object.keys(data.projects).map((path) => [path, collapse])),
+    },
+    expansion: { workers: {}, stopped: {} },
+  }
+}
+function browsable(data: Snapshot, collapse = false) {
+  return plan(data, browseSettings(data, collapse))
+}
+function listedRows(sidebar: ReturnType<typeof browsable>) {
+  return [
+    ...sidebar.roots.needs,
+    ...Object.values(sidebar.groups).flatMap((group) => [...group.top, ...group.folds.flatMap((fold) => fold.rows)]),
+  ].flatMap((entry) => 'branch' in entry ? [entry.branch] : [])
+}
+
+test('each project appears once across open, recent, other and nested projects', () => {
+  const data = snapshot()
+  const main = data.projects['/project']
+  main.starred = true
+  const recent = '/recent'
+  data.projects[recent] = { ...main, cwd: recent, sessions: ['recent'], starred: false }
+  data.sessions.recent = row('recent', { cwd: recent, running: false, last_activity: Date.now() / 1000 })
+  const other = '/project/old'
+  data.projects[other] = { ...main, cwd: other, sessions: [], starred: false, archived: true }
+  data.order = ['/project', '/project/tree', recent, other, '/project']
+  const result = browsable(data)
+  const paths = [
+    ...result.roots.open, ...result.roots.recent, ...result.roots.rest,
+    ...Object.values(result.groups).flatMap((group) => group.children),
+  ]
+  expect(paths.sort()).toEqual(['/project', '/project/old', '/project/tree', '/recent'])
+  // '/project/tree' only holds a worker, which is listed under its lead in '/project'.
+  expect(result.roots.restCount).toBe(2)
+})
+test('a running worker is represented in the collapsed summary of its parent', () => {
+  const data = snapshot()
+  data.projects['/project'].archived = true
+  data.projects['/project/tree'].archived = true
+  data.sessions.parent.running = false
+  data.sessions.worker.state = 'done'
+  data.sessions.worker.status = 'busy'
+  const result = browsable(data)
+  expect(result.groups['/project'].closed).toBe(false)
+  expect(result.groups['/project'].top).toMatchObject([
+    { branch: 'parent', count: 1, busy: 1, need: 0, open: false, foldable: true },
+  ])
+  expect(listedRows(result)).toEqual(['parent'])
+})
+test('waiting worker appears once in Needs you, using both dialog and status signals', () => {
+  const data = snapshot()
+  data.sessions.worker.agent_only = true
+  data.sessions.parent.status = 'waiting'
+  data.dialogs.push({ id: 'dialog', sid: 'worker' } as Snapshot['dialogs'][number])
+  const result = browsable(data)
+  expect(result.roots.needs.map((entry) => 'branch' in entry && entry.branch)).toEqual(['parent', 'worker'])
+  expect(listedRows(result)).toEqual(['parent', 'worker'])
+})
+test('stopped agent-only rows stay hidden, including when starred', () => {
+  const data = snapshot()
+  Object.assign(data.sessions.worker, { running: false, agent_only: true, kept: true })
+  expect(listedRows(browsable(data))).toEqual(['parent'])
+})
+test('recent own session is listed under Recent after it stops', () => {
+  const data = snapshot()
+  data.sessions.worker.running = false
+  data.sessions.parent.last_activity = Date.now() / 1000
+  expect(browsable(data).roots.open).toContain('/project')
+  data.sessions.parent.running = false
+  const stopped = browsable(data)
+  expect(stopped.roots.recent).toContain('/project')
+  expect(stopped.groups['/project'].closed).toBe(false)
+  expect(stopped.groups['/project'].folds).toMatchObject([{ kind: 'recent', count: 1, open: false, rows: [] }])
+  expect(listedRows(stopped)).not.toContain('parent')
+})
+
+test('opening a worker list shows running workers first, keeps stopped workers folded, and counts waiting workers', () => {
+  const data = snapshot()
+  data.sessions.waiting = row('waiting', { parent: 'parent', role: 'worker', status: 'waiting' })
+  data.sessions.stopped = row('stopped', {
+    parent: 'parent', role: 'worker', running: false, last_activity: Date.now() / 1000,
+  })
+  data.sessions.worker.status = 'busy'
+  data.projects['/project'].sessions.push('waiting', 'stopped')
+  const prefs = { ...useStore.getState().prefs, onlyWorking: false }
+  const settings = { query: '', prefs, expansion: { workers: { parent: true }, stopped: {} } }
+  const expanded = plan(data, settings)
+  expect(expanded.groups['/project'].top).toMatchObject([
+    { branch: 'parent', count: 3, busy: 1, need: 1, open: true, foldable: true },
+    { branch: 'worker', kid: true },
+    { parent: 'parent', stopped: 1, open: false },
+  ])
+  expect(listedRows(expanded)).toEqual(['waiting', 'parent', 'worker'])
+  expect(listedRows(plan(data, { ...settings, expansion: { ...settings.expansion, stopped: { parent: true } } })))
+    .toEqual(['waiting', 'parent', 'worker', 'stopped'])
+})
+
+function stoppedSessions(data: Snapshot) {
+  const now = Date.now() / 1000
+  const rows = [
+    row('starred', { kept: true, running: false }),
+    row('recent', { last_activity: now, running: false }),
+    row('older', { last_activity: now - 7 * 86400, running: false, title: 'Find my older session' }),
+    row('archived', { state: 'done', running: false }),
+  ]
+  for (const s of rows) {
+    data.sessions[s.key] = s
+    data.projects[s.cwd].sessions.push(s.key)
+  }
+  return data
+}
+
+test('recent, older and archived folds are closed by default and open independently', () => {
+  const data = stoppedSessions(snapshot())
+  data.sessions.parent.running = false
+  data.sessions.worker.running = false
+  const settings = browseSettings(data)
+  // Browsers upgraded from the combined fold can still have this saved preference.
+  Object.assign(settings.prefs, { more: ['/project'] })
+  const defaultView = plan(data, settings)
+  expect(listedRows(defaultView)).toEqual([])
+  expect(defaultView.groups['/project'].folds.map(({ kind, open }) => [kind, open]))
+    .toEqual([['recent', false], ['older', false], ['archived', false]])
+  function open(...kinds: SessionFold[]) {
+    return listedRows(plan(data, { ...settings, prefs: { ...settings.prefs, sessionFolds: { '/project': kinds } } }))
+  }
+  expect(open('recent')).toEqual(['starred', 'recent'])
+  expect(open('older')).toContain('older')
+  expect(open('older')).not.toContain('archived')
+  expect(open('archived')).toEqual(['archived'])
+  expect(open('archived', 'recent')).toEqual(['starred', 'recent', 'archived'])
+})
+
+test('running and waiting rows never enter stopped folds, even in archived projects', () => {
+  const data = stoppedSessions(snapshot())
+  data.sessions.parent.state = 'done'
+  data.sessions.recent.status = 'waiting'
+  data.projects['/project'].archived = true
+  const result = browsable(data)
+  expect(result.groups['/project'].closed).toBe(false)
+  expect(result.groups['/project'].top).toMatchObject([{ branch: 'parent' }])
+  expect(listedRows(result)).toEqual(['recent', 'parent'])
+  expect(result.groups['/project'].folds.find((fold) => fold.kind === 'archived')?.count).toBe(1)
+})
+
+test('a selected older or archived session stays visible through every closed session fold', () => {
+  const data = stoppedSessions(snapshot())
+  for (const s of Object.values(data.sessions)) s.running = false
+  const settings = browseSettings(data)
+  settings.prefs.allProjects = false
+  for (const selected of ['older', 'archived', 'worker']) {
+    const result = plan(data, { ...settings, selected })
+    expect(result.roots.recent).toContain('/project')
+    expect(result.groups['/project'].closed).toBe(false)
+    expect(listedRows(result)).toEqual(selected === 'worker' ? ['parent', 'worker'] : [selected])
+    expect(result.groups['/project'].folds.some((fold) => fold.open)).toBe(false)
+  }
+})
+
+test('search and Working show matches independently of project and session folds', () => {
+  const data = stoppedSessions(snapshot())
+  data.sessions.parent.pending = ['A shell command']
+  const settings = browseSettings(data, true)
+  const search = plan(data, { ...settings, query: 'Find my older session' })
+  expect(listedRows(search)).toEqual(['older'])
+  expect(search.groups['/project'].folds).toEqual([])
+  const working = plan(data, { ...settings, prefs: { ...settings.prefs, onlyWorking: true } })
+  expect(listedRows(working)).toEqual(['parent'])
+  expect(working.groups['/project'].folds).toEqual([])
+})
+
+test('a worker in another folder counts only in the project of its lead', () => {
+  const data = snapshot()
+  data.sessions.worker.status = 'busy'
+  data.sessions.worker.cwd = '/project/tree'
+  const result = plan(data, browseSettings(data, false))
+  expect(result.badges['/project']).toMatchObject({ busy: 1, idle: 1 })
+  expect(result.badges['/project/tree']).toMatchObject({ busy: 0, idle: 0 })
+})
+
+test('a project with a running or selected session collapses and keeps its counts', () => {
+  const data = snapshot()
+  const result = plan(data, { ...browseSettings(data, true), selected: 'parent' })
+  expect(result.roots.open).toEqual(['/project'])
+  expect(result.groups['/project'].closed).toBe(true)
+  expect(listedRows(result)).toEqual([])
+  expect(result.badges['/project'].idle).toBe(2)
+})
+
+test('opening a session unfolds its project and those around it, and no other', () => {
+  const data = snapshot()
+  const projectClosed = { '/project': true, '/project/tree': true, '/projects': true, '/other': true }
+  useStore.setState((s) => ({ data, prefs: { ...s.prefs, projectClosed } }))
+  reveal(data.sessions.worker)
+  expect(useStore.getState().prefs.projectClosed).toEqual({
+    '/project': false, '/project/tree': false, '/projects': true, '/other': true,
+  })
+})

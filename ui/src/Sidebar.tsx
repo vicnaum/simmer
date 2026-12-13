@@ -1,0 +1,506 @@
+import { Name } from './Menus'
+import { startNew, menu, projectAction, toggleSessionFold } from './controls'
+import { dragHandlers } from './drag'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { preferences, useStore } from './store'
+import { working, sessionFoldNames, type Order } from './layout'
+import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace } from './format'
+import { Chev, drawer, resize, useClock } from './common'
+import { SearchResults } from './SearchResults'
+import { SessionRow } from './Row'
+import type { Entry } from './plan'
+import { useLayoutWorker } from './useLayoutWorker'
+
+const Stats = memo(function Stats() {
+  const data = useStore((s) => s.data)
+  const error = useStore((s) => s.error)
+  const onlyWorking = useStore((s) => s.prefs.onlyWorking)
+  const counts = useMemo(() => {
+    let busy = 0, open = 0
+    for (const row of Object.values(data?.sessions || {})) {
+      if (working(row)) busy++
+      if (row.running) open++
+    }
+    return { busy, open }
+  }, [data?.sessions])
+  if (error) return <span className="stats" role="alert">{error}</span>
+  if (!data) return null
+  return (
+    <span className="stats" id="stats">
+      <button
+        className="working-toggle"
+        aria-pressed={onlyWorking}
+        data-tip={onlyWorking ? 'Show all sessions again' : 'Show only ongoing work and what needs you'}
+        onClick={() => {
+          if (!onlyWorking && useStore.getState().query) useStore.setState({ query: '' })
+          preferences({ onlyWorking: !onlyWorking })
+        }}
+      >
+        {counts.busy} working{onlyWorking ? ' ×' : ''}
+      </button>
+      {' · '}
+      <span data-tip="Sessions open in the background or in a terminal">{counts.open} open</span>
+    </span>
+  )
+})
+function Usage() {
+  const selected = useStore((st) => st.selected)
+  const enabled = useStore((st) => st.data?.usage_period)
+  const Tag = enabled ? 'a' : 'div'
+  const meters = useStore((s) => s.data?.usage)
+  const time = useClock(30000)
+  return (
+    <div className="usage" id="usage">
+      {meters &&
+        ['Claude', 'Codex'].map((name) => {
+          const meter = meters[name.toLowerCase()]
+          const url = '#usage/' + name.toLowerCase()
+          const link = enabled
+            ? {
+                href: url,
+                'aria-current': selected === url.slice(1) ? ('page' as const) : undefined,
+                onClick: (e: React.MouseEvent) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey) return
+                  e.preventDefault()
+                  if (location.hash !== url) history.pushState({ usageBack: location.hash }, '', url)
+                  window.dispatchEvent(new HashChangeEvent('hashchange'))
+                },
+              }
+            : {}
+          if (meter?.week == null)
+            return (
+              <Tag {...link} key={name} className="urow">
+                <span className="un">{name}</span>
+                <span className="hint">no data yet</span>
+              </Tag>
+            )
+          const pct = Math.round(meter.week),
+            resets = meter.resets
+          const pace = weeklyPace(meter.week, resets, time)
+          const credits = meter.reset_credits || 0
+          return (
+            <Fragment key={name}>
+              <Tag
+                {...link}
+                className="urow"
+                data-tip={enabled ? 'Open ' + name + ' weekly usage report' : 'Weekly plan usage'}
+              >
+                <span className="un">{name}</span>
+                <span className="ubar" data-tip={pct + '% of the weekly plan used'}>
+                  <i className={lvl(pct)} style={{ width: pct + '%' }} />
+                </span>
+                <span className="up">{pct}%</span>
+                {pace != null && (
+                  <span data-tip="Usage pace compared to elapsed time in the weekly period" className={'pace ' + (pace > 1.25 ? 'red' : pace > 1 ? 'yellow' : 'green')}>
+                    ×{pace.toFixed(2)}
+                  </span>
+                )}
+              </Tag>
+              <div className="usub">
+                resets in {resets ? dur(resets - time) : '?'}
+                {credits > 0 && (
+                  <>
+                    {' '}
+                    · {credits} reset{credits > 1 ? 's' : ''}
+                    {meter.next_credit_expires
+                      ? ' (1 expires in ' + dur(meter.next_credit_expires - time) + ')'
+                      : ''}
+                  </>
+                )}
+              </div>
+            </Fragment>
+          )
+        })}
+    </div>
+  )
+}
+function Shortest({ times }: { times: string }) {
+  const time = useClock(),
+    until = Math.min(
+      ...times
+        .split(',')
+        .map(Number)
+        .filter((n) => n > time),
+    )
+  return Number.isFinite(until) ? (
+    <span className="pst warmt" data-tip="shortest warm cache in this project">
+      {mmss(until - time)}
+    </span>
+  ) : null
+}
+const Header = memo(function Header({
+  path, closed, shown, folded,
+}: { path: string; closed: boolean; shown: number; folded: number }) {
+  const p = useStore((s) => s.data?.projects[path])
+  const starring = useStore((st) => st.busy['starred:' + path])
+  const archiving = useStore((st) => st.busy['archived:' + path])
+  const badge = useStore((s) => s.sidebar.badges[path])
+  if (!p || !badge) return null
+  const { last, need, busy, idle, times } = badge
+  const toggleProject = () => preferences({
+    projectClosed: { ...useStore.getState().prefs.projectClosed, [path]: !closed },
+  })
+  const cost = p.api_cost
+    ? apiCostLine('Project total', p.api_cost) + (p.api_cost.usd == null ? '' : '\n' + apiNote(p.api_cost.usd))
+    : ''
+  const tip =
+    p.short +
+    '\n' +
+    shown +
+    ' shown · ' +
+    folded +
+    ' stopped' +
+    (cost ? '\n' + cost : '')
+  return (
+    <div
+      className="ph"
+      onContextMenu={(e) => menu(e, { project: path })}
+      data-tip={tip}
+      tabIndex={0}
+      aria-expanded={!closed}
+      onKeyDown={(e) => {
+        if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          toggleProject()
+        }
+      }}
+      onClick={(e) => {
+        if (!(e.target as Element).closest('.star,.parch,input')) toggleProject()
+      }}
+    >
+      <span className="pn">
+        <Chev open={!closed} caret />
+        <span className="pname" data-p={path} data-tip={tip + '\nDouble-click to rename'}>
+          <Name where="project:" row={p}>
+            {p.name}
+          </Name>
+        </span>
+      </span>
+      <span className="pr">
+        {!!(need || busy || idle || times) && (
+          <span className="pstat">
+            {need > 0 && (
+              <span className="pst">
+                <span className="dot waiting" data-tip={need + ' waiting for you'} />
+                {need}
+              </span>
+            )}
+            {busy > 0 && (
+              <span className="pst">
+                <span className="dot busy" data-tip={busy + ' working'} />
+                {busy}
+              </span>
+            )}
+            {idle > 0 && (
+              <span className="pst">
+                <span className="dot idle" data-tip={idle + ' open and idle'} />
+                {idle}
+              </span>
+            )}
+            {times && <Shortest times={times} />}
+          </span>
+        )}
+        <button
+          type="button"
+          className={'star ' + (p.starred ? 'on' : '')}
+          disabled={starring}
+          aria-busy={starring || undefined}
+          aria-pressed={!!p.starred}
+          aria-label={'Star project ' + p.name}
+          data-tip={p.starred ? 'Unstar project' : 'Star project'}
+          onClick={() => projectAction(p, { starred: !p.starred })}
+        >
+          {starring ? <span className="control-spinner" aria-hidden="true" /> : p.starred ? '★' : '☆'}
+        </button>
+        <span
+          className="parch"
+          onClick={() => projectAction(p, { archived: !p.archived })}
+          data-tip={
+            p.archived
+              ? 'Unarchive this project'
+              : 'Mark this project as archived'
+          }
+        >
+          {archiving ? (
+            <span className="control-spinner" aria-hidden="true" />
+          ) : p.archived ? (
+            'unarchive'
+          ) : (
+            'archive'
+          )}
+        </span>
+        {p.name !== p.folder && <span className="pf">{p.folder}</span>}
+        {p.api_cost && (
+          <span className="pcost" data-tip={cost}>
+            {apiCostLabel(p.api_cost, true)}
+          </span>
+        )}
+        <span className="pc" data-tip={last ? 'Last activity: ' + new Date(last * 1000).toLocaleString() : 'No activity yet'}>{ago(last)}</span>
+      </span>
+    </div>
+  )
+})
+function positions() {
+  const map = new Map<string, DOMRect>()
+  document.querySelectorAll<HTMLElement>('#list .item,#list .ph').forEach((el) => {
+    map.set(el.dataset.branch || el.parentElement!.dataset.p!, el.getBoundingClientRect())
+  })
+  return map
+}
+function capture(): Order {
+  const projects = new Map<string, number>(), rows = new Map<string, number>()
+  document.querySelectorAll<HTMLElement>('#list .proj').forEach((el, i) => projects.set(el.dataset.p!, i))
+  document.querySelectorAll<HTMLElement>('#list .item[data-branch]').forEach((el, i) => {
+    rows.set(el.dataset.branch!, i)
+  })
+  const roots = useStore.getState().sidebar.roots
+  return { projects, rows, open: new Set(roots?.open), recent: new Set(roots?.recent) }
+}
+
+function expand(key: string, open: boolean, kind: 'workers' | 'stopped' = 'workers') {
+  useStore.setState(({ expansion }) => ({
+    expansion: { ...expansion, [kind]: { ...expansion[kind], [key]: open } },
+  }))
+}
+function entry(row: Entry) {
+  if ('branch' in row) return <SessionRow key={row.branch} {...row} toggle={expand} />
+  return (
+    <div key={'fold:' + row.parent} className="worker-fold-side">
+      <button
+        className="worker-fold-toggle"
+        data-tip={row.open ? 'Hide these stopped workers' : 'Show older stopped workers under this session'}
+        aria-expanded={row.open}
+        onClick={() => expand(row.parent, !row.open, 'stopped')}
+      >
+        <Chev open={row.open} /> {row.stopped} stopped
+      </button>
+    </div>
+  )
+}
+function group(id: string) {
+  return <Group key={id} id={id} />
+}
+const Group = memo(function Group({ id }: { id: string }) {
+  const sectionData = useStore((s) => s.sidebar.groups[id])
+  if (!sectionData) return null
+  const {
+    path,
+    closed,
+    sub,
+    shown,
+    folded,
+    children,
+    top,
+    folds,
+  } = sectionData
+  return (
+    <div
+      className={['proj', closed && 'collapsed', !shown && 'dormant', sub && 'subproj']
+        .filter(Boolean)
+        .join(' ')}
+      data-p={path}
+    >
+      <Header path={path} closed={closed} shown={shown} folded={folded} />
+      {!closed && (
+        <div className="items">
+          {children.map(group)}
+          <div className="zone" data-zone="keep" data-p={path}>
+            {top.map(entry)}
+          </div>
+          <div className="session-fold-line">
+            {sessionFoldNames.map((kind) => {
+              const fold = folds.find((part) => part.kind === kind)
+              if (!fold && kind === 'older') return null
+              return (
+                <button
+                  key={kind}
+                  className={'zone session-fold-toggle' + (fold ? '' : ' empty-fold')}
+                  data-zone={kind}
+                  data-p={path}
+                  aria-expanded={fold?.open}
+                  aria-disabled={!fold || undefined}
+                  data-tip={fold
+                    ? (fold.open ? 'Hide ' : 'Show ') + fold.count + ' ' + kind + ' sessions'
+                    : kind === 'recent' ? 'Drop here to star this session' : 'Drop here to archive this session'}
+                  onClick={() => fold && toggleSessionFold(path, kind)}
+                >
+                  {fold ? <><Chev open={fold.open} /> {fold.count} {kind}</>
+                    : kind === 'recent' ? 'Drop to star' : 'Drop to archive'}
+                </button>
+              )
+            })}
+          </div>
+          {folds.map(({ kind, rows }) => rows.length > 0 && (
+            <div className={'zone session-fold-rows ' + kind} data-p={path} data-zone={kind} key={kind}>
+              {rows.map(entry)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+})
+const ProjectList = memo(function ProjectList() {
+  const roots = useStore((s) => s.sidebar.roots)
+  if (!roots) return <div className="small sidebar-empty">Scanning sessions…</div>
+  const { needs, open, recent, rest, restCount, allProjects, searching } = roots
+  return (
+    <>
+      {needs.length > 0 && (
+        <section>
+          <h2 className="side-label">Needs you</h2>
+          {needs.map(entry)}
+        </section>
+      )}
+      {open.map(group)}
+      {recent.length > 0 && (
+        <>
+          <h2 className="side-label recent-label">Recent</h2>
+          {recent.map(group)}
+        </>
+      )}
+      {searching && !needs.length && !open.length && (
+        <div className="small sidebar-empty">No matches in the session list.</div>
+      )}
+      {restCount > 0 && (
+        <>
+          <button
+            className="more-line archgroup"
+            aria-expanded={allProjects}
+            data-tip={allProjects ? 'Hide older and archived projects' : 'Show older and archived projects'}
+            onClick={() => preferences({ allProjects: !allProjects })}
+          >
+            <Chev open={allProjects} /> All projects ({restCount})
+          </button>
+          {rest.length > 0 && <div className="archived-projects">{rest.map(group)}</div>}
+        </>
+      )}
+    </>
+  )
+})
+
+function SearchField() {
+  const query = useStore((state) => state.query)
+  const active = useRef<HTMLAnchorElement | null>(null)
+  function clear() {
+    active.current?.closest('.item,.conversation-hit')?.classList.remove('search-active')
+    active.current = null
+  }
+  return (
+    <input
+      type="search"
+      id="q"
+      aria-label="Search sessions and conversations"
+      data-tip="Search sessions and conversations (⌘K). Use arrow keys to select, Enter to open, or Esc to clear."
+      placeholder="Search sessions and conversations"
+      value={query}
+      onChange={(e) => {
+        clear()
+        if (e.target.value.trim() && useStore.getState().prefs.onlyWorking)
+          preferences({ onlyWorking: false })
+        useStore.setState({ query: e.target.value })
+      }}
+      onBlur={clear}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          clear()
+          useStore.setState({ query: '' })
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          const rows = [...document.querySelectorAll<HTMLAnchorElement>('#list .item .t > a[data-sid],#list a[data-search-result]')]
+          if (!rows.length) return
+          e.preventDefault()
+          const i = rows.indexOf(active.current!)
+          clear()
+          const next = i < 0 && e.key === 'ArrowUp' ? rows.length - 1
+            : Math.min(rows.length - 1, Math.max(0, i + (e.key === 'ArrowUp' ? -1 : 1)))
+          active.current = rows[next]
+          active.current.closest('.item,.conversation-hit')?.classList.add('search-active')
+          active.current.scrollIntoView({ block: 'nearest' })
+        } else if (e.key === 'Enter' && active.current?.isConnected) {
+          e.preventDefault()
+          active.current.click()
+        }
+      }}
+    />
+  )
+}
+export const Sidebar = memo(function Sidebar() {
+  const holding = useStore((s) => !!s.context || !!s.rename)
+  const applied = useStore((s) => s.layoutApplied)
+  const [order, setOrder] = useState<Order>(),
+    timer = useRef(0)
+  useLayoutWorker(order)
+  const before = useRef<Map<string, DOMRect> | null>(null)
+  useLayoutEffect(() => {
+    const prior = before.current
+    if (order || !prior) return
+    before.current = null
+    document.querySelectorAll<HTMLElement>('#list .item,#list .ph').forEach((el) => {
+      const old = prior.get(el.dataset.branch || el.parentElement!.dataset.p!)
+      if (!old) return
+      const rect = el.getBoundingClientRect(),
+        dx = old.left - rect.left,
+        dy = old.top - rect.top
+      if (dx || dy)
+        el.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px)' }, { transform: 'none' }], {
+          duration: 150,
+          easing: 'ease',
+        })
+    })
+  }, [applied])
+  function freeze() {
+    clearTimeout(timer.current)
+    if (!order) setOrder(capture())
+  }
+  function release() {
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => {
+      if (useStore.getState().context || document.querySelector('.session-drag-source,#rename-input')) return
+      const side = document.querySelector('aside')
+      if (!side?.matches(':hover') && !side?.contains(document.activeElement)) {
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) before.current = positions()
+        setOrder(undefined)
+      }
+    }, 1500)
+  }
+  useEffect(() => {
+    if (holding) freeze()
+    else if (order) release()
+  }, [holding])
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const size = useMemo(() => resize(), [])
+  return (
+    <aside
+      id="session-list"
+      onDragStart={freeze}
+      onDragEnd={release}
+      onPointerEnter={freeze}
+      onPointerLeave={release}
+      onFocus={freeze}
+      onBlur={release}
+    >
+      <div className="resizer" data-tip="Drag to resize the sidebar. Double-click to reset." id="resizer" {...size} />
+      <div className="side-head">
+        <div className="brand">
+          <h1>sess</h1>
+          <Stats />
+          <button data-tip="Start a new session (⌘N)" onClick={() => startNew()} style={{ marginLeft: 'auto', fontSize: 12, padding: '2px 9px' }}>
+            ＋ New
+          </button>
+          <button className="drawer-close" data-tip="Return to the conversation (Esc)" aria-label="Close session list" onClick={() => drawer(false)}>
+            Close
+          </button>
+        </div>
+        <SearchField />
+      </div>
+      <div className="list" id="list" {...dragHandlers}>
+        <ProjectList />
+        <SearchResults />
+      </div>
+      <Usage />
+    </aside>
+  )
+})

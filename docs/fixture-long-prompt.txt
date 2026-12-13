@@ -1,0 +1,7 @@
+Please look at the weather page first. The forecast for tomorrow loads, but the one for next week stays empty (maybe the request times out? or the answer is too large?). Show a short note there instead of nothing, and try again after a minute.
+
+The second thing is the colours. Light blue is used for rain and also for wind, so I can't tell them apart. Wind could be grey.
+
+Please look at the weather page first. The forecast for tomorrow loads, but the one for next week stays empty (maybe the request times out? or the answer is too large?). Show a short note there instead of nothing, and try again after a minute.
+
+Ещё было бы хорошо, если бы выбранный город сохранялся после перезагрузки страницы.

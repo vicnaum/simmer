@@ -1,0 +1,9 @@
+__pycache__/
+*.dmg
+.DS_Store
+.venv/
+__pycache__/
+app/build/
+.scratch/
+ui/dist/
+ui/node_modules/

@@ -1,0 +1,271 @@
+"""Loopback HTTP tests with fake sessions and isolated files."""
+import http.client
+import json
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import events
+import server
+
+
+def receive(response, name):
+    lines = []
+    while True:
+        line = response.readline()
+        if not line:
+            raise EOFError
+        if line == b"\n":
+            break
+        lines.append(line)
+    ident, event, data = lines
+    assert event == f"event: {name}\n".encode(), event
+    assert ident.startswith(b"id: ")
+    return json.loads(data[6:])
+
+
+class StreamTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.row = dict(key="branch", sid="s", title="A", first_prompt="unused")
+        self.data = dict(projects=[dict(cwd="/p", sessions=[self.row])], usage={}, warnings=[],
+                         dialogs=[], totals={}, codex=True, codex_models=[], days=30, now=0)
+        self.snapshot = Mock(return_value=self.data)
+        self.hub = events.Hub(self.snapshot, server.event_conversation, lambda: 1)
+        self.patch(server, "EVENTS", self.hub)
+        self.patch(server, "TOKEN", "token")
+        self.patch(events.outbox, "load", lambda: {})
+        self.patch(events, "DIST", self.root.resolve())
+
+        class Handler(server.Handler):
+            days = 30
+
+        self.http = server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        Handler.port = self.http.server_port
+        self.origin = f"http://127.0.0.1:{Handler.port}"
+        threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(self.http.server_close)
+        self.addCleanup(self.http.shutdown)
+        self.addCleanup(self.wait_idle)
+
+    def patch(self, obj, key, value):
+        p = patch.object(obj, key, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def wait_idle(self):
+        for worker in (self.hub.worker, self.hub.watcher):
+            if worker:
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+        self.assertFalse(self.hub.pages)
+
+    def request(self, path, headers=None, body=None):
+        c = http.client.HTTPConnection(*self.http.server_address, timeout=4)
+        self.addCleanup(c.close)
+        c.request("POST" if body else "GET", path, body=body, headers=headers or {})
+        response = c.getresponse()
+        self.addCleanup(response.close)
+        return response
+
+    def stream(self, query=""):
+        r = self.request("/api/events" + query, {"Origin": self.origin})
+        self.assertEqual(r.getheader("Content-Type"), "text/event-stream; charset=utf-8")
+        hello = receive(r, "hello")
+        self.assertEqual(hello["v"], 1)
+        self.assertEqual(hello["boot"], events.BOOT)
+        snapshot = receive(r, "snapshot")
+        self.assertEqual(snapshot["order"], ["/p"])
+        self.assertEqual(snapshot["projects"]["/p"]["sessions"], ["branch"])
+        self.assertNotIn("first_prompt", snapshot["sessions"]["branch"])
+        return r
+
+    def test_share_snapshot_and_immediate_post(self):
+        self.assertFalse(self.snapshot.called)
+        a, b = self.stream("?days=30"), self.stream()
+        self.assertEqual(self.snapshot.call_count, 1)
+
+        def rename(*args, **kwargs):
+            self.row["title"] = "B"
+
+        api = Mock()
+        api.STORE.rename.side_effect = rename
+        self.patch(server.skills_api, "require", lambda: api)
+        headers = {"Content-Type": "application/json", "Origin": self.origin, "X-Sess-Token": "token"}
+        start = time.monotonic()
+        self.assertEqual(self.request("/api/rename", headers, '{"key":"branch","name":"B"}').status, 200)
+        for response in (a, b):
+            self.assertEqual(receive(response, "patch"), {"sessions": {"branch": {"title": "B"}}})
+        self.assertLess(time.monotonic() - start, .9)
+        self.snapshot.assert_called_with(30, force=True)
+        a.close()
+        b.close()
+        self.wait_idle()
+
+    def test_idle_and_removal(self):
+        self.data["usage"] = {"claude": {"week": 10, "pace": 1}}
+        before = events.normalize(self.data)
+        self.data["usage"]["claude"]["pace"] = 2
+        self.data["now"] += 60
+        self.assertEqual(events.changes(before, events.normalize(self.data)), {})
+        self.data["projects"].clear()
+        self.assertEqual(events.changes(before, events.normalize(self.data)),
+                         dict(sessions={"branch": None}, projects={"/p": None}, order=[]))
+
+    def test_slow_codex_read_does_not_block_patches(self):
+        self.hub.distill = Mock(return_value={"active": False})
+        started = threading.Event()
+        release = threading.Event()
+
+        def read(tid):
+            started.set()
+            release.wait(5)
+            return None, "new", [{"text": "line"}], {}
+
+        self.patch(server.BRIDGE, "read", read)
+        try:
+            response = self.stream("?sid=codex:s&conv=old")
+            self.assertTrue(started.wait(1))
+            self.row.pop("title")
+            self.hub.changed()
+            self.assertEqual(receive(response, "patch"), {"sessions": {"branch": {"title": None}}})
+        finally:
+            release.set()
+        self.assertEqual(receive(response, "conv"),
+                         dict(sid="codex:s", end="new", rows=[{"text": "line"}], replace=True, start=None))
+        self.hub.distill.assert_not_called()
+
+    def test_distill_matches_get_and_changes_without_transcript_growth(self):
+        sid = "11111111-1111-4111-8111-111111111111"
+        self.patch(server.actions, "SESS", str(self.root))
+        self.patch(server, "live_rec", lambda actor: None)
+        self.patch(server, "transcript_of", lambda actor: None)
+        self.patch(server, "distill_plan_status", lambda *args: (None, None))
+        self.hub.distill = server.distill_status
+        self.hub.conversation = Mock(return_value={"rows": [], "end": "same"})
+        work = server.distill_file(sid, "work.json")
+        work.parent.mkdir()
+        response = self.stream("?sid=" + sid + "&conv=same")
+
+        def check_status():
+            status = json.loads(self.request("/api/distill?sid=" + sid).read())
+            self.assertEqual(receive(response, "distill"), dict(sid=sid, **status))
+
+        check_status()
+        # An unchanged poll must deliver only the new activity.
+        self.hub.conversation.return_value = {"rows": [], "end": "same", "activity": {"status": "idle"}}
+        self.hub.changed()
+        self.assertEqual(receive(response, "activity"), {"sid": sid, "status": "idle"})
+        work.write_text(json.dumps(dict(id="job", mode="fork", actor=sid, discussion_after=0,
+                                        size={}, goal="shorten", error=None)))
+        self.hub.changed()
+        check_status()
+        server.distill_file(sid, "result.json").write_text('{"id":"job","fork":"new"}')
+        work.unlink()
+        self.hub.changed()
+        check_status()
+
+    def test_cost_and_outbox_do_not_mutate_source(self):
+        cost = dict(first=1, last=2, usd=3, tokens={"total": 42}, unpriced_requests=0)
+        self.row["api_cost"] = dict(cost, members=[dict(sid="s", cost=cost), dict(sid="old", cost=cost)])
+        receipt = {"sid": "s", "after": 123, "attempted_text": "duplicate"}
+        box = {"s": [dict(text="message", state="delivered", receipt=receipt)]}
+        row = events.session_row(self.row, box)
+        self.assertNotIn("members", row["api_cost"])
+        self.assertNotIn("tokens", row["api_cost"])
+        self.assertEqual(row["api_cost"]["current"], {"usd": 3, "unpriced_requests": 0})
+        self.assertEqual(row["outbox"][0]["receipt"], {"sid": "s", "after": 123})
+        self.assertIn("attempted_text", receipt)
+        self.assertIn("tokens", cost)
+
+    def test_hover_cost_matches_stream_and_invalidates_on_detail_change(self):
+        member = dict(first=1, last=2, usd=None, tokens={"total": 42, "input": 20}, unpriced_requests=1)
+        cost = self.row["api_cost"] = dict(member, members=[dict(sid="s", cost=member)])
+        self.patch(server, "session_snapshot", self.snapshot)
+        before = events.normalize(self.data)
+        summary = before["sessions"]["branch"]["api_cost"]
+        self.assertEqual(summary["tokens"], {"total": 42})
+        self.assertEqual(summary["current"]["tokens"], {"total": 42})
+        response = self.request("/api/branch-cost?key=branch&days=3650")
+        self.assertEqual(json.loads(response.read()), dict(key="branch", sid="s", api_cost=cost,
+                                                           version=summary["version"]))
+        self.snapshot.assert_called_once_with(3650)
+        member["last"] += 1
+        after = events.normalize(self.data)
+        updated = after["sessions"]["branch"]["api_cost"]
+        self.assertNotEqual(updated["version"], summary["version"])
+        self.assertEqual(events.changes(before, after), {"sessions": {"branch": {"api_cost": updated}}})
+        self.assertEqual(self.request("/api/branch-cost?key=unknown").status, 404)
+        self.assertEqual(self.request("/api/branch-cost?key=branch&days=nan").status, 400)
+        self.assertEqual(self.request("/api/branch-cost").status, 400)
+
+    def test_conversation_cursor_activity_rewind(self):
+        path = self.root / "sample.jsonl"
+        record = '{"uuid":"a","type":"user","message":{"role":"user","content":"one"}}\n'
+        path.write_text(record)
+        self.patch(server, "transcript_of", lambda sid: str(path))
+        activity = Mock(return_value={"status": "idle"})
+        self.patch(server, "transcript_activity", activity)
+        self.patch(server, "distill_rewound_end", lambda *args: None)
+
+        def window(after=""):
+            url = "/api/transcript?sid=s" + ("&after=" + after if after else "")
+            return dict(json.loads(self.request(url).read()), sid="s")
+
+        first = window()
+        r = self.stream("?sid=s&conv=" + first["end"])
+        self.assertEqual(receive(r, "activity"), dict(sid="s", status="idle"))
+        with path.open("a") as f:
+            f.write(record.replace('"a"', '"b"').replace("one", "two"))
+        self.hub.changed()
+        second = receive(r, "conv")
+        self.assertEqual(second, window(first["end"]))
+        activity.return_value = {"status": "busy"}
+        self.hub.changed()
+        self.assertEqual(receive(r, "activity"), dict(sid="s", status="busy"))
+        path.write_text(record)
+        self.hub.changed()
+        replaced = receive(r, "conv")
+        self.assertTrue(replaced["replace"])
+        self.assertEqual(replaced, window(second["end"]))
+
+    def test_slow_reader(self):
+        self.patch(events, "WRITE_TIMEOUT", .2)
+        self.row["title"] = "x" * (12 * 1024 * 1024)
+        sock = socket.socket()
+        self.addCleanup(sock.close)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        sock.settimeout(3)
+        sock.connect(self.http.server_address)
+        sock.sendall(f"GET /api/events HTTP/1.0\r\nHost: 127.0.0.1:{self.http.server_port}\r\n\r\n".encode())
+        self.assertIn(b"200", sock.recv(1024))
+        self.assertTrue(sock.recv(1024))
+        self.wait_idle()
+
+    def test_headers_and_assets(self):
+        (self.root / "index.html").write_text("__SESS_TOKEN__")
+        assets = self.root / "assets"
+        assets.mkdir()
+        (assets / "main-1234abcd.js").write_text("ok")
+        (assets / "link-1234abcd.js").symlink_to(Path(__file__).resolve())
+        self.assertEqual(self.request("/next", {"Host": "invalid"}).status, 403)
+        self.assertEqual(self.request("/next", {"Sec-Fetch-Site": "cross-site"}).status, 200)   # a link from another app
+        for path in ("/api/events", "/api/branch-cost"):
+            for header in ({"Host": "invalid"}, {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site"}):
+                self.assertEqual(self.request(path, header).status, 403)
+        for path in ("/next/../server.py", "/next/%2e%2e/server.py", "/next/assets/link-1234abcd.js"):
+            self.assertEqual(self.request(path).status, 404)
+        for path in ("/", "/index.html", "/next", "/next/", "/next/index.html"):
+            r = self.request(path)
+            self.assertEqual(r.read(), b"token")
+            self.assertEqual(r.getheader("Cache-Control"), "no-store")
+            self.assertEqual(r.getheader("X-Frame-Options"), "DENY")
+        asset = self.request("/next/assets/main-1234abcd.js")
+        self.assertIn("immutable", asset.getheader("Cache-Control"))
+        self.assertEqual(asset.read(), b"ok")

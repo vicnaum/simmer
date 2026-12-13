@@ -1,0 +1,482 @@
+import { Links, Quote } from './Links'
+import { ArchiveDiscussion, DistillLive, useLive } from './Distill'
+import { Menu, href, useClock } from './common'
+import { cut } from './Edit'
+import { leaveSearchHistory } from './controls'
+import { historyURL, mergeHistory, searchHref, type HistoryWindow, type SearchTarget } from './search'
+import { Bubble } from './Outgoing'
+import { reconcile, type Item } from './delivery'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { append, conversation, load, save, useStore } from './store'
+import { earlier, get } from './stream'
+import { resize } from './common'
+import { useScroll } from './scroll'
+import { Dock } from './Dock'
+import { Running, type Child } from './Activity'
+import { Messages } from './Messages'
+import type { Session, Transcript } from './types'
+
+async function copy(b: HTMLButtonElement) {
+  const code = b.parentElement?.querySelector<HTMLElement>('pre code, pre, blockquote')
+  const text = code?.tagName === 'BLOCKQUOTE' ? code.innerText.trim() : code?.textContent || ''
+  b.disabled = true
+  b.textContent = 'Copying…'
+  try {
+    await navigator.clipboard.writeText(text)
+    b.textContent = 'Copied'
+    b.classList.add('done')
+  } catch (e) {
+    b.textContent = 'Copy failed'
+    b.dataset.tip = e instanceof Error ? e.message : String(e)
+  } finally {
+    b.disabled = false
+    setTimeout(() => {
+      b.textContent = 'Copy'
+      b.classList.remove('done')
+    }, 1500)
+  }
+}
+function Edge({ side }: { side: 'left' | 'right' }) {
+  const props = useMemo(() => resize(side), [side])
+  return (
+    <button
+      className="chat-width-handle"
+      data-chat-width={side}
+      aria-label={'Resize chat from the ' + side}
+      data-tip="Drag to resize chat. Double-click to reset."
+      {...props}
+    />
+  )
+}
+function ChatFrame({
+  sid, box, quoteSid, footer, children,
+}: {
+  sid: string
+  box: RefObject<HTMLDivElement | null>
+  quoteSid?: string
+  footer?: ReactNode
+  children: ReactNode
+}) {
+  const [zoom, setZoom] = useState('')
+  useEffect(() => {
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoom('')
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [])
+  return (
+    <div className="chat-scroll">
+      <div
+        className="conv"
+        ref={box}
+        onClick={(e) => {
+          const target = e.target as HTMLElement
+          if (target.closest('.fpath')) e.preventDefault()
+          if (target instanceof HTMLImageElement) setZoom(target.src)
+          if (target instanceof HTMLButtonElement && target.matches('.copy-code')) void copy(target)
+        }}
+      >
+        <div className="conv-in">{children}</div>
+      </div>
+      <Links sid={sid} />
+      {quoteSid && <Quote sid={quoteSid} />}
+      {footer}
+      <div className="chat-width-edges">
+        <Edge side="left" />
+        <Edge side="right" />
+      </div>
+      {zoom && (
+        <div id="lightbox" onClick={() => setZoom('')}>
+          <img alt="image" src={zoom} />
+        </div>
+      )}
+    </div>
+  )
+}
+type Page = 'initial' | 'before' | 'after'
+const noMatchedItems = new Map<number, Item>()
+const noInserts: [] = []
+function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [view, setView] = useState<HistoryWindow>()
+  const [loading, setLoading] = useState<Page>()
+  const [error, setError] = useState<{ page: Page; message: string }>()
+  const current = useRef<AbortController | null>(null)
+  const scroll = useRef<'center' | { top: number; height: number } | undefined>(undefined)
+  async function loadPage(page: Page) {
+    if (current.current) return
+    const controller = new AbortController()
+    current.current = controller
+    setLoading(page)
+    setError(undefined)
+    try {
+      const reply = await get<HistoryWindow>(historyURL(hit, page, view),
+        AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]))
+      if (controller.signal.aborted) return
+      if (page === 'initial' || reply.replace) scroll.current = 'center'
+      else if (page === 'before' && box.current)
+        scroll.current = { top: box.current.scrollTop, height: box.current.scrollHeight }
+      setView((existing) => mergeHistory(existing, reply, page))
+    } catch (e) {
+      if (!controller.signal.aborted)
+        setError({ page, message: e instanceof Error ? e.message : 'Could not load messages.' })
+    } finally {
+      if (current.current === controller) {
+        current.current = null
+        setLoading(undefined)
+      }
+    }
+  }
+  useEffect(() => {
+    void loadPage('initial')
+    return () => {
+      current.current?.abort()
+      current.current = null
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const pane = box.current
+    const action = scroll.current
+    scroll.current = undefined
+    if (!pane || !action) return
+    if (action === 'center') {
+      const row = pane.querySelector<HTMLElement>('[data-message-hit]')
+      if (row) {
+        const { top, height } = row.getBoundingClientRect()
+        const offset = (Math.min(height, pane.clientHeight) - pane.clientHeight) / 2
+        pane.scrollTop += top - pane.getBoundingClientRect().top + offset
+        row.focus({ preventScroll: true })
+      }
+    } else pane.scrollTop = action.top + pane.scrollHeight - action.height
+  }, [view])
+  const older = view && (!view.at_latest || (!!s && s.sid !== hit.sid))
+  const found = view?.rows.some((r) => r.pos === hit.pos && r.k === (hit.who === 'user' ? 'prompt' : 'text'))
+  const more = (page: 'before' | 'after') => (
+    <div className="more">
+      <button disabled={!!loading} aria-busy={loading === page}
+        data-tip={page === 'before' ? 'Read messages before this window' : 'Read messages after this window'}
+        onClick={() => loadPage(page)}>
+        {loading === page ? 'Loading…' : page === 'before' ? 'Load earlier' : 'Load later'}
+      </button>
+    </div>
+  )
+  return (
+    <>
+      <div className="search-history-bar">
+        {older ? 'Older part of the conversation' : 'Search result'} ·{' '}
+        <button data-tip="Return to the latest messages and follow new replies" onClick={() => leaveSearchHistory(s)}>
+          Jump to latest
+        </button>
+      </div>
+      <ChatFrame sid={hit.sid} box={box} quoteSid={s?.sid}>
+        {!view && !error && <div className="empty" role="status">Finding the message…</div>}
+        {view && view.start > 0 && more('before')}
+        {view && !found && <div className="notice">The indexed message is no longer at this position.</div>}
+        {view && (
+          <Messages rows={view.rows} inserts={noInserts} matched={noMatchedItems}
+            pending={false} blocked={false} busy={false}
+            query={new URLSearchParams({ sid: hit.sid }).toString()} hit={hit} />
+        )}
+        {view && !view.at_latest && more('after')}
+        {error && <div className="err-row" role="status">
+          {error.message}{' '}
+          <button data-tip="Try loading this part of the conversation again" onClick={() => loadPage(error.page)}>
+            Retry
+          </button>
+        </div>}
+      </ChatFrame>
+    </>
+  )
+}
+type Props = { original?: boolean; sid: string; s?: Session; retry: () => void; searchHit?: SearchTarget }
+function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (a: Child) => void } & Props) {
+  const query = new URLSearchParams({ sid })
+  if (child) query.set('agent', child.id)
+  if (child?.workflow) query.set('workflow', child.workflow)
+  const params = query.toString(),
+    key = child ? [sid, child.workflow, child.id].filter(Boolean).join('/') : sid
+  const c = useStore((state) => state.conversations[key])
+  const dialog = useStore((state) => !!state.data?.dialogs.some((d) => d.sid === sid))
+  const parentActivity = useStore((state) => (child ? state.conversations[sid]?.activity : undefined))
+  const [reload, setReload] = useState(0)
+  // The stream follows the parent. Read the child on entry and when its
+  // parent's activity changes, including the final update on completion.
+  useEffect(() => {
+    if (!child) return
+    const controller = new AbortController()
+    const end = useStore.getState().conversations[key]?.end
+    const suffix = end == null ? '&limit=250' : '&after=' + encodeURIComponent(end)
+    get<Transcript>(
+      '/api/transcript?' + params + suffix,
+      AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
+    )
+      .then((part) => {
+        if (!controller.signal.aborted) conversation(key, (old) => append(old, part))
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted)
+          conversation(key, (old) => ({
+            ...(old || { rows: [], start: null, end: null, generation: 0 }),
+            error: e instanceof Error ? e.message : String(e),
+          }))
+      })
+    return () => controller.abort()
+  }, [child, key, params, parentActivity, reload])
+  const { box, latest } = useScroll(c?.end)
+  const local = useStore((state) => (child ? undefined : state.local[sid]))
+  const records = useStore((state) => (child ? undefined : state.outbox[sid]))
+  const pos = useStore((state) => (child ? undefined : state.cuts[sid]?.pos))
+  const resumed = pos !== undefined && c?.rows.some((r) => r.k === 'prompt' && r.pos > pos)
+  useEffect(() => {
+    if (resumed) cut(sid)
+  }, [resumed, sid])
+  const rows = useMemo(
+    () => (pos !== undefined && !resumed ? c?.rows.filter((r) => r.pos < pos) : c?.rows),
+    [c?.rows, pos, resumed],
+  )
+  const { matched, pending } = useMemo(
+    () => reconcile(sid, rows || [], local || [], records || []),
+    [sid, rows, local, records],
+  )
+  const live = useLive(sid)
+  const inline = !child && s && live?.mode === 'session' ? live : undefined
+  const inserts = useMemo(
+    () =>
+      child
+        ? []
+        : (c?.distill_history || [])
+            .filter((entry) => entry.id !== inline?.id && (!c?.start || entry.end >= Number(c.start)))
+            .sort((a, b) => a.start - b.start)
+            .map((entry) => ({
+              pos: entry.start,
+              blocksStopEdit: !!entry.outcome && !entry.rewound && entry.end > entry.start,
+              node: <ArchiveDiscussion key={entry.id} entry={entry} sid={sid} />,
+            })),
+    [c?.distill_history, c?.start, inline?.id, sid, child],
+  )
+  // Transcript controls depend on eligibility, not traffic counters or pricing.
+  const controls = useMemo(() => s, [s?.sid, s?.key, s?.cli, s?.kind, s?.running, s?.status])
+  const a = c?.activity
+  const picker = useStore((st) => st.picker[sid])
+  const delivered = useMemo(() => {
+    const latest = [...matched.values(), ...pending]
+      .filter((i) => i.state === 'handed' || i.state === 'delivered')
+      .sort((x, y) => (x.created || 0) - (y.created || 0))
+      .at(-1)
+    if (!latest?.created || !rows) return
+    const index = rows.findLastIndex((r) => matched.get(r.pos) === latest)
+    if (
+      index >= 0 &&
+      rows
+        .slice(index + 1)
+        .some((r) =>
+          [
+            'thinking',
+            'tool',
+            'result',
+            'text',
+            'notify',
+            'command',
+            'command_out',
+            'compact',
+            'error',
+          ].includes(r.k),
+        )
+    )
+      return
+    return latest.created
+  }, [matched, pending, rows])
+  const status = a?.status || s?.status
+  const waiting =
+    delivered &&
+    !dialog &&
+    !picker &&
+    !a?.in_flight &&
+    !(status === 'busy' && !a?.turn_ended) &&
+    (a?.turn || 0) <= delivered &&
+    status !== 'idle' &&
+    status !== 'closed'
+
+  return (
+    <ChatFrame
+      sid={sid}
+      box={box}
+      quoteSid={!child ? s?.sid : undefined}
+      footer={
+        <button
+          className="new-messages"
+          data-tip="Scroll to the latest messages in this conversation"
+          ref={latest}
+          hidden
+          onClick={() => {
+            latest.current!.hidden = true
+            box.current!.scrollTop = box.current!.scrollHeight
+          }}
+        >
+          ↓ new messages
+        </button>
+      }
+    >
+      {c?.error && (
+        <div className="err-row">
+          {c.error} <button data-tip="Try loading this conversation again" onClick={() => (child ? setReload(reload + 1) : retry())}>Retry</button>
+        </div>
+      )}
+      {!!c?.start && (
+        <div className="more">
+          <button data-tip="Load the messages before this part of the conversation" disabled={c.earlier} aria-busy={!!c.earlier} onClick={() => earlier(key, params)}>
+            {c.earlier ? (
+              <>
+                <span className="control-spinner" aria-hidden="true" /> Loading earlier…
+              </>
+            ) : c.earlierError ? (
+              'Retry loading earlier'
+            ) : (
+              'Load earlier'
+            )}
+          </button>
+          {c.earlierError && (
+            <span className="control-error" role="alert">
+              {c.earlierError}
+            </span>
+          )}
+        </div>
+      )}
+      {c && (
+        <Messages
+          inserts={inserts}
+          rows={rows || []}
+          session={child || live ? undefined : controls}
+          matched={matched}
+          blocked={!!picker || dialog || s?.status === 'waiting'}
+          pending={pending.some((item) => !['failed', 'delivered'].includes(item.state))}
+          query={params}
+          busy={!child && !!(a?.in_flight || (s?.status === 'busy' && !a?.turn_ended))}
+        />
+      )}
+      {inline && s && <DistillLive key={inline.id} live={inline} s={s} place="chat" />}
+      {s && pending.map((item) => <Bubble key={item.id} s={s} item={item} />)}
+      {!child &&
+        !inline &&
+        s?.cli === 'claude' &&
+        (waiting && delivered ? (
+          <DeliveryWait created={delivered} />
+        ) : (
+          <Running key={a?.turn} a={a} status={s.status} dialog={dialog} open={open} />
+        ))}
+      {!rows?.length && !pending.length && !c?.error && (
+        <div className="empty">{c ? 'No messages yet.' : 'Loading…'}</div>
+      )}
+    </ChatFrame>
+  )
+}
+function ToolsToggle() {
+  const [hidden, setHidden] = useState(() => load('sess.hide-tools', false))
+  return (
+    <button
+      className="tools-toggle"
+      aria-label="Hide tools"
+      aria-pressed={hidden}
+      data-tip={hidden ? 'Show tool calls and thinking' : 'Hide tool calls and thinking'}
+      onClick={() => {
+        document.body.classList.toggle('hide-tools', !hidden)
+        save('sess.hide-tools', !hidden)
+        setHidden(!hidden)
+      }}
+    >
+      {hidden ? 'Tools hidden' : 'Tools shown'}
+    </button>
+  )
+}
+export function Conversation(props: Props) {
+  const current = useStore(
+    (st) =>
+      props.original &&
+      Object.values(st.data?.sessions || {}).find((r) => r.distill_sources?.includes(props.sid)),
+  )
+  const [child, setChild] = useState<Child>(),
+    back = useRef<HTMLAnchorElement>(null),
+    restore = useRef<{ top: number; id: string } | null>(null)
+  useLayoutEffect(() => {
+    if (props.searchHit) {
+      restore.current = null
+      setChild(undefined)
+    }
+  }, [props.searchHit])
+  useLayoutEffect(() => {
+    if (child) back.current?.focus({ preventScroll: true })
+    else if (restore.current) {
+      document.querySelector<HTMLElement>('.conv')!.scrollTop = restore.current.top
+      document
+        .querySelector<HTMLElement>('[data-agent="' + CSS.escape(restore.current.id) + '"]')
+        ?.focus({ preventScroll: true })
+      restore.current = null
+    }
+  }, [child])
+  return (
+    <>
+      {child && (
+        <div className="subagent-head">
+          <a
+            href="#"
+            ref={back}
+            onClick={(e) => {
+              e.preventDefault()
+              setChild(undefined)
+            }}
+          >
+            ← Back to session
+          </a>
+          <strong>{child.label}</strong>
+          <span>{child.type} · read-only</span>
+        </div>
+      )}
+      {!child && <ToolsToggle />}
+      {props.searchHit ? (
+        <SearchHistory key={searchHref(props.searchHit)} hit={props.searchHit} s={props.s} />
+      ) : (
+        <TranscriptView
+          key={child?.id || 'parent'}
+          {...props}
+          child={child}
+          open={(a) => {
+            restore.current = { top: document.querySelector('.conv')!.scrollTop, id: a.id }
+            setChild(a)
+          }}
+        />
+      )}
+      {!child &&
+        (props.original ? (
+          <div className="dock">
+            <div className="sinfo">
+              <Menu short />
+              <strong>Original conversation</strong>
+              <span className="smeta">{props.sid.slice(0, 8)}</span>
+              {current && <a href={href(current)}>Back to current session</a>}
+            </div>
+          </div>
+        ) : (
+          <Dock s={props.s} />
+        ))}
+    </>
+  )
+}
+
+function DeliveryWait({ created }: { created: number }) {
+  const elapsed = useClock() - created
+  return (
+    <div className="running-head">
+      <strong>
+        {elapsed < 120 ? (
+          <>
+            <span className="activity-spinner" />
+            sent · waiting for Claude…
+          </>
+        ) : (
+          'delivered'
+        )}
+      </strong>
+    </div>
+  )
+}

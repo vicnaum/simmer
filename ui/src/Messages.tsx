@@ -1,0 +1,324 @@
+import { Edit } from './Edit'
+import { FileChip } from './Outgoing'
+import { type Item, enqueue } from './delivery'
+import type { Session } from './types'
+import { memo, useMemo, useState, type ReactNode } from 'react'
+import { useStore } from './store'
+import { md, renderPromptText } from './text'
+import { collapsePokes, finalAnswers } from './turns'
+import { fmtTime } from './format'
+import type { ImageRef, Row } from './types'
+
+function image(query: string, im: ImageRef, index: number) {
+  const params: Record<string, string> = im.path
+    ? { path: im.path }
+    : { pos: String(im.pos), i: String(im.i), ...(im.j == null ? {} : { j: String(im.j) }) }
+  return (
+    <img
+      key={index}
+      src={'/api/image?' + query + '&' + new URLSearchParams(params)}
+      alt="image"
+      data-act="zoom"
+      loading={im.j == null ? 'eager' : 'lazy'}
+    />
+  )
+}
+function SentFiles({ input, query }: { input: string; query: string }) {
+  const token = useStore((s) => s.token)
+  let files: string[] = [],
+    caption = ''
+  try {
+    const sent = JSON.parse(input)
+    if (Array.isArray(sent.files)) files = sent.files.filter((f: unknown) => typeof f === 'string')
+    if (typeof sent.caption === 'string') caption = sent.caption
+  } catch {
+    return null
+  }
+  if (!files.length) return null
+  const sid = new URLSearchParams(query).get('sid')!
+  return (
+    <>
+      {files.map((path, i) => {
+        const name = path.split('/').pop()
+        return /\.(png|jpe?g|gif|webp)$/i.test(path) ? (
+          <img
+            key={i}
+            src={'/api/file-view?' + new URLSearchParams({ sid, path, token })}
+            alt={name}
+            data-act="zoom"
+            loading="lazy"
+          />
+        ) : (
+          <a key={i} href="#" className="attachment-file fpath" data-path={path}>
+            {name}
+          </a>
+        )
+      })}
+      {caption && <div className="hint tool-caption">{caption}</div>}
+    </>
+  )
+}
+
+type Props = {
+  controls?: ReactNode
+  item?: Item
+  r: Row
+  id: string
+  query: string
+  final: boolean
+  result?: Row
+  highlight: boolean
+}
+const Message = memo(function Message({ controls, item, r, id, query, final, result, highlight }: Props) {
+  const [open, setOpen] = useState(false)
+  const attr = { 'data-scroll-row': id, 'data-message-hit': highlight || undefined, tabIndex: highlight ? -1 : undefined }
+  const disclosure = (cls: string) => ({
+    ...attr,
+    className: cls + (open ? ' open' : ''),
+    onClick: () => setOpen(!open),
+  })
+  const detail = (text?: string) => (
+    <div className="think-body" data-scroll-row={id + ':detail'}>
+      {text}
+    </div>
+  )
+  switch (r.k) {
+    case 'tool': {
+      const images = result?.image_refs || [],
+        files = r.name === 'SendUserFile'
+      return (
+        <>
+          <div {...disclosure(result?.error ? 'tool err' : 'tool')}>
+            ⏺ <span className="n">{r.name}</span> <span className="s">{r.summary}</span>
+            {!result && <span style={{ color: 'var(--faint)' }}> …</span>}
+          </div>
+          {(images.length > 0 || files) && (
+            <div className="tool-imgs">
+              {images.map((im, i) => image(query, im, i))}
+              {files && <SentFiles query={query} input={r.input || ''} />}
+            </div>
+          )}
+          <div className="tool-detail" data-scroll-row={id + ':detail'}>
+            <pre>{r.input}</pre>
+            {result && (result.text || (!images.length && !files)) && (
+              <pre>{result.text || (result.images ? '[' + result.images + ' image(s)]' : '(no output)')}</pre>
+            )}
+          </div>
+        </>
+      )
+    }
+    case 'thinking':
+      return (
+        <>
+          <div {...disclosure('think')}>✻ thinking</div>
+          {detail(r.text)}
+        </>
+      )
+    case 'poke': {
+      const times = r.times!.map(fmtTime)
+      return (
+        <>
+          <div
+            {...disclosure('think pokeline')}
+            data-tip="Keepalive pings and their short replies (ok / KEEPALIVE: stop)"
+          >
+            ♨ kept warm{times.length > 1 ? ' ×' + times.length : ''}
+            {!!r.stops && (
+              <span className="label"> · {r.stops === times.length ? 'all' : r.stops} said stop</span>
+            )}{' '}
+            <span className="label">· last {times.at(-1)}</span>
+          </div>
+          {detail(times.join('\n'))}
+        </>
+      )
+    }
+    case 'prompt':
+      const files = item?.attachments.filter((a) => a.kind === 'file') || []
+      return (
+        <div {...attr} className="msg prompt">
+          <div className="bubble">
+            <div
+              style={{ display: 'contents' }}
+              dangerouslySetInnerHTML={{
+                __html: renderPromptText(
+                  files.length ? item!.text : r.text.replace(/\[Image #\d+\]\s*/g, ''),
+                ),
+              }}
+            />
+            {files.map((a, i) => (
+              <FileChip key={i} a={a} />
+            ))}
+            {Array.isArray(r.images) && r.images.map((im, i) => image(query, im, i))}
+          </div>
+          <div className="label">
+            {r.source === 'queued' ? 'queued · ' : ''}
+            {fmtTime(r.ts)}
+            {controls}
+          </div>
+        </div>
+      )
+    case 'text':
+      return (
+        <div
+          {...attr}
+          className={'msg md' + (final ? ' final' : '')}
+          dangerouslySetInnerHTML={{ __html: md(r.text) }}
+        />
+      )
+    case 'peer': {
+      const t = r.text || ''
+      const from = (t.match(/from="([^"]+)"/) || t.match(/\]\s*([a-z0-9][a-z0-9_-]*)\s*(?:→ you)?:/) || [])[1]
+      const body = t
+        .replace(/^📨[^\n]*\n?/, '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\[#[^\]]*\]\s*\[[^\]]*\]\s*/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      return (
+        <>
+          <div {...disclosure('think peerline')}>
+            ✉ {/agent-chat|agent-message/.test(t) ? 'agent-chat' : 'peer message'}
+            {from ? ' · ' + from : ''}: <span className="pv">{body.slice(0, 110)}</span>{' '}
+            <span className="label">{fmtTime(r.ts)}</span>
+          </div>
+          {detail(t)}
+        </>
+      )
+    }
+    case 'notify':
+      return (
+        <div {...attr} className="small">
+          ⚙ {r.summary}
+          {r.status ? ' - ' + r.status : ''}
+        </div>
+      )
+    case 'command':
+      return (
+        <div {...attr} className="small mono">
+          ❯ {r.name} {r.args}
+        </div>
+      )
+    case 'command_out':
+      return (
+        <div {...attr} className="small mono command-output" style={{ whiteSpace: 'pre-wrap' }}>
+          {r.text}
+        </div>
+      )
+    case 'compact':
+      return (
+        <div {...attr} className="divider">
+          - context compacted -
+        </div>
+      )
+    case 'error':
+      return (
+        <div {...attr} className="err-row">
+          {r.text}
+          {controls}
+        </div>
+      )
+    default:
+      return null
+  }
+})
+
+export const Messages = memo(function Messages({
+  rows,
+  inserts,
+  scope,
+  session,
+  matched,
+  pending,
+  blocked,
+  query,
+  busy,
+  hit,
+}: {
+  rows: Row[]
+  scope?: string
+  inserts: { pos: number; node: ReactNode; blocksStopEdit?: boolean }[]
+  session?: Session
+  matched: Map<number, Item>
+  pending: boolean
+  blocked: boolean
+  query: string
+  busy: boolean
+  hit?: { pos: number; who: 'user' | 'assistant' }
+}) {
+  const display = useMemo(() => collapsePokes(rows), [rows])
+  const last = rows.findLast(
+    (r) => r.api_error || ['prompt', 'peer', 'text', 'tool', 'thinking'].includes(r.k),
+  )
+  const latest = rows.findLast((r) => r.k === 'prompt')
+  const finals = finalAnswers(rows, busy)
+  const highlighted = hit && display.find((r) => r.pos === hit.pos && r.k === (hit.who === 'user' ? 'prompt' : 'text'))
+  const results = new Map(rows.filter((r) => r.k === 'result').map((r) => [r.id, r]))
+  const seen = new Map<string, number>(),
+    list: ReactNode[] = []
+  let group: ReactNode[] = [],
+    groupId = ''
+  function flush() {
+    if (group.length)
+      list.push(
+        <div className="tools" key={'tools' + groupId} data-tool-group={groupId}>
+          {group}
+        </div>,
+      )
+    group = []
+  }
+  let index = 0
+  for (const r of display) {
+    while (index < inserts.length && inserts[index].pos <= r.pos) {
+      flush()
+      list.push(inserts[index++].node)
+    }
+    if (r.k === 'result' || (r.k === 'thinking' && !r.text?.trim())) continue
+    const base = JSON.stringify([scope, r.k, r.id || [r.pos, r.ts]])
+    const count = seen.get(base) || 0
+    seen.set(base, count + 1)
+    const id = base + ':' + count
+    const node = (
+      <Message
+        key={id}
+        id={id}
+        r={r}
+        item={matched.get(r.pos)}
+        highlight={r === highlighted}
+        controls={
+          session && r.k === 'prompt' ? (
+            <Edit
+              s={session}
+              blocked={blocked}
+              pos={r.pos}
+              latest={latest === r && !inserts.some((entry) => entry.blocksStopEdit && entry.pos > r.pos)}
+            />
+          ) : session &&
+            r === last &&
+            r.api_error &&
+            !blocked &&
+            !pending &&
+            session.cli === 'claude' &&
+            session.status !== 'busy' &&
+            (!session.running || session.kind === 'bg') ? (
+            <div className="error-actions">
+              <button data-tip="Ask the agent to continue from its last response" onClick={() => enqueue(session, 'continue')}>Continue</button>
+            </div>
+          ) : undefined
+        }
+        query={query}
+        final={finals.has(r.pos)}
+        result={r.k === 'tool' ? results.get(r.id) : undefined}
+      />
+    )
+    if (r.k === 'tool') {
+      if (!group.length) groupId = id
+      group.push(node)
+    } else {
+      flush()
+      list.push(node)
+    }
+  }
+  flush()
+  while (index < inserts.length) list.push(inserts[index++].node)
+  return list
+})

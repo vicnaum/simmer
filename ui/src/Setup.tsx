@@ -1,0 +1,197 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useStore } from './store'
+import { Menu } from './common'
+import { get } from './stream'
+import { failure, post } from './actions'
+
+type Tool = { found: boolean; version?: string; logged_in?: boolean }
+type Status = {
+  claude: Tool
+  codex: Tool
+  packaged: boolean
+  new_session_permission: string
+  helpers: boolean
+  setup_done: boolean
+}
+const tools = [
+  {
+    key: 'claude',
+    name: 'Claude Code',
+    install: 'curl -fsSL https://claude.ai/install.sh | bash',
+    login: 'claude auth login',
+    help: 'https://code.claude.com/docs/en/setup',
+  },
+  {
+    key: 'codex',
+    name: 'Codex',
+    install: 'npm install -g @openai/codex',
+    login: 'codex login',
+    help: 'https://developers.openai.com/codex/cli',
+  },
+] as const
+
+function Command({ text }: { text: string }) {
+  const [copied, set] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const id = setTimeout(() => set(false), 1500)
+    return () => clearTimeout(id)
+  }, [copied])
+  return (
+    <span className="setup-command">
+      <code>{text}</code>
+      <button
+        type="button"
+        data-tip="Copy this command, then run it in Terminal"
+        onClick={() => void navigator.clipboard.writeText(text).then(() => set(true))}
+      >
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </span>
+  )
+}
+
+export function Setup() {
+  const [status, set] = useState<Status>()
+  const [permission, choose] = useState('')
+  const [helpers, allow] = useState(true)
+  const [checking, check] = useState(false)
+  const [saving, save] = useState(false)
+  const [error, fail] = useState('')
+  const load = useCallback(async () => {
+    check(true)
+    fail('')
+    try {
+      const next = await get<Status>('/api/setup')
+      set((old) => {
+        // Checking again must not undo choices already made on the page.
+        if (!old) {
+          choose(next.new_session_permission)
+          allow(next.setup_done ? next.helpers : true)
+        }
+        return next
+      })
+    } catch (e) {
+      fail('Couldn’t check this Mac: ' + (e as Error).message)
+    } finally {
+      check(false)
+    }
+  }, [])
+  useEffect(() => void load(), [load])
+  const first = !status?.setup_done
+  const ready = status && tools.some(({ key }) => status[key].found && status[key].logged_in)
+  async function submit() {
+    save(true)
+    fail('')
+    try {
+      await post('setup', { new_session_permission: permission, helpers })
+      finished = true
+      location.hash = ''
+      useStore.setState({})
+    } catch (e) {
+      fail(failure(e))
+    } finally {
+      save(false)
+    }
+  }
+  return (
+    <div className="overview setup">
+      <Menu />
+      <h2>{first ? 'Welcome to Sess' : 'Settings'}</h2>
+      {first && (
+        <p>
+          Sess shows all your Claude Code and Codex sessions in one place and keeps them running in the background.
+          Sess runs only on this Mac.
+        </p>
+      )}
+      <h3>Your agents</h3>
+      {tools.map(({ key, name, install, login, help }) => {
+        const tool = status?.[key]
+        const ok = tool?.found && tool.logged_in
+        return (
+          <div className="setup-tool" key={key}>
+            <span className={'setup-mark' + (ok ? ' ok' : '')} aria-hidden="true">
+              {!tool ? '…' : ok ? '✓' : '–'}
+            </span>
+            <div>
+              <b>{name}</b>{' '}
+              <span className="small">
+                {!tool ? 'Checking…' : ok ? 'ready · ' + tool.version : tool.found ? 'not logged in' : 'not installed'}
+              </span>
+              {tool && !ok && (
+                <div className="setup-fix">
+                  <span className="small">
+                    Run in Terminal, or{' '}
+                    <a href={help} target="_blank" rel="noreferrer">
+                      read how
+                    </a>
+                    :
+                  </span>
+                  <Command text={tool.found ? login : install} />
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      })}
+      <div className="setup-check">
+        <button type="button" disabled={checking} data-tip="Look for Claude Code and Codex again" onClick={load}>
+          {checking ? 'Checking…' : 'Check again'}
+        </button>
+        {status && !ready && <span className="small">You need at least one of them.</span>}
+      </div>
+
+      <h3>New Claude sessions</h3>
+      {[
+        ['default', 'Ask me before changing files or running commands', 'Questions appear in Sess as cards. Recommended.'],
+        ['bypassPermissions', 'Never ask', 'Claude can change and delete anything you can. Only for work you can undo.'],
+      ].map(([value, label, hint]) => (
+        <label className="setup-choice" key={value}>
+          <input
+            type="radio"
+            name="permission"
+            checked={permission === value || (value === 'default' && !!permission && permission !== 'bypassPermissions')}
+            onChange={() => choose(value)}
+          />
+          <span>
+            {label}
+            <span className="small">{hint}</span>
+          </span>
+        </label>
+      ))}
+
+      {status?.packaged && (
+        <>
+          <h3>Teamwork</h3>
+          <label className="setup-choice">
+            <input type="checkbox" checked={helpers} onChange={(e) => allow(e.target.checked)} />
+            <span>
+              Let sessions start workers and message each other
+              <span className="small">
+                Adds the agent-chat command and three skills for Claude and Codex. Skills you already have stay as they
+                are.
+              </span>
+            </span>
+          </label>
+        </>
+      )}
+      <div className="setup-check">
+        <button
+          type="button"
+          className="primary"
+          data-tip={first ? 'Save and show your sessions' : 'Save these settings'}
+          disabled={saving || !status || (first && !ready)}
+          onClick={submit}
+        >
+          {saving ? 'Saving…' : first ? 'Start using Sess' : 'Save'}
+        </button>
+        {error && <span className="new-error">{error}</span>}
+      </div>
+    </div>
+  )
+}
+const atStart = document.querySelector<HTMLMetaElement>('meta[name=sess-setup]')?.content === 'needed'
+let finished = false
+/** The page itself says so at first, because the session list comes later. */
+export const useNeedsSetup = () =>
+  useStore((s) => !finished && (s.data ? s.data.setup_done === false : atStart))

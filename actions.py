@@ -1,0 +1,1020 @@
+"""sess actions: the hook channel (dialogs waiting for the user), background jobs, resume / stop, uploads."""
+import fcntl
+import hashlib
+import json
+import math
+import os
+import glob
+import re
+import secrets
+import shlex
+import stat
+import subprocess
+import sys
+import threading
+import tempfile
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import date, datetime
+from urllib.parse import urlsplit
+
+import driver
+
+CLAUDE_HOME = os.path.expanduser(os.environ.get("SESS_CLAUDE_HOME", "~/.claude"))
+SESS = os.path.expanduser(os.environ.get("SESS_DIR") or os.path.join(CLAUDE_HOME, "sess"))
+UPLOADS = os.path.join(SESS, "uploads")
+LAUNCHED = os.path.join(SESS, "launched.json")     # sessions sess turned into bg jobs (with its hooks)
+HOOKS_SETTINGS = os.path.join(SESS, "hooks-settings.json")
+CLAUDE_SETTINGS = os.path.join(CLAUDE_HOME, "settings.json")
+HERE = os.path.dirname(os.path.realpath(__file__))
+IMAGE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+UPLOAD_QUOTA = 512 * 1024 * 1024
+UPLOAD_TTL = 7 * 86400
+UPLOAD_LEASES = os.path.join(SESS, "retained-uploads.json")
+
+
+def atomic_json(path, data, *, mode=None, indent=None):
+    with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path), delete=False) as f:
+        try:
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+            if indent:
+                f.write("\n")
+            f.close()
+            os.replace(f.name, path)
+        finally:
+            if os.path.exists(f.name):
+                os.unlink(f.name)
+
+
+@contextmanager
+def edit_json(path, default):
+    """Lock the transaction across HTTP threads and standalone processes such as namer.py."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (FileNotFoundError, ValueError):
+            data = default
+        before = json.dumps(data)
+        yield data
+        if json.dumps(data) != before:
+            atomic_json(path, data)
+
+
+@contextmanager
+def session_lock(sid, *, blocking=True):
+    """Serialize lifecycle and delivery for a session, including across sess listeners."""
+    if not isinstance(sid, str):
+        raise ValueError("invalid session ID")
+    key = hashlib.sha256(sid.encode()).hexdigest()
+    root = os.path.join(SESS, "session-locks")
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, key), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def read_claude_settings(path):
+    try:
+        with open(path) as f:
+            settings = json.load(f)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(settings, dict):
+        raise ValueError("Claude settings must be a JSON object")
+    return settings
+
+
+def _restore_key(target, before, key):
+    if key in before:
+        target[key] = before[key]
+    else:
+        target.pop(key, None)
+
+
+def restore_claude_defaults(path, before, command):
+    """Re-read settings and restore only the fields affected by the local command."""
+    latest = read_claude_settings(path)
+    restored = dict(latest)
+    for key in ("model", "effortLevel"):
+        _restore_key(restored, before, key)
+    if command[0] == "/effort":
+        previous = before.get("modelSettings") or {}
+        current = latest.get("modelSettings") or {}
+        missing = object()
+        changed = []
+        for model in current.keys() | previous.keys():
+            old = (previous.get(model) or {}).get("effortLevel", missing)
+            new = (current.get(model) or {}).get("effortLevel", missing)
+            if old != new and (new == command[1] or (command[1] == "auto" and new is missing)):
+                changed.append(model)
+        if len(changed) > 1:
+            raise ValueError("multiple per-model effort defaults changed together")
+        for model in changed:
+            models = dict(current)
+            values = dict(models.get(model) or {})
+            _restore_key(values, previous.get(model) or {}, "effortLevel")
+            if values or model in previous:
+                models[model] = values
+            else:
+                models.pop(model, None)
+            if models or "modelSettings" in before:
+                restored["modelSettings"] = models
+            else:
+                restored.pop("modelSettings", None)
+    if restored != latest:
+        atomic_json(path, restored, mode=os.stat(path).st_mode & 0o777, indent=2)   # keep it human-formatted
+
+
+# ---------- dialogs: Claude hooks waiting for an answer ----------
+
+ELICITATION_LEASE = 25  # longer than a long poll plus the hook's tolerated outage
+ELICITATION_LIMIT = 600
+ELICITATION_FORMATS = {"email", "uri", "date", "date-time"}
+
+
+def _elicitation_choices(spec, alternatives):
+    if not isinstance(spec, dict) or set(spec) - {"type", "enum", "enumNames", alternatives}:
+        raise ValueError("unsupported choices")
+    if alternatives in spec:
+        if "enum" in spec or "enumNames" in spec:
+            raise ValueError("ambiguous choices")
+        choices = spec[alternatives]
+        if not isinstance(choices, list) or not all(isinstance(c, dict) and "const" in c
+                and not (set(c) - {"const", "title", "description"}) for c in choices):
+            raise ValueError("unsupported alternatives")
+        out = [{"value": c["const"], "title": c.get("title", str(c["const"]))} for c in choices]
+    else:
+        values = spec.get("enum")
+        labels = spec.get("enumNames", values)
+        if not isinstance(values, list) or not isinstance(labels, list) or len(values) != len(labels):
+            raise ValueError("invalid enum")
+        out = [{"value": v, "title": label if "enumNames" in spec else str(v)} for v, label in zip(values, labels)]
+    if not out or not all(isinstance(c["title"], str) for c in out):
+        raise ValueError("invalid choice labels")
+    for i, choice in enumerate(out):
+        value = choice["value"]
+        kind = spec.get("type", "choice")
+        if not _elicitation_type(kind, value) or any(_same_choice(value, c["value"]) for c in out[:i]):
+            raise ValueError("invalid or duplicate choice")
+    return out
+
+
+def _same_choice(a, b):
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+
+def _elicitation_type(kind, value):
+    if not isinstance(kind, str):
+        return False
+    number = type(value) is int or (type(value) is float and math.isfinite(value))
+    return {"string": isinstance(value, str), "boolean": type(value) is bool, "number": number,
+            "integer": number and value % 1 == 0, "choice": number or isinstance(value, (str, bool))}.get(kind, False)
+
+
+def _elicitation_field(key, spec, required):
+    if not isinstance(spec, dict):
+        raise ValueError("unsupported property")
+    kind = spec.get("type", "choice")
+    field = {"key": key, "type": kind, "required": required,
+             "title": spec.get("title") or key, "description": spec.get("description", "")}
+    if not all(isinstance(field[k], str) for k in ("title", "description")):
+        raise ValueError("invalid property label")
+    constraints = {"string": ("format", "minLength", "maxLength"), "number": ("minimum", "maximum"),
+                   "integer": ("minimum", "maximum"), "array": ("minItems", "maxItems", "uniqueItems"),
+                   "boolean": (), "choice": ()}
+    if not isinstance(kind, str) or kind not in constraints:
+        raise ValueError("unsupported property type")
+    options = {k: spec[k] for k in ("type", "enum", "enumNames", "oneOf") if k in spec}
+    if kind == "array":
+        field["choices"] = _elicitation_choices(spec.get("items"), "anyOf")
+        options = {"type", "items"}
+    elif "enum" in options or "oneOf" in options:
+        field["choices"] = _elicitation_choices(options, "oneOf")
+    elif kind == "choice":
+        raise ValueError("unknown property type")
+    limits = constraints[kind]
+    if set(spec) - set(options) - set(limits) - {"title", "description", "default"}:
+        raise ValueError("unsupported property constraint")
+    for limit in limits:
+        if limit not in spec:
+            continue
+        v = spec[limit]
+        if limit == "format":
+            valid = isinstance(v, str) and v in ELICITATION_FORMATS
+        elif limit == "uniqueItems":
+            valid = type(v) is bool
+        elif limit in ("minimum", "maximum"):
+            valid = _elicitation_type("number", v)
+        else:
+            valid = type(v) is int and v >= 0
+        if not valid:
+            raise ValueError("invalid property constraint")
+        field[limit] = v
+    if "default" in spec:
+        field["default"] = spec["default"]
+    return field
+
+
+def elicitation_input(server_name, message, mode, schema, url):
+    fields = None
+    if mode in ("form", "openai/form") and isinstance(schema, dict) and schema.get("type") == "object":
+        props, required = schema.get("properties"), schema.get("required", [])
+        if (isinstance(props, dict) and isinstance(required, list) and all(isinstance(k, str) and k in props for k in required)
+                and type(schema.get("additionalProperties", False)) is bool
+                and not set(schema) - {"type", "properties", "required", "title", "description", "additionalProperties", "$schema"}):
+            try:
+                fields = [_elicitation_field(key, spec, key in required) for key, spec in props.items()]
+            except ValueError:
+                pass  # leave unrecognized assertions to the native client
+    return dict(server=server_name, message=message, mode=mode, schema=schema, fields=fields, url=url)
+
+
+def _elicitation_format(fmt, value):
+    try:
+        if fmt == "email":
+            return bool(re.fullmatch(r"[^\s@]+@[^\s@]+", value))
+        if fmt == "uri":
+            u = urlsplit(value)
+            return bool(u.scheme and (u.scheme not in ("http", "https") or u.netloc)
+                        and not re.search(r"[\s\x00-\x1f\x7f]|%(?![\da-fA-F]{2})", value))
+        if fmt == "date":
+            return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) and date.fromisoformat(value))
+        if fmt == "date-time":
+            return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})", value)
+                        and datetime.fromisoformat(value.upper().replace("Z", "+00:00")))
+    except ValueError:
+        return False
+    return True
+
+
+def _elicitation_value(field, value):
+    kind = field["type"]
+    choices = field.get("choices")
+    offered = lambda v: any(_same_choice(v, c["value"]) for c in choices)
+    if kind == "array":
+        return (isinstance(value, list) and field.get("minItems", 0) <= len(value) <= field.get("maxItems", math.inf)
+                and all(offered(v) and not any(_same_choice(v, earlier) for earlier in value[:i])
+                        for i, v in enumerate(value)))
+    if not _elicitation_type(kind, value) or (choices is not None and not offered(value)):
+        return False
+    if kind == "string":
+        return (field.get("minLength", 0) <= len(value) <= field.get("maxLength", math.inf)
+                and _elicitation_format(field.get("format"), value))
+    if kind in ("number", "integer"):
+        return field.get("minimum", -math.inf) <= value <= field.get("maximum", math.inf)
+    return True
+
+
+def elicitation_answer(inp, answer, *, claude=False):
+    action = answer.get("action")
+    if action in ("decline", "cancel"):
+        if action == "cancel" and inp["mode"] == "url":
+            raise ValueError("use Decline to dismiss this URL request")
+        return {"action": action, "content": None}
+    if action == "defer" and claude:
+        return None
+    if action == "accept" and inp["mode"] == "url" and not claude:
+        return {"action": "accept", "content": None}
+    if action != "accept" or inp["fields"] is None:
+        raise ValueError("this elicitation cannot be accepted in sess")
+    fields = {f["key"]: f for f in inp["fields"]}
+    content = answer.get("content")
+    if not isinstance(content, dict) or content.keys() - fields.keys():
+        raise ValueError("submit only the requested form fields")
+    for key, field in fields.items():
+        if key in content:
+            if not _elicitation_value(field, content[key]):
+                raise ValueError(f"check the value for {field['title']}")
+        elif field["required"]:
+            raise ValueError(f"fill in {field['title']}")
+    return {"action": "accept", "content": content}
+
+
+def _elicitation_hook_alive(pid):
+    if type(pid) is int and 0 < pid < 2**31:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass  # the polling lease still expires if the process identity is unknown
+    return True
+
+class Dialogs:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.rev_lock = threading.Lock()
+        self.items = {}          # id -> dict(id, sid, created, event, state, out, cond)
+        self.events = {}         # sid -> list of recent hook events (Stop, Notification)
+        self.rev = 0             # bumps on every change, so the page can refresh
+
+    def bump(self):
+        with self.rev_lock:
+            self.rev += 1
+
+    def add(self, ev, rid=None):
+        if rid is None:
+            rid = uuid.uuid4().hex
+        elif not isinstance(rid, str) or len(rid) != 32 or uuid.UUID(hex=rid).hex != rid:
+            raise ValueError("invalid hook request ID")
+        with self.lock:
+            if rid in self.items:
+                if self.items[rid]["event"] != ev:
+                    raise ValueError("hook request ID already in use")
+                return rid
+            item = dict(id=rid, sid=ev.get("session_id"), created=time.time(), event=ev,
+                        state="pending", out=None, cond=threading.Event(), holder=None)
+            if ev.get("hook_event_name") == "Elicitation":
+                now = time.monotonic()
+                item.update(lease=now + ELICITATION_LEASE, deadline=now + ELICITATION_LIMIT,
+                            elicitation=elicitation_input(ev.get("mcp_server_name"), ev.get("message"),
+                                ev.get("mode") or "form", ev.get("requested_schema"), ev.get("url")))
+            else:
+                # Claude only opens one native PermissionRequest dialog at a time.
+                for d in self.items.values():
+                    if d["sid"] == item["sid"] and "elicitation" not in d and d["state"] in ("pending", "submitted"):
+                        self._close(d)
+            self.items[rid] = item
+            self.bump()
+        return rid
+
+    def _close(self, d):
+        d.update(state="gone", out=None)
+        d["cond"].set()
+        self.bump()
+
+    def close_elicitation(self, rid, sid):
+        with self.lock:
+            d = self.items.get(rid)
+            if d and d["sid"] == sid and "elicitation" in d and d["state"] != "gone":
+                self._close(d)
+
+    def note(self, ev):
+        with self.lock:
+            sid = ev.get("session_id")
+            eid = ev.get("elicitation_id")
+            if ev.get("hook_event_name") == "ElicitationResult" and eid:
+                for d in self.items.values():
+                    if (d["sid"] == sid and "elicitation" in d and d["state"] != "gone"
+                            and d["event"].get("elicitation_id") == eid
+                            and d["elicitation"]["server"] == ev.get("mcp_server_name")):
+                        self._close(d)
+            lst = self.events.setdefault(sid, [])
+            lst.append({"t": time.time(), "name": ev.get("hook_event_name"),
+                        "type": ev.get("notification_type"), "message": ev.get("message"),
+                        "last": (ev.get("last_assistant_message") or "")[:300]})
+            del lst[:-20]
+            self.bump()
+
+    def _sweep_one(self, d):
+        """a pending dialog is gone once the session stops waiting (answered in the terminal) or dies"""
+        if d["state"] not in ("pending", "submitted"):
+            return False
+        if "elicitation" in d:
+            # Claude runs this hook before it opens a native dialog, so status need not be waiting.
+            if (time.monotonic() < min(d["lease"], d["deadline"])
+                    and _elicitation_hook_alive(d["event"].get("hook_pid"))):
+                return True
+            self._close(d)
+            return False
+        try:
+            rec = driver.registry_record(d["sid"])
+        except driver.DriverError:
+            rec = None
+        age = time.time() - d["created"]
+        if rec is None:
+            d["state"] = "gone"
+        elif d["holder"] and d["holder"] != (rec.get("pid"), rec.get("_proc_start")):
+            d["state"] = "gone"
+        elif rec.get("status") == "waiting":
+            d["holder"] = (rec.get("pid"), rec.get("_proc_start"))
+            return True
+        elif d["holder"] or age > 15:
+            d["state"] = "gone"
+        if d["state"] == "gone":
+            d["cond"].set()
+            self.bump()
+        return False
+
+    def wait(self, rid, secs=8):
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            with self.lock:
+                d = self.items.get(rid)
+                if not d:
+                    return {"gone": True}
+                waiting = self._sweep_one(d)
+                if waiting and "elicitation" in d:
+                    d["lease"] = time.monotonic() + ELICITATION_LEASE
+                if waiting and d["state"] == "submitted":
+                    return {"hookSpecificOutput": d["out"]}
+                if d["state"] == "gone":
+                    return {"gone": True}
+                cond = d["cond"]
+            cond.wait(1.0)
+        return {}
+
+    def answer(self, rid, a):
+        """a = {action: allow|deny, message?, answers?{question: label}} -> hookSpecificOutput for the hook"""
+        with self.lock:
+            d = self.items.get(rid)
+            if not d or d["state"] != "pending":
+                raise ValueError("that dialog is no longer open")
+            waiting = self._sweep_one(d)
+            if d["state"] == "gone":
+                raise ValueError("that dialog is no longer open")
+            if not waiting:
+                raise ValueError("the session is still opening that dialog, try again")
+            ev = d["event"]
+            if "elicitation" in d:
+                out = elicitation_answer(d["elicitation"], a, claude=True)
+                if out is None:
+                    self._close(d)
+                else:
+                    if out["content"] is None:
+                        del out["content"]
+                    d.update(out={"hookEventName": "Elicitation", **out}, state="submitted")
+                    d["cond"].set()
+                    self.bump()
+                return {"ok": True}
+            tool, inp = ev.get("tool_name"), dict(ev.get("tool_input") or {})
+            action = a.get("action")
+            if action == "allow":
+                dec = {"behavior": "allow"}
+                if tool == "AskUserQuestion":
+                    answers = a.get("answers") or {}
+                    qs = [q.get("question") for q in inp.get("questions") or []]
+                    if not all(isinstance(answers.get(q), str) and answers.get(q).strip() for q in qs):
+                        raise ValueError("answer every question")
+                    inp["answers"] = {q: answers[q] for q in qs}
+                    dec["updatedInput"] = inp
+                elif tool == "ExitPlanMode":
+                    dec["updatedInput"] = inp
+            elif action == "deny":
+                dec = {"behavior": "deny", "message": (a.get("message") or "The user declined this in sess.")[:4000]}
+            else:
+                raise ValueError("action must be allow or deny")
+            d["out"] = {"hookEventName": "PermissionRequest", "decision": dec}
+            d["state"] = "submitted"
+            d["cond"].set()
+            self.bump()
+            return {"ok": True, "submitted": True, "confirmed": False}
+
+    def pending(self):
+        with self.lock:
+            for d in list(self.items.values()):
+                if ((d["state"] == "pending" and time.time() - d["created"] > 2)
+                        or (d["state"] == "submitted" and "elicitation" in d)):
+                    self._sweep_one(d)
+            now = time.time()
+            for rid in [k for k, d in self.items.items() if d["state"] != "pending" and now - d["created"] > 3600]:
+                del self.items[rid]
+            return [dict(id=d["id"], sid=d["sid"], created=d["created"],
+                         tool="elicitation" if "elicitation" in d else d["event"].get("tool_name"),
+                         input=d["elicitation"] if "elicitation" in d else d["event"].get("tool_input"),
+                         mode=d["event"].get("permission_mode"))
+                    for d in self.items.values() if d["state"] == "pending"]
+
+
+DIALOGS = Dialogs()
+
+
+# ---------- background jobs ----------
+
+_jobs = {"at": 0, "by_sid": {}}
+
+
+def jobs(fresh=False):
+    """sessionId -> claude agents record (background jobs, running or not)"""
+    if fresh or time.time() - _jobs["at"] > 10:
+        try:
+            ret = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True,
+                                 timeout=20, check=True)
+            recs = json.loads(ret.stdout)
+            if not isinstance(recs, list) or not all(isinstance(r, dict) for r in recs):
+                raise ValueError("expected an array of job records")
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            if fresh:
+                raise RuntimeError(f"couldn't look up Claude background jobs: {e}") from e
+            _jobs["at"] = time.time()   # sidebar can show the last known inventory
+        else:
+            _jobs.update(at=time.time(), by_sid={r["sessionId"]: r for r in recs
+                                               if r.get("kind") == "background" and r.get("sessionId")})
+    return _jobs["by_sid"]
+
+
+def launched():
+    try:
+        with open(LAUNCHED) as stream:
+            data = json.load(stream)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remember_launch(sid, job, cwd, *, distiller=False):
+    with edit_json(LAUNCHED, {}) as d:
+        d[sid] = {"job": job, "at": time.time(), "cwd": cwd, "folder": workspace_identity(cwd)}
+        if distiller:
+            d[sid]["distiller"] = True
+
+
+def remember_resume_quote(sid, quote, now):
+    with edit_json(os.path.join(SESS, "resume-quotes.json"), {}) as quotes:
+        for stale in [key for key, entry in quotes.items() if entry.get("expires", 0) <= now]:
+            quotes.pop(stale)
+        quotes[sid] = quote
+
+
+def take_resume_quote(sid):
+    path = os.path.join(SESS, "resume-quotes.json")
+    if os.path.isfile(path):
+        with edit_json(path, {}) as quotes:
+            return quotes.pop(sid, None)
+
+
+def write_hooks_settings():
+    # A Mac without developer tools has no working python3, so use the one sess runs on.
+    def hook(name):
+        command = f"{shlex.quote(sys.executable)} -B {shlex.quote(os.path.join(HERE, 'hooks', name))}"
+        # Claude runs hooks in its own environment, which doesn't know about a separate state folder.
+        own = os.path.realpath(SESS) != os.path.realpath(os.path.join(CLAUDE_HOME, "sess"))
+        return f"SESS_DIR={shlex.quote(SESS)} {command}" if own else command
+
+    cmd = hook("sess_hook.py")
+    settings = {"statusLine": {"type": "command", "command": hook("status_line.py")}, "hooks": {
+        "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 3600}]}],
+        "Elicitation": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": ELICITATION_LIMIT}]}],
+        "ElicitationResult": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 5}]}],
+        "Notification": [{"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}],
+    }}
+    for event, entry in chat_hooks().items():
+        settings["hooks"].setdefault(event, []).append(entry)
+    os.makedirs(SESS, exist_ok=True)
+    atomic_json(HOOKS_SETTINGS, settings, indent=1)
+
+
+def chat_hooks():
+    """agent-chat's delivery hooks for sessions sess starts, when the user allowed helpers on the setup page.
+    Their own settings.json may already have them: twice would deliver every message twice."""
+    try:
+        with open(os.path.join(SESS, "settings.json")) as f:
+            allowed = json.load(f).get("helpers")
+    except (OSError, ValueError, AttributeError):
+        allowed = False
+    try:
+        with open(os.path.join(CLAUDE_HOME, "settings.json")) as f:
+            own = "agent-chat hook" in json.dumps(json.load(f).get("hooks"))
+    except (OSError, ValueError, AttributeError):
+        own = False
+    tool = os.path.join(CLAUDE_HOME, "agent-chat", "agent-chat")
+    if not allowed or own or not os.path.exists(tool):
+        return {}
+    matchers = {"SessionStart": "startup|resume", "UserPromptSubmit": None, "PostToolUse": "*", "Stop": None,
+                "PermissionRequest": None}
+    return {event: {**({"matcher": matcher} if matcher else {}),
+                    "hooks": [{"type": "command", "command": f"{shlex.quote(tool)} hook {event}", "timeout": 10}]}
+            for event, matcher in matchers.items()}
+
+
+def _launch_flags(perm_mode, name, model):
+    flags = ["--settings", HOOKS_SETTINGS]
+    if perm_mode == "bypassPermissions":
+        flags.append("--dangerously-skip-permissions")
+    elif perm_mode in ("acceptEdits", "plan", "default", "auto", "dontAsk"):
+        flags += ["--permission-mode", perm_mode]
+    if name:
+        flags += ["-n", name[:80]]
+    if model and model.startswith("claude-"):
+        flags += ["--model", model]
+    return flags
+
+
+def _job_of(out):
+    return out.split("backgrounded · ", 1)[1].split()[0] if "backgrounded · " in out else None
+
+
+class MissingSessionFolder(ValueError):
+    pass
+
+
+class WorkspaceNotTrusted(ValueError):
+    def __init__(self, cwd, message=None):
+        super().__init__(message or f"Workspace not trusted: {cwd}")
+        self.cwd = cwd
+
+
+def _folder_id(folder):
+    return [folder.st_dev, folder.st_ino, getattr(folder, "st_birthtime", None)]
+
+
+def workspace_identity(cwd):
+    try:
+        if not cwd or not os.path.isabs(cwd) or os.path.realpath(cwd) != cwd:
+            return None
+        folder = os.lstat(cwd)
+        if stat.S_ISDIR(folder.st_mode):
+            return _folder_id(folder)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def known_workspace(cwd, identity):
+    if not identity:
+        return False
+    try:
+        with open(os.path.join(SESS, "created-workspaces.json")) as stream:
+            if json.load(stream).get(cwd) == identity:
+                return True
+    except (OSError, ValueError, AttributeError):
+        pass
+    return any(isinstance(row, dict) and row.get("cwd") == cwd and row.get("folder") == identity
+               for row in launched().values())
+
+
+def trust_workspace(cwd, identity, *, empty=False):
+    with session_lock("workspace:" + cwd):
+        if not identity or workspace_identity(cwd) != identity:
+            raise ValueError(f"The workspace changed before Claude could trust it: {cwd}")
+        try:
+            expected = os.lstat(cwd)
+            if _folder_id(expected) != identity:
+                raise ValueError(f"The workspace changed before Claude could trust it: {cwd}")
+            driver.trust_workspace(cwd, expected=expected, empty=empty)
+        except (driver.DriverError, OSError) as error:
+            raise ValueError(f"Couldn't trust {cwd}: {error}") from error
+    home = os.path.expanduser("~")
+    return "trusted " + ("~" + cwd[len(home):] if cwd.startswith(home + "/") else cwd)
+
+
+@contextmanager
+def new_session_folder(cwd, create_folder):
+    if not isinstance(create_folder, bool):
+        raise ValueError("create_folder must be true or false")
+    if not isinstance(cwd, str) or not cwd.strip() or any(ch in cwd for ch in "\0\r\n\t"):
+        raise ValueError("Enter a folder path on one line.")
+    path = os.path.expanduser(cwd)
+    cwd = os.path.realpath(path)
+    if os.path.isdir(cwd):
+        yield cwd, None
+        return
+
+    parent = os.path.abspath(path)
+    while not os.path.lexists(parent):
+        parent = os.path.dirname(parent)
+    if not os.path.isdir(parent):
+        raise ValueError(f"An existing file or broken link blocks this folder path: {parent}")
+    home = os.path.realpath(os.path.expanduser("~"))
+    library = os.path.join(home, "Library")
+    protected = (library.casefold(), os.path.realpath(library).casefold())
+    if (os.path.commonpath((home, cwd)) != home or cwd == home
+            or any(os.path.commonpath((cwd.casefold(), p)) == p for p in protected)):
+        raise ValueError("New folders must be inside your home folder and outside ~/Library.")
+    if not create_folder:
+        raise MissingSessionFolder(f"Folder doesn't exist: {cwd}")
+    try:
+        os.makedirs(cwd, exist_ok=False)
+    except OSError as e:
+        raise ValueError(f"Couldn't create folder {cwd}: {e.strerror or e}") from e
+    try:
+        folder = os.lstat(cwd)
+        if not stat.S_ISDIR(folder.st_mode) or os.path.realpath(cwd) != cwd:
+            raise ValueError("The new folder changed before launch.")
+        with edit_json(os.path.join(SESS, "created-workspaces.json"), {}) as created:
+            created[cwd] = _folder_id(folder)
+        yield cwd, folder
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as e:
+        raise ValueError(f"Created folder {cwd}. Couldn't start the session: {e}") from e
+
+
+def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, create_folder=False):
+    """Start a brand-new background session (with sess hooks) in cwd, optionally with a first prompt."""
+    cmd = ["claude", "--bg"] + _launch_flags(perm_mode, name, model)
+    if prompt.strip():
+        cmd += ["--", driver.sanitize(prompt).strip()]      # never parsed as a CLI option
+    with new_session_folder(cwd, create_folder) as (cwd, folder):
+        notice = None
+        if folder is not None:
+            notice = trust_workspace(cwd, _folder_id(folder), empty=True)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+        out = (r.stdout + r.stderr).strip()
+        job = _job_of(out)
+        if r.returncode != 0 or not job:
+            raise ValueError(out[:500] or f"claude exited {r.returncode}")
+        sid = None
+        for _ in range(20):
+            try:
+                rec = next((x for x in jobs(fresh=True).values() if x.get("id") == job), None)
+            except RuntimeError:
+                break   # the CLI already reported the new job ID
+            if rec:
+                sid = rec.get("sessionId")
+                break
+            time.sleep(0.5)
+        def _session_records():
+            out = []
+            for f in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
+                try:
+                    with open(f) as fh:
+                        out.append(json.load(fh))
+                except (OSError, ValueError):
+                    pass
+            return out
+
+        for _ in range(20 if not sid else 0):
+            # `claude agents` can fail or lag; the live session record carries the same job id
+            sid = next((r.get("sessionId") for r in _session_records() if r.get("jobId") == job and r.get("sessionId")),
+                       None)
+            if sid:
+                break
+            time.sleep(0.5)
+        if sid:
+            _remember_launch(sid, job, cwd)
+        result = {"ok": True, "job": job, "sid": sid, "output": out[:300]}
+        if folder is not None:
+            result.update(created_folder=cwd, trust_status=notice)
+        return result
+
+
+def _named_job_flags(existing, name):
+    """Keep the saved options, including tool and permission restrictions."""
+    job = existing.get("id") or ""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
+        raise ValueError("couldn't identify the saved background job")
+    try:
+        with open(os.path.join(CLAUDE_HOME, "jobs", job, "state.json")) as f:
+            saved = json.load(f)
+        flags = saved["respawnFlags"]
+        if (saved["sessionId"] != existing["sessionId"] or not isinstance(flags, list)
+                or not all(isinstance(flag, str) for flag in flags)):
+            raise ValueError("unexpected background job options")
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"couldn't read saved options for background job {job}: {e}") from e
+    kept = []
+    args = iter(flags)
+    for arg in args:
+        if arg in ("-n", "--name"):
+            next(args, None)
+        elif not arg.startswith(("-n=", "--name=")):
+            kept.append(arg)
+    return kept + ["-n", name[:80]]
+
+
+def session_folder(sid, cwd):
+    """The folder to resume a session in. When its last folder was deleted (a session can cd into a subfolder
+    and later remove it), fall back to the nearest parent that is the project its transcript is stored under."""
+    if cwd and os.path.isdir(cwd):
+        return cwd
+    projects = {os.path.basename(os.path.dirname(p))
+                for p in glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", f"{sid}.jsonl"))}
+    folder = cwd or ""
+    while folder and folder != os.path.dirname(folder):
+        folder = os.path.dirname(folder)
+        if re.sub(r"[^A-Za-z0-9]", "-", folder) in projects and os.path.isdir(folder):
+            return folder
+    return cwd
+
+
+def _verified_launch(job):
+    """Resolve the daemon's exact SID and verify that the job still holds it."""
+    _jobs["at"] = 0
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        actual = next((s for s, row in jobs(fresh=True).items() if row.get("id") == job), None)
+        if actual and (holder := driver.registry_record(actual)) and holder.get("jobId") == job:
+            return actual
+        time.sleep(0.25)
+    raise ValueError(f"Claude launched job {job}, but its session ID could not be verified")
+
+
+def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False):
+    """Launch a separate distiller without changing the source job or branch binding."""
+    if not os.path.isfile(HOOKS_SETTINGS):
+        write_hooks_settings()
+    cmd = ["claude", "--bg"]
+    if not fresh:
+        cmd += ["--resume", sid, "--fork-session"]
+    cmd += _launch_flags(perm_mode, name, model)
+    cmd += ["--", driver.sanitize(prompt)]
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+    out = (r.stdout + r.stderr).strip()
+    job = _job_of(out)
+    if r.returncode or not job:
+        raise ValueError(out[:500] or f"claude exited {r.returncode}")
+    try:
+        actual = _verified_launch(job)
+        if actual == sid:
+            raise ValueError("Claude returned the original session instead of a separate distiller.")
+        _remember_launch(actual, job, os.path.realpath(cwd), distiller=True)
+    except Exception:
+        # A reported job is ours. Never stop the source's live job.
+        source = driver.registry_record(sid) or {}
+        if source.get("jobId") != job:
+            stop(job)
+        raise
+    return {"job": job, "sid": actual}
+
+
+def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=False):
+    """Continue a closed session as a background job. Refuses when any process holds it."""
+    if driver.registry_record(sid):
+        raise ValueError("the session is already running")
+    cwd = session_folder(sid, cwd)
+    if not cwd or not os.path.isdir(cwd):
+        raise ValueError(f"its folder {cwd!r} doesn't exist")
+    existing = jobs(fresh=True).get(sid)
+    if existing and (existing.get("pid") or existing.get("state") in ("starting", "working", "queued")):
+        raise ValueError("the background job is already running or starting")
+    # Even a repeated -n creates a new UUID on an existing daemon job. Reuse
+    # its saved options when its title already matches.
+    reuse = existing and (same_session or not name or name[:80] == existing.get("name"))
+    cmd = ["claude", "--bg", "--resume", sid]
+    if existing and not reuse:
+        cmd += _named_job_flags(existing, name)
+    elif not existing:
+        cmd += _launch_flags(perm_mode, None if same_session else name, model)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+    out = (r.stdout + r.stderr).strip()
+    job = _job_of(out)
+    if r.returncode != 0 or not job:
+        trust_error = f"Workspace not trusted. Run `claude` in {cwd} once and accept the trust prompt, then retry."
+        if not job and trust_error in out.splitlines():
+            raise WorkspaceNotTrusted(cwd, trust_error)
+        raise ValueError(out[:500] or f"claude exited {r.returncode}")
+    actual = _verified_launch(job)
+    if same_session and actual != sid:
+        try:
+            stop(job)
+        except (ValueError, OSError, subprocess.SubprocessError) as e:
+            raise ValueError(f"Claude could not resume the same session and started job {job}. "
+                             f"Stop that continuation before retrying. {e}") from e
+        raise ValueError("Claude could not resume the same session. Use Edit and resend from here to create a fork.")
+    if actual != sid and driver.registry_record(sid):
+        # Something else opened the session meanwhile, so Claude made a copy nobody asked for.
+        try:
+            stop(job)
+        except (ValueError, OSError, subprocess.SubprocessError) as e:
+            raise ValueError(f"The session is already running, and its extra copy {job} could not be closed: {e}") from e
+        raise ValueError("the session is already running")
+    hooks = not existing or sid in launched()
+    if hooks and (not reuse or actual != sid):
+        _remember_launch(actual, job, os.path.realpath(cwd))
+    return {"ok": True, "job": job, "sid": actual, "output": out[:500], "hooks": hooks}
+
+
+def rebind_claude(source, target, job):
+    try:
+        subprocess.run(["agent-chat", "rebind-claude", source, target, job],
+                       capture_output=True, timeout=8, check=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"sess: agent-chat rebind for {source[:8]} → {target[:8]}: {e}", file=sys.stderr)
+
+
+def move_keepalive_hold(source, target, now):
+    # The keepalive CLI resolves live holders and agent names. A fork's old SID
+    # may have neither by the time the new background job is verified.
+    chat = os.environ.get("AGENT_CHAT_HOME") or os.path.expanduser("~/.claude/agent-chat")
+    path = os.path.join(chat, "keepalive-holds.json")
+    if not os.path.isfile(path):
+        return
+    with edit_json(path, {}) as holds:
+        until = holds.pop(source, 0)
+        if until > now:
+            holds[target] = max(until, holds.get(target, 0))
+
+
+def stop(job):
+    r = subprocess.run(["claude", "stop", job], capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise ValueError((r.stdout + r.stderr).strip()[:300])
+    _jobs["at"] = 0
+    return {"ok": True}
+
+
+# ---------- uploads ----------
+
+def save_upload(media, data, queued_paths=()):
+    ext = IMAGE_TYPES.get(media)
+    if not ext:
+        raise ValueError("only png, jpeg, gif or webp images")
+    if len(data) > 15 * 1024 * 1024:
+        raise ValueError("image too large (15 MB max)")
+    os.makedirs(UPLOADS, exist_ok=True)
+    path = os.path.join(UPLOADS, "temp-" + uuid.uuid4().hex + ext)
+    with edit_json(UPLOAD_LEASES, {}) as retained:
+        drafts = {name for names in retained.get("drafts", {}).values() for name in names}
+        before = time.time() - UPLOAD_TTL
+        size = 0
+        with os.scandir(UPLOADS) as entries:
+            for entry in entries:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if (entry.name.startswith("temp-") and st.st_mtime < before
+                        and entry.name not in retained and entry.name not in drafts and entry.path not in queued_paths):
+                    os.unlink(entry.path)
+                else:
+                    size += st.st_size
+        if size + len(data) > UPLOAD_QUOTA:
+            raise ValueError("sess upload quota reached (512 MiB)")
+        with open(path, "xb") as f:
+            f.write(data)
+    return path
+
+
+FILES = os.path.join(SESS, "files")
+FILE_MAX = 100 * 1024 * 1024
+
+
+def save_file(name, data):
+    """A file the user dropped into a message: browsers never reveal a dropped file's real path, so sess keeps
+    a copy under ~/.claude/sess/files/<id>/<original name> and the message refers to that path."""
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    base = "".join(c for c in base if ord(c) >= 32 and c not in '/\x7f') or "file"
+    if base in (".", ".."):
+        base = "file"
+    if len(data) > FILE_MAX:
+        raise ValueError("file too large (100 MB max)")
+    folder = os.path.join(FILES, uuid.uuid4().hex[:12])
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, base[:200])
+    with open(path, "xb") as f:
+        f.write(data)
+    return path
+
+
+def use_uploads(paths, *, retain=False):
+    """Renew the lease, or keep a path permanently before Codex records it in a turn."""
+    if not paths:
+        return
+    if not isinstance(paths, list):
+        raise ValueError("invalid image attachments")
+    with edit_json(UPLOAD_LEASES, {}) as retained:
+        if not all(isinstance(p, str) and upload_path_ok(p) for p in paths):
+            raise ValueError("images must be uploaded through sess and still available")
+        for path in paths:
+            name = os.path.basename(os.path.realpath(path))
+            if name.startswith("temp-"):
+                if retain:
+                    retained[name] = True
+                else:
+                    os.utime(path, None)
+
+
+def lease_draft_uploads(owner, paths):
+    """Keep uploaded images through TTL expiry until this browser draft releases them."""
+    if not isinstance(owner, str) or not re.fullmatch(r"[a-z0-9:-]{32,100}", owner):
+        raise ValueError("invalid draft owner")
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise ValueError("invalid draft attachments")
+    with edit_json(UPLOAD_LEASES, {}) as retained:
+        drafts = retained.setdefault("drafts", {})
+        names = []
+        missing = []
+        for path in dict.fromkeys(paths):
+            if not upload_path_ok(path):
+                missing.append(path)
+                continue
+            os.utime(path, None)
+            names.append(os.path.basename(os.path.realpath(path)))
+        if names:
+            drafts[owner] = names
+        else:
+            drafts.pop(owner, None)
+    return missing
+
+
+def file_attachments(paths):
+    """Validate references to files saved through the composer."""
+    if not isinstance(paths, list):
+        raise ValueError("invalid file attachments")
+    root = os.path.realpath(FILES) + os.sep
+    for path in paths:
+        if (not isinstance(path, str) or not os.path.isabs(path) or driver.sanitize(path) != path
+                or "\n" in path or "\t" in path or not os.path.realpath(path).startswith(root)
+                or not os.path.isfile(path)):
+            raise ValueError("attachments must be files uploaded through sess and still available")
+    return paths
+
+
+def upload_path_ok(p):
+    if not os.path.isabs(p) or any(ord(c) < 32 or ord(c) == 127 for c in p):
+        return False
+    p = os.path.realpath(p)
+    return p.startswith(os.path.realpath(UPLOADS) + os.sep) and os.path.isfile(p)
+
+
+def new_token():
+    return secrets.token_urlsafe(24)

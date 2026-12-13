@@ -1,0 +1,211 @@
+import { organize, sessionFoldNames, type Group, type LayoutInput, type Order, type SessionFold } from './layout'
+import type { Preferences } from './store'
+import { now } from './format'
+
+type Row = LayoutInput['sessions'][string]
+export type Expansion = { workers: Record<string, boolean>; stopped: Record<string, boolean> }
+export type Settings = { query: string; prefs: Preferences; expansion: Expansion; order?: Order; selected?: string }
+export type Entry =
+  | {
+      branch: string
+      kid: boolean
+      waiting: boolean
+      count: number
+      busy: number
+      need: number
+      open: boolean
+      foldable: boolean
+      flat?: boolean
+    }
+  | { parent: string; stopped: number; open: boolean }
+type Badge = { last: number; need: number; busy: number; idle: number; times: string }
+type Section = {
+  path: string
+  closed: boolean
+  sub: boolean
+  shown: number
+  folded: number
+  children: string[]
+  top: Entry[]
+  folds: { kind: SessionFold; count: number; open: boolean; rows: Entry[] }[]
+}
+type Roots = {
+  needs: Entry[]
+  open: string[]
+  recent: string[]
+  rest: string[]
+  restCount: number
+  allProjects: boolean
+  searching: boolean
+}
+export type SidebarPlan = { roots?: Roots; groups: Record<string, Section>; badges: Record<string, Badge> }
+
+export function headerStats(data: LayoutInput, parents: Map<string, string | undefined>, homes = new Map<string, string>()) {
+  const keys = new Map([...parents.keys()].map((path) => [path, data.projects[path].sessions.filter((key) => !homes.has(key))]))
+  for (const [key, path] of homes) keys.get(path)?.push(key)
+  const badges: SidebarPlan['badges'] = {}
+  const waiting = new Set(data.dialogs.map((d) => d.sid))
+  const time = now()
+  for (const path of parents.keys()) {
+    const p = data.projects[path]
+    let last = p.last || 0,
+      need = 0,
+      busy = 0,
+      idle = 0
+    const warm: number[] = []
+    for (const key of keys.get(path)!) {
+      const row = data.sessions[key]
+      if (!row) continue
+      const needs = row.status === 'waiting' || waiting.has(row.sid)
+      if (needs) need++
+      if (row.status === 'busy') busy++
+      else if (row.running && !needs) idle++
+      if (row.warm_until > time) warm.push(row.warm_until)
+      last = Math.max(last, row.last_activity || 0)
+    }
+    for (let parent: string | undefined = path; parent; parent = parents.get(parent)) {
+      const badge = (badges[parent] ??= { last: 0, need: 0, busy: 0, idle: 0, times: '' })
+      badge.last = Math.max(badge.last, last)
+      badge.need += need
+      badge.busy += busy
+      badge.idle += idle
+      if (warm.length) badge.times += (badge.times ? ',' : '') + warm.join(',')
+    }
+  }
+  return badges
+}
+
+export function plan(data: LayoutInput, { prefs, query, expansion, order, selected }: Settings) {
+  const view = organize(data, prefs.onlyWorking, query, order, selected)
+  const { searching, filtering, kids, waitingKids, familyLive, selectedFamily, parents, homes } = view
+  const groups: SidebarPlan['groups'] = {}
+  const badges = headerStats(data, parents, homes)
+  const counts = new Map<string, { size: number; busy: number; need: number }>()
+  function family(s: Row) {
+    const cached = counts.get(s.key)
+    if (cached) return cached
+    const waiting = waitingKids.get(s.key) || 0
+    const info = { size: 1 + waiting, busy: Number(s.status === 'busy'), need: waiting }
+    for (const child of kids.get(s.key) || []) {
+      const sub = family(child)
+      info.size += sub.size
+      info.busy += sub.busy
+      info.need += sub.need
+    }
+    counts.set(s.key, info)
+    return info
+  }
+  function append(entries: Entry[], s: Row, kid = false, selectionOnly = false) {
+    const children = kids.get(s.key) || []
+    const { size, busy, need } = family(s)
+    const open = !selectionOnly && (searching || (expansion.workers[s.key] ?? filtering))
+    entries.push({
+      branch: s.key,
+      kid,
+      waiting: false,
+      count: size - 1,
+      busy: busy - Number(s.status === 'busy'),
+      need,
+      open,
+      foldable: children.length > 0 && !searching,
+    })
+    if (!open) {
+      for (const child of children)
+        if (selectedFamily.has(child.key)) append(entries, child, true, selectionOnly)
+      return
+    }
+    const live = children.filter(familyLive)
+    for (const child of live) append(entries, child, true)
+    const stopped = children.filter((child) => !familyLive(child))
+    if (searching) {
+      for (const child of stopped) append(entries, child, true)
+    } else if (stopped.length) {
+      const shown = !!expansion.stopped[s.key]
+      entries.push({ parent: s.key, stopped: stopped.length, open: shown })
+      for (const child of stopped)
+        if (shown || selectedFamily.has(child.key)) append(entries, child, true, !shown)
+    }
+  }
+  function project(p: Group, sub = false): string {
+    const path = p.project.cwd
+    const closed = !searching && !filtering && !!prefs.projectClosed[path]
+    const openFolds = prefs.sessionFolds?.[path] || []
+    const folds: Section['folds'] = []
+    const group: Section = {
+      path,
+      closed,
+      sub,
+      shown: p.top.length,
+      folded: sessionFoldNames.reduce((total, kind) => total + p.folds[kind].length, 0),
+      children: closed ? [] : p.children.map((c) => project(c, true)),
+      top: [],
+      folds,
+    }
+    groups[path] = group
+    if (!closed) for (const row of p.top) append(group.top, row)
+    if (!searching && !filtering) {
+      for (const kind of sessionFoldNames) {
+        const bucket = p.folds[kind]
+        if (!bucket.length) continue
+        const open = openFolds.includes(kind)
+        const rows: Entry[] = []
+        if (!closed) {
+          for (const row of bucket) {
+            if (!open && !selectedFamily.has(row.key)) continue
+            append(rows, row, false, !open)
+            group.shown++
+          }
+        }
+        folds.push({ kind, count: bucket.length, open, rows })
+      }
+    }
+    return path
+  }
+  const needs = view.needsRows.map((s): Entry => ({
+    branch: s.key, kid: false, waiting: true, count: 0, busy: 0, need: 0, open: false, flat: true, foldable: false,
+  }))
+  const open = view.open.map((p) => project(p))
+  const recent = view.recent.map((p) => project(p))
+  const rest = prefs.allProjects ? view.rest.map((p) => project(p)) : []
+  return {
+    groups,
+    badges,
+    parents,
+    homes,
+    roots: { needs, open, recent, rest, restCount: view.restCount, allProjects: prefs.allProjects, searching },
+  }
+}
+
+type Changes<T> = Record<string, T | null>
+export type PlanDelta = { roots?: Roots; groups: Changes<Section>; badges: Changes<Badge> }
+function diff<T>(before: Record<string, T>, after: Record<string, T>) {
+  const result: Changes<T> = {}
+  if (before === after) return result
+  for (const key of Object.keys(before)) if (!after[key]) result[key] = null
+  for (const [key, value] of Object.entries(after))
+    if (JSON.stringify(before[key]) !== JSON.stringify(value)) result[key] = value
+  return result
+}
+export function changes(before: SidebarPlan, after: SidebarPlan): PlanDelta {
+  return {
+    roots: JSON.stringify(before.roots) === JSON.stringify(after.roots) ? undefined : after.roots,
+    groups: diff(before.groups, after.groups),
+    badges: diff(before.badges, after.badges),
+  }
+}
+function revised<T>(old: Record<string, T>, delta: Changes<T>) {
+  if (!Object.keys(delta).length) return old
+  const next = { ...old }
+  for (const [key, value] of Object.entries(delta)) {
+    if (value === null) delete next[key]
+    else next[key] = value
+  }
+  return next
+}
+export function updatePlan(old: SidebarPlan, delta: PlanDelta): SidebarPlan {
+  return {
+    roots: delta.roots ?? old.roots,
+    groups: revised(old.groups, delta.groups),
+    badges: revised(old.badges, delta.badges),
+  }
+}

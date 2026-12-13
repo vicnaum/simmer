@@ -1,0 +1,102 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import actions
+import defaults
+import plan_value
+from usage_ledger import Ledger
+
+LOGIN = {"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max", "planTier": "max_20x"}
+
+
+class DefaultsTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = str(self.dir / "settings.json")
+
+    def test_new_install_asks_for_permission(self):
+        self.assertEqual(defaults.load(self.path)["new_session_permission"], "default")
+        # Using sess later must not turn it into an old install.
+        (self.dir / "state.json").write_text(json.dumps({"kept_seeded": 1}))
+        self.assertEqual(defaults.load(self.path)["new_session_permission"], "default")
+
+    def test_install_from_before_settings_keeps_skipping(self):
+        (self.dir / "state.json").write_text(json.dumps({"kept_seeded": 1}))
+        self.assertEqual(defaults.load(self.path)["new_session_permission"], "bypassPermissions")
+        self.assertEqual(json.loads(Path(self.path).read_text())["new_session_permission"], "bypassPermissions")
+
+    def test_unknown_permission_asks(self):
+        Path(self.path).write_text(json.dumps({"new_session_permission": "yolo"}))
+        self.assertEqual(defaults.load(self.path)["new_session_permission"], "default")
+
+
+class PlanValueTest(unittest.TestCase):
+    period = {"used_pct": 100, "amount": 3174.5, "resets": 5}
+
+    def value(self, login=LOGIN, period=period):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        ledger = Mock(read_finished_period=Mock(return_value=period))
+        value = plan_value.PlanValue(ledger, login=lambda: login, path=os.path.join(folder, "plan.json"))
+        with patch.object(actions.DIALOGS, "bump"):
+            value.refresh()
+        value.next = time.time() + 60
+        return value.get()
+
+    def test_ratio_of_a_full_week(self):
+        self.assertEqual(self.value(), {"ratio": 69.02, "week": 46.0})
+
+    def test_api_prices_without_a_measured_week_or_a_known_plan(self):
+        self.assertIsNone(self.value(period=None))
+        self.assertIsNone(self.value(period={**self.period, "used_pct": 5}))
+        self.assertIsNone(self.value(login={**LOGIN, "planTier": "team_7x"}))
+        self.assertIsNone(self.value(login={"loggedIn": True, "authMethod": "api_key"}))
+        self.assertIsNone(self.value(login={"loggedIn": False}))
+
+    def test_only_a_finished_week_counts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with Ledger(root / "claude", root / "codex", root / "sess") as ledger:
+            week = 7 * 86400
+            for ts, used, resets in ((week - 10, 80, week), (week + 10, 3, 2 * week)):
+                ledger.conn.execute("INSERT INTO meters VALUES ('claude','weekly','account',?,?,?)", (ts, used, resets))
+            ledger.conn.commit()
+            self.assertIsNone(ledger.read_finished_period("claude", now=week - 5))
+            period = ledger.read_finished_period("claude", now=week + 20)
+        self.assertEqual((period["used_pct"], period["resets"]), (80, week))
+
+
+class StatusLineTest(unittest.TestCase):
+    sid = "7" * 8 + "-7777-7777-7777-777777777777"
+
+    def run_line(self, home, data):
+        script = Path(__file__).parent / "hooks" / "status_line.py"
+        return subprocess.run([sys.executable, str(script)], input=data, capture_output=True, text=True, timeout=20,
+                              env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+
+    def test_saves_the_numbers_and_keeps_the_users_own_line(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        data = json.dumps({"session_id": self.sid, "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"},
+                           "context_window": {"total_input_tokens": 5, "context_window_size": 10}, "effort": None,
+                           "rate_limits": {"seven_day": {"used_percentage": 21}}})
+        self.assertEqual(self.run_line(home, data).stdout, "")
+        saved = json.loads((home / ".claude/sess/status" / f"{self.sid}.json").read_text())
+        self.assertEqual((saved["used"], saved["size"], saved["model_id"], saved["rate_limits"]["seven_day"]),
+                         (5, 10, "claude-opus-5-5", {"used_percentage": 21}))
+        (home / ".claude/settings.json").write_text(json.dumps(
+            {"statusLine": {"type": "command", "command": "grep -c session_id | sed 's/^/mine /'"}}))
+        self.assertEqual(self.run_line(home, data).stdout, "mine 1\n")
+
+    def test_bad_input_is_ignored(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result = self.run_line(home, "not json")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

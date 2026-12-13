@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Refresh the passive ledger and print a date-range usage report."""
+
+import argparse
+from datetime import datetime
+import json
+import sqlite3
+import textwrap
+import time
+
+from usage_ledger import Ledger, read_rates, summarize, timestamp
+
+
+def _date(value):
+    parsed = timestamp(value)
+    if parsed is None:
+        raise argparse.ArgumentTypeError("expected an ISO date or datetime")
+    return parsed
+
+
+def _instant(value):
+    return datetime.fromtimestamp(value).astimezone().isoformat(timespec="seconds")
+
+
+def _number(value, spec=","):
+    return "—" if value is None else format(value, spec)
+
+
+def _table(headers, rows):
+    if not rows:
+        print("No matching records.")
+        return
+    data = [headers, *rows]
+    widths = [max(map(len, column)) for column in zip(*data)]
+    for row in data:
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+
+
+def _usage_table(rows):
+    _table(("Provider", "Entrypoint", "Model", "Input", "Write 5m", "Write 1h", "Write unsplit",
+            "Read", "Output", "Thinking*", "Total", "Est. USD", "Requests", "Turns",
+            "Req/turn", "Tok/turn", "Out/turn", "Tools/turn"), [
+        (row["provider"], row["entrypoint"], row["model"],
+         *(_number(row["tokens"][key]) for key in ("input", "cache_5m", "cache_1h", "cache_unsplit",
+                                                  "cache_read", "output", "thinking", "total")),
+         _number(row["cost_usd"], ",.4f") + ("†" if row["unpriced_requests"] else ""),
+         _number(row["requests"]), _number(row["turns"]),
+         *(_number(row[key], ",.2f") for key in ("requests_per_turn", "tokens_per_turn",
+                                                "output_per_turn", "tools_per_turn")))
+        for row in rows
+    ])
+
+
+def _ci(interval):
+    return f"[{interval[0]:.4g}, {interval[1]:.4g}]"
+
+
+def _print_report(report):
+    print(f"Usage from {_instant(report['since'])} up to {_instant(report['until'])}")
+    print("\nObserved usage by entrypoint and model")
+    _usage_table(report["usage"])
+    print("\nSynthetic scratch-measure sessions")
+    _usage_table(report["synthetic"])
+    print("\n* Thinking is a subset of output and is summed where recorded. "
+          "Turn averages use completed turns within the range.")
+    print("† Some or all requests lack local pricing. Claude estimates use sess's input and cache-read "
+          "rates (including its fallback), plus 1.25× input for 5m/unsplit writes, 2× for 1h writes "
+          "and 5× for output unless explicit model rates are supplied.")
+
+    print("\nObserved meters and attribution")
+    if not report["meters"]:
+        print("No saved meter readings in range. The data cannot distinguish entrypoint weights.")
+    for meter in report["meters"]:
+        first, last = meter["first"], meter["last"]
+        print(f"\n{meter['provider']} {meter['window']} ({meter['pool']}): {meter['points']:,} readings, "
+              f"{first['used_pct']:g}% at {_instant(first['ts'])} to "
+              f"{last['used_pct']:g}% at {_instant(last['ts'])}.")
+        print(f"Observed increases above prior same-reset readings {meter['observed_movement_pp']:g} percentage points. "
+              f"Fit uses {meter['intervals']:,} eligible intervals covering "
+              f"{meter['fitted_movement_pp']:g} percentage points.")
+        if meter["excluded"]:
+            formatted = ", ".join(f"{n:,} {reason.replace('_', ' ')}"
+                                  for reason, n in sorted(meter["excluded"].items()))
+            print(f"Excluded intervals: {formatted}.")
+        if meter["weights"]:
+            _table(("Entrypoint", "pp/USD", "95% CI", "Fitted pp", "Share of fitted movement"), [
+                (key, f"{weight['pp_per_dollar']:.4g}", _ci(weight["ci95"]),
+                 f"{weight['fitted_pp']:.4g}", _number(weight["share"], ".1%"))
+                for key, weight in meter["weights"].items()
+            ])
+        if comparison := meter["comparison"]:
+            print(f"sdk-cli minus cli: {comparison['sdk_minus_cli']:.4g} pp/USD, "
+                  f"95% CI {_ci(comparison['ci95'])}.")
+        if meter["reason"]:
+            print(meter["reason"])
+    if report["meters"]:
+        print("\nWeights are observational. The fit assumes independent residuals. Meter rounding, "
+              "reporting delays and usage absent from these files can affect the estimates.")
+
+    print("\nClaude behaviour by model and recorded effort")
+    _table(("Model", "Effort", "Entrypoint", "Turns", "Matched", "Median output", "Median req",
+            "Median tools", "Median thinking", "Thinking n"), [
+        (row["model"], row["effort"], row["entrypoint"], _number(row["turns"]),
+         "yes" if row["matched"] else "—", _number(row["output_median"]), _number(row["requests_median"]),
+         _number(row["tools_median"]), _number(row["thinking_median"]), _number(row["thinking_turns"]))
+        for row in report["behaviour"]
+    ])
+    if not any(row["matched"] for row in report["behaviour"]):
+        print("No same-model, same-effort cli/sdk-cli pair in this range.")
+    print("Workloads differ. These medians describe completed non-subagent turns. "
+          "Thinking medians use turns with recorded thinking counts for every request.")
+
+
+def _print_request_report(groups):
+    print("\nClaude Messages API request shapes")
+    if not groups:
+        print("No ingested request bodies in this range.")
+    for group in groups:
+        print(f"\n{group['entrypoint']} / {group['model']} ({group['requests']:,} requests)")
+        sources = ", ".join(f"{source} ({n:,})" for source, n in sorted(group["query_sources"].items()))
+        print(f"Query sources: {sources}")
+        totals = ", ".join(f"{key} {_number(value, ',.2f')}" for key, value in group["tokens_per_request"].items())
+        print(f"Mean tokens per request ({group['usage_requests']:,} with usage): {totals or 'unavailable'}")
+        if averages := group["request_averages"]:
+            print(f"Mean request size {_number(averages.get('body_bytes'), ',.0f')} bytes, "
+                  f"{_number(averages.get('message_count'), ',.1f')} messages.")
+        for system in group["systems"]:
+            print(f"  System {system['sha256'] or 'unavailable'} | {_number(system['chars'])} chars "
+                  f"| {system['requests']:,} requests")
+            if system["identity"]:
+                print(f"    {system['identity']}")
+        for tools in group["tool_sets"]:
+            print(f"  Tools {tools['sha256'] or 'unavailable'} | {_number(tools['count'])} tools "
+                  f"| {tools['requests']:,} requests")
+            if tools["names"]:
+                print(textwrap.fill(", ".join(tools["names"]), width=100, initial_indent="    ",
+                                    subsequent_indent="    "))
+        for params in group["params"]:
+            thought = json.dumps(params["thinking"], separators=(",", ":"))
+            betas = ", ".join(params["betas"]) or "—"
+            print(f"  Params | max_tokens {_number(params['max_tokens'])} | thinking {thought} "
+                  f"| effort {params['effort'] or '—'} | betas {betas} | {params['requests']:,} requests")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    start = parser.add_mutually_exclusive_group()
+    start.add_argument("--since", type=_date, help="start of range (inclusive, ISO date or datetime)")
+    start.add_argument("--days", type=int, default=7, help="lookback from --until (default: 7 days)")
+    parser.add_argument("--until", type=_date, help="end of range (exclusive, default: now)")
+    parser.add_argument("--json", action="store_true", help="emit structured JSON")
+    parser.add_argument("--requests", action="store_true", help="include stored Claude API request shapes and usage")
+    collect = parser.add_mutually_exclusive_group()
+    collect.add_argument("--collect-only", action="store_true", help="refresh the saved index and print scan counts")
+    collect.add_argument("--watch", type=int, metavar="SECONDS",
+                         help="refresh the ledger continuously at this interval until interrupted")
+    parser.add_argument("--prices", help="JSON model rates in USD per million for input, cache_5m, cache_1h, "
+                        "cache_unsplit, cache_read and output")
+    parser.add_argument("--claude-home", help="override ~/.claude")
+    parser.add_argument("--codex-home", help="override ~/.codex")
+    parser.add_argument("--sess-dir", help="override ~/.claude/sess")
+    args = parser.parse_args()
+    until = time.time() if args.until is None else args.until
+    since = until - args.days * 86400 if args.since is None else args.since
+    if since >= until:
+        parser.error("the report start must precede its end")
+    if args.watch is not None and args.watch <= 0:
+        parser.error("--watch requires a positive interval in seconds")
+    try:
+        rates = read_rates(args.prices) if args.prices else None
+        with Ledger(args.claude_home, args.codex_home, args.sess_dir) as ledger:
+            if args.watch or args.collect_only:
+                while True:
+                    counts = ledger.refresh()
+                    if args.collect_only:
+                        counts.update(ledger.collect_api_bodies())
+                    print(json.dumps(counts, sort_keys=True), flush=True)
+                    if not args.watch:
+                        return
+                    time.sleep(args.watch)
+            scan = ledger.refresh()
+            report = summarize(ledger.read(since, until), since, until, rates)
+            if args.requests:
+                report["api_requests"] = ledger.api_request_report(since, until)
+    except KeyboardInterrupt:
+        return
+    except (OSError, sqlite3.Error, ValueError) as error:
+        parser.exit(1, f"usage-report: {error}\n")
+    report["scan"] = scan
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        _print_report(report)
+        if args.requests:
+            _print_request_report(report["api_requests"])
+        if scan["unreadable"]:
+            print(f"\n{scan['unreadable']} transcript files could not be read.")
+
+
+if __name__ == "__main__":
+    main()
