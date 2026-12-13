@@ -67,7 +67,7 @@ Tests:
 
 ```sh
 uv venv --python 3.13 && uv pip install -r requirements.txt
-SESS_SKILLS_SCRIPTS="$PWD/../vics-agent-skills/skills/sess/scripts" .venv/bin/python -m unittest
+SESS_SKILLS_SCRIPTS="$PWD/../vics-agent-skills/skills/sess/scripts" .venv/bin/python -m unittest discover -s tests -t .
 (cd ui && npm test)
 ```
 
@@ -75,15 +75,22 @@ SESS_SKILLS_SCRIPTS="$PWD/../vics-agent-skills/skills/sess/scripts" .venv/bin/py
 
 | Part | What |
 |---|---|
+| `app/` | The Mac app and how it is packaged |
+| `ui/` | The interface (React) |
+| `server/` | Everything behind it (Python), started by the app's background service |
+| `tests/` | Tests for the server |
+
+In `server/`:
+
+| File | What |
+|---|---|
 | `server.py` | Local web server, list of sessions, API |
 | `driver.py` | Types prompts into a background session's terminal, with its safety checks |
 | `actions.py`, `hooks/` | Permission cards, background jobs, waking and stopping |
 | `transcript.py`, `search_index.py` | Reading and searching conversations |
 | `codex_bridge.py`, `codexws.py` | Codex threads through its app server |
 | `usage_ledger.py`, `plan_value.py` | Usage, cost, and what your plan makes of it |
-| `service.py`, `first_start.py` | The app's background service and the setup page |
-| `ui/` | The interface (React) |
-| `app/` | The Mac app and how it is packaged |
+| `service.py`, `first_start.py` | The background service and the setup page |
 
 More: [Claude Code](docs/claude.md), [Codex](docs/codex.md), [messages](docs/messaging.md).
 

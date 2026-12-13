@@ -18,9 +18,6 @@ IDENTITY = os.environ.get("SESS_SIGN_IDENTITY", "Developer ID Application")     
 NOTARY_PROFILE = os.environ.get("SESS_NOTARY_PROFILE", "sess")     # from `xcrun notarytool store-credentials`
 PYTHON = "3.13"
 SKILLS = ("sess", "agent-chat", "session-stripper")
-MODULES = ("service.py", "keep_warm.py", "server.py", "actions.py", "codex_bridge.py", "codexws.py", "defaults.py",
-           "driver.py", "events.py", "first_start.py", "namer.py", "outbox.py", "plan_value.py", "rewind.py", "search_index.py",
-           "skills_api.py", "slim.py", "transcript.py", "usage_ledger.py", "usage-report")
 # Parts of Python that sess never uses
 UNUSED = ("idlelib", "tkinter", "turtledemo", "test", "ensurepip", "lib2to3", "pydoc_data", "config-3.13-darwin",
           "site-packages")
@@ -95,13 +92,8 @@ def build(app, args, commit, skills_commit):
             "-o", contents / "MacOS" / name)
 
     copy_python(resources / "python")
-    sess = resources / "sess"
-    sess.mkdir()
-    for name in MODULES:
-        shutil.copy2(ROOT / name, sess / name)
-    (sess / "hooks").mkdir()
-    for name in ("sess_hook.py", "status_line.py"):
-        shutil.copy2(ROOT / "hooks" / name, sess / "hooks" / name)
+    copy_git(ROOT, commit, "server", resources)
+    sess = (resources / "server").rename(resources / "sess")
     run("npm", "run", "build", cwd=ROOT / "ui")
     shutil.copytree(ROOT / "ui/dist", sess / "ui/dist")
     site = resources / "site"

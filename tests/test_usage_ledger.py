@@ -13,7 +13,7 @@ import usage_ledger
 from usage_ledger import Ledger, Request, MeterPoint, TokenCounts, attribution, summarize
 
 
-ROOT = Path(__file__).resolve().parent
+SERVER = Path(__file__).resolve().parent.parent / "server"
 
 
 def append(path, *rows):
@@ -282,7 +282,7 @@ class FixtureTests(unittest.TestCase):
 
     def test_cli_json_uses_local_fixtures(self):
         append(self.path, prompt(10), assistant(11, "a"))
-        result = subprocess.run([sys.executable, "-B", str(ROOT / "usage-report"), "--json",
+        result = subprocess.run([sys.executable, "-B", str(SERVER / "usage-report"), "--json",
                                  "--since", "1970-01-01T00:00:00Z", "--until", "1970-01-01T00:01:00Z",
                                  "--claude-home", str(self.claude), "--codex-home", str(self.codex),
                                  "--sess-dir", str(self.sess)], check=True, capture_output=True, text=True)

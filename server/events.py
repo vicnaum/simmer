@@ -13,7 +13,9 @@ import uuid
 import defaults
 import outbox
 
-DIST = Path(__file__).resolve().parent / "ui" / "dist"
+HERE = Path(__file__).resolve().parent
+# The app has the built interface beside the server, a checkout beside the server folder.
+DIST = next((d for d in (HERE / "ui/dist", HERE.parent / "ui/dist") if d.is_dir()), HERE / "ui/dist")
 BOOT = uuid.uuid4().hex
 PING = 20
 WRITE_TIMEOUT = 5

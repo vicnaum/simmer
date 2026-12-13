@@ -26,7 +26,7 @@ import outbox
 import server
 
 
-FIXTURE = Path(__file__).parent / "docs/fixture-long-prompt.txt"
+FIXTURE = Path(__file__).parent / "fixtures/long-prompt.txt"
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII="
 
 

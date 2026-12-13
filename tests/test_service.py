@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import service
 
-ROOT = Path(__file__).resolve().parent
+SERVER = Path(__file__).resolve().parent.parent / "server"
 
 
 class ServiceTest(unittest.TestCase):
@@ -49,7 +49,7 @@ class KeepWarmTest(unittest.TestCase):
         Path(folder, "settings.json").write_text(settings)
         code = ("import sys, keep_warm, time; k = keep_warm.keepalive; k.main = lambda: print(k.decide(status='idle', age_min=50, "
                 f"ctx=100000, stripped=False, pending={{'work'}}, idle_h=1, hold={hold})[0]); keep_warm.main()")
-        result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=20,
+        result = subprocess.run([sys.executable, "-c", code], cwd=SERVER, capture_output=True, text=True, timeout=20,
                                 env={**os.environ, "SESS_DIR": folder, "SESS_SKILLS_SCRIPTS": scripts, "AGENT_CHAT_HOME": folder})
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()

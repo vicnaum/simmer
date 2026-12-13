@@ -75,7 +75,7 @@ class StatusLineTest(unittest.TestCase):
     sid = "7" * 8 + "-7777-7777-7777-777777777777"
 
     def run_line(self, home, data):
-        script = Path(__file__).parent / "hooks" / "status_line.py"
+        script = Path(__file__).resolve().parent.parent / "server" / "hooks" / "status_line.py"
         return subprocess.run([sys.executable, str(script)], input=data, capture_output=True, text=True, timeout=20,
                               env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
 

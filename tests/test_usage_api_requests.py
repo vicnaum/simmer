@@ -11,7 +11,7 @@ from unittest.mock import patch
 from usage_ledger import Ledger, _ApiBodyCollector
 
 
-ROOT = Path(__file__).resolve().parent
+SERVER = Path(__file__).resolve().parent.parent / "server"
 
 
 class ApiRequestFixtures(unittest.TestCase):
@@ -172,7 +172,7 @@ class ApiRequestFixtures(unittest.TestCase):
     def test_report_and_collect_subcommands_are_isolated(self):
         row, req, res = self.fixture("one", self.now - 10)
         self.index_rows(row)
-        base = [sys.executable, "-B", str(ROOT / "usage-report"), "--claude-home", str(self.home / "claude"),
+        base = [sys.executable, "-B", str(SERVER / "usage-report"), "--claude-home", str(self.home / "claude"),
                 "--codex-home", str(self.home / "codex"), "--sess-dir", str(self.sess)]
         report_args = ["--requests", "--json", "--since", "1970-01-01", "--until", "2099-01-01"]
         empty = subprocess.run(base + report_args, check=True, capture_output=True, text=True)
