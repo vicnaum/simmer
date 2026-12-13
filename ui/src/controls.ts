@@ -136,7 +136,7 @@ async function lifecycleRisk(s: Session) {
       activity?.workflows?.some((flow) => !flow.ended && flow.finished < flow.total))
     losses.push('background tasks')
   if (losses.length) return 'Running work may be lost: ' + losses.join(', ') + '.'
-  if (s.running && (unknown || s.status !== 'idle')) return 'Sess could not verify that all work has stopped.'
+  if (s.running && (unknown || s.status !== 'idle')) return 'Simmer could not verify that all work has stopped.'
   return ''
 }
 async function resumeWithoutPrompt(row: Session) {

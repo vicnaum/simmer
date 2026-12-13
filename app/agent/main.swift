@@ -2,7 +2,7 @@ import Darwin
 import MachO
 
 func fail(_ operation: String, _ error: Int32, status: Int32 = 1) -> Never {
-    fputs("sess-agent: \(operation): \(String(cString: strerror(error)))\n", stderr)
+    fputs("simmer-agent: \(operation): \(String(cString: strerror(error)))\n", stderr)
     exit(status)
 }
 
@@ -29,7 +29,7 @@ func launch(_ arguments: [String], childMask: sigset_t, defaults: sigset_t) -> p
     return child
 }
 
-/// The service inside Sess.app, next to this program: launchd can't put bundle paths in ProgramArguments.
+/// The service inside Simmer.app, next to this program: launchd can't put bundle paths in ProgramArguments.
 func bundledService() -> [String] {
     var size: UInt32 = 0
     _NSGetExecutablePath(nil, &size)
@@ -45,7 +45,7 @@ func bundledService() -> [String] {
 let given = Array(CommandLine.arguments.dropFirst())
 let arguments = given.isEmpty ? bundledService() : given
 guard let program = arguments.first, program.hasPrefix("/") else {
-    fputs("Usage: sess-agent /absolute/path/to/program [args ...]\n", stderr)
+    fputs("Usage: simmer-agent /absolute/path/to/program [args ...]\n", stderr)
     exit(64)
 }
 

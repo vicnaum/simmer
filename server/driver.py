@@ -256,7 +256,7 @@ class _Terminal:
     def __init__(self, cmd, rows=45, cols=140, *, cwd=None):
         if pyte is None:
             raise DriverError("Claude terminal controls require pyte. Run .venv/bin/python -m pip install "
-                              "-r requirements.txt and run sess with .venv/bin/python.")
+                              "-r requirements.txt and run Simmer with .venv/bin/python.")
         self.screen = TerminalScreen(cols, rows)
         self.stream = pyte.ByteStream(self.screen)
         self.closed = False

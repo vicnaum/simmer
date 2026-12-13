@@ -262,7 +262,7 @@ export function Context() {
             s.state === 'done' ? 'Return this conversation to the project’s regular sessions' : 'File this conversation with the project’s archived sessions')}
           {s.running &&
             action('Close session', () => closeSession(s), '', busy || hasMove(s),
-              hasMove(s) ? 'Move to background before closing from sess' : 'Stop the process and keep the conversation available to reopen')}
+              hasMove(s) ? 'Move to background before closing from Simmer' : 'Stop the process and keep the conversation available to reopen')}
         </>
       )}
     </div>

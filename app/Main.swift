@@ -4,10 +4,10 @@ import AppKit
 struct Main {
     @MainActor static func main() {
         let app = NSApplication.shared
-        // "Sess Trial" is this same app with another address in its Info.plist (see package.py --trial).
+        // "Simmer Trial" is this same app with another address in its Info.plist (see package.py --trial).
         let info = Bundle.main.infoDictionary ?? [:]
         let home = (info["SessHomeURL"] as? String).flatMap(URL.init(string:))
-        let delegate = home.map { SessApp(homeURL: $0) } ?? SessApp()
+        let delegate = home.map { SimmerApp(homeURL: $0) } ?? SimmerApp()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         app.dockTile.badgeLabel = info["SessDockBadge"] as? String

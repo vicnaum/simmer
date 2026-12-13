@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The one background service of the packaged Sess.app: the web server, the usage collector and keep-warm.
+"""The one background service of the packaged Simmer.app: the web server, the usage collector and keep-warm.
 
-launchd starts Contents/MacOS/sess-agent, which runs this with the Python inside the app. A checkout uses
+launchd starts Contents/MacOS/simmer-agent, which runs this with the Python inside the app. A checkout uses
 separate LaunchAgents instead (server.py --install) and never runs this."""
 import os
 import plistlib
@@ -83,6 +83,14 @@ def start_codex(env):
         log(f"Codex's background process didn't start: {error}")
 
 
+def retire_old_app():
+    """Simmer was called Sess in its first test version. Two services can't share one address."""
+    target = f"gui/{os.getuid()}/com.sess.service"
+    if subprocess.run(["launchctl", "print", target], capture_output=True).returncode == 0:
+        subprocess.run(["launchctl", "bootout", target], capture_output=True)
+        log("stopped the service of the old Sess app; Sess.app can be deleted")
+
+
 def start(args, env, **options):
     child = subprocess.Popen([sys.executable, *args], env=env, cwd=HERE, stdin=subprocess.DEVNULL,
                              start_new_session=True, **options)
@@ -142,6 +150,8 @@ def main():
     if "com.sess.web" in others:
         log("sess already runs from a checkout (com.sess.web), so the app's service has nothing to do")
         return
+    if not os.environ.get("SESS_TRIAL"):
+        retire_old_app()
     env = environment()
     if not shutil.which("claude", path=env["PATH"]):
         log("claude was not found on " + env["PATH"])

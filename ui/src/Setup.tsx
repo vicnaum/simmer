@@ -97,11 +97,11 @@ export function Setup() {
   return (
     <div className="overview setup">
       <Menu />
-      <h2>{first ? 'Welcome to Sess' : 'Settings'}</h2>
+      <h2>{first ? 'Welcome to Simmer' : 'Settings'}</h2>
       {first && (
         <p>
-          Sess shows all your Claude Code and Codex sessions in one place and keeps them running in the background.
-          Sess runs only on this Mac.
+          Simmer shows all your Claude Code and Codex sessions in one place and keeps them running in the background.
+          Simmer runs only on this Mac.
         </p>
       )}
       <h3>Your agents</h3>
@@ -143,7 +143,7 @@ export function Setup() {
 
       <h3>New Claude sessions</h3>
       {[
-        ['default', 'Ask me before changing files or running commands', 'Questions appear in Sess as cards. Recommended.'],
+        ['default', 'Ask me before changing files or running commands', 'Questions appear in Simmer as cards. Recommended.'],
         ['bypassPermissions', 'Never ask', 'Claude can change and delete anything you can. Only for work you can undo.'],
       ].map(([value, label, hint]) => (
         <label className="setup-choice" key={value}>
@@ -183,7 +183,7 @@ export function Setup() {
           disabled={saving || !status || (first && !ready)}
           onClick={submit}
         >
-          {saving ? 'Saving…' : first ? 'Start using Sess' : 'Save'}
+          {saving ? 'Saving…' : first ? 'Start using Simmer' : 'Save'}
         </button>
         {error && <span className="new-error">{error}</span>}
       </div>

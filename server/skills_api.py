@@ -39,7 +39,7 @@ try:
     WARNING = None
 except Exception as e:
     API = None
-    WARNING = f"Sess skills unavailable ({e}). Claude controls and saved preferences are unavailable."
+    WARNING = f"Simmer skills unavailable ({e}). Claude controls and saved preferences are unavailable."
 
 
 def require():

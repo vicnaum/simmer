@@ -485,7 +485,7 @@ export const Sidebar = memo(function Sidebar() {
       <div className="resizer" data-tip="Drag to resize the sidebar. Double-click to reset." id="resizer" {...size} />
       <div className="side-head">
         <div className="brand">
-          <h1>sess</h1>
+          <h1>Simmer</h1>
           <Stats />
           <button data-tip="Start a new session (⌘N)" onClick={() => startNew()} style={{ marginLeft: 'auto', fontSize: 12, padding: '2px 9px' }}>
             ＋ New

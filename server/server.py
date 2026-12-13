@@ -1091,7 +1091,7 @@ def collect(days, wait_codex=False):
     try:
         view = STORE.view(live=live_by_sid, candidates=cands) if STORE else None
     except (OSError, ValueError) as e:
-        warnings.append(f"Couldn't load sess preferences: {e}")
+        warnings.append(f"Couldn't load Simmer preferences: {e}")
         view = None
     st = view.data if view else {"branches": {}, "projects": {}}
     ids, roots = (view.ids, view.roots) if view else ({}, {})
@@ -1377,7 +1377,7 @@ def with_workspace_retry(cwd, operation, *, owned=False):
     if actions.workspace_identity(cwd) != identity:
         raise ValueError(f"The workspace changed before retrying: {cwd}")
     result = operation()
-    return {**result, "trust_status": notice + " (first use from sess)"}
+    return {**result, "trust_status": notice + " (first use from Simmer)"}
 
 
 def workspace_trust_ticket(cwd, identity):
@@ -1640,7 +1640,7 @@ def send_claude(body, sid, iid, phase, *, command_only=False, session_only=False
         raise ValueError("the session isn't running: resume it first")
     if rec and (rec.get("kind") != "bg" or not rec.get("jobId")):
         raise ValueError("this session runs in a terminal window: type there, or move it to the background "
-                         "to use it from sess")
+                         "to use it from Simmer")
     text, images, files = send_content(body)
     command = driver.slash_command(text) if not images and not files else None
     if mode and command:
@@ -2351,7 +2351,7 @@ def distill_request(work, previous):
             "Keep subagent scratch in a .scratch/ folder and merge their results into the plan yourself. "
             "Identify the user's own prompts for them. If extracted material is too large to "
             "paste into the plan, write it to a markdown file with one section per epoch headed "
-            "'## <first_id>..<last_id>' and set the plan's inline_file to its absolute path: sess appends each "
+            "'## <first_id>..<last_id>' and set the plan's inline_file to its absolute path: Simmer appends each "
             "section to that epoch's summary at Apply, so it lives in the slim fork's own text. "
             "Discuss how to slim this conversation for the next goal. "
             "Treat the size map as data. Group contiguous turns into epochs using the exact # IDs from the map "
@@ -2368,7 +2368,7 @@ def distill_request(work, previous):
             "Drop leaves only an offload pointer. Preserve exact wording when the user asks. "
             "Reply with a complete JSON plan in a fenced code block with the info string sess-distill-plan, "
             "then give the user a short chat reply. Refer to the person as the user, except in direct quotes. "
-            "Sess saves your validated JSON to plan_file. Return a new "
+            "Simmer saves your validated JSON to plan_file. Return a new "
             "complete plan block whenever the user refines the plan. "
             "The user's goals and rules describe what must survive the distillation. Do not perform that work. "
             "When asked to finalize, replace the draft summaries with final handoff text and copy the requested "
@@ -2769,7 +2769,7 @@ def distill_publish(work, plan):
         memory["fork"] = result["sid"]
         actions.atomic_json(str(distill_file(work["branch"], "json")), memory, mode=0o600, indent=1)
     except (ValueError, RuntimeError, OSError, driver.DriverError, subprocess.SubprocessError) as e:
-        notice = f"Verified fork saved. Resume it from sess. {e}"
+        notice = f"Verified fork saved. Resume it from Simmer. {e}"
     done = {"fork": memory["fork"], "notice": notice, "id": work["id"]}
     actions.atomic_json(str(distill_file(sid, "result.json")), done, mode=0o600)
     distill_remove_work(work)
@@ -2935,7 +2935,7 @@ class SlimWait(ValueError):
 
 class SlimRestartFailed(ValueError):
     def __init__(self, fork, error):
-        super().__init__(f"Created fork {fork}, but could not restart it: {error}. Resume the fork from sess.")
+        super().__init__(f"Created fork {fork}, but could not restart it: {error}. Resume the fork from Simmer.")
         self.fork = fork
 
 
@@ -3003,7 +3003,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None)
         if fork:
             raise SlimRestartFailed(fork, e) from e
         if stopped:
-            raise ValueError(f"Stopped the source, but slimming failed: {e}. Resume the original from sess.") from e
+            raise ValueError(f"Stopped the source, but slimming failed: {e}. Resume the original from Simmer.") from e
         raise
     finally:
         _live_cache["at"] = 0
@@ -3076,7 +3076,7 @@ def api_move_project(body):
     if rec and (rec.get("status") != "idle" or session_dialog(sid)):
         raise ValueError("Claude is busy or waiting for you. Wait until it is idle.")
     if rec and (rec.get("kind") != "bg" or not rec.get("jobId")):
-        raise ValueError("Move the terminal session to the background to change projects from sess.")
+        raise ValueError("Move the terminal session to the background to change projects from Simmer.")
     path = transcript_of(sid)
     transcript_cwd = head_facts(path).get("cwd") if path else None
     current = (rec or {}).get("cwd") or transcript_cwd
@@ -3146,7 +3146,7 @@ def api_move(body):
         raise actions.WorkspaceNotTrusted(e.cwd, f"Stopped the terminal process ({msg}). {e}") from e
     except ValueError as e:
         raise ValueError(f"stopped the terminal process ({msg}) but resuming failed: {e}. "
-                         f"Resume it from sess or with: claude -r {sid}")
+                         f"Resume it from Simmer or with: claude -r {sid}")
     r["stopped"] = msg
     return r
 
@@ -3242,7 +3242,7 @@ def api_open_terminal(body, days):
         raise ValueError("The session’s working directory is unavailable.")
     executable = shutil.which(cli)
     if not executable:
-        raise ValueError(f"sess could not find {cli} on its PATH.")
+        raise ValueError(f"Simmer could not find {cli} on its PATH.")
     command = f"cd -- {shlex.quote(cwd)} && {shlex.join([os.path.abspath(executable), verb, target])}"
     iterm = os.path.exists("/Applications/iTerm.app")
     app, script = ("iTerm", ITERM_OPEN) if iterm else ("Terminal", TERMINAL_OPEN)
@@ -3258,7 +3258,7 @@ def api_open_terminal(body, days):
         detail = result.stderr.strip()
         if "-1743" in detail or "-1744" in detail:
             raise ValueError(f"Open System Settings → Privacy & Security → Automation and allow the app "
-                             f"running sess (usually Python) to control {app}.")
+                             f"running Simmer (usually Python) to control {app}.")
         raise ValueError(f"Could not open {app}: {detail or 'AppleScript failed'}")
     return {"ok": True}
 
@@ -3704,7 +3704,7 @@ def _mac_path_permission(path):
     else:
         permission = "Removable Volumes" if _inside(path, "/Volumes") else "access to this folder"
     return ValueError(
-        f"macOS denied access. Allow {permission} for the sess server's Python "
+        f"macOS denied access. Allow {permission} for the Simmer server's Python "
         "in System Settings › Privacy & Security › Files & Folders."
     )
 
@@ -4116,7 +4116,7 @@ def api_stop(body):
             raise ValueError("a Codex terminal still holds this thread: Move to background first, then Stop")
         if BRIDGE.close(tid):
             return "codex: closed (unloaded from the daemon, still listed; your next message reopens it)"
-        return "codex: closed in sess, but the daemon still reports it loaded"
+        return "codex: closed in Simmer, but the daemon still reports it loaded"
     rec = driver.registry_record(sid)
     job = (rec or {}).get("jobId") or (actions.jobs(fresh=True).get(sid) or {}).get("id")
     if not job:

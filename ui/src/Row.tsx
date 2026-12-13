@@ -22,7 +22,7 @@ export function Stick({ s }: { s: Session }) {
   const label = s.stuck_warm ? 'Unstick warm' : s.stick_waiting ? 'Cancel scheduled stick' : 'Stick warm'
   const daily = warmPerDay(s)
   const estimate = daily ? ' About ' + usd(daily) + ' per day.' : ''
-  const explanation = 'Sess sends small pings to keep the context cached, so the next message costs less.'
+  const explanation = 'Simmer sends small pings to keep the context cached, so the next message costs less.'
   const tip = s.stuck_warm
     ? 'Kept warm. ' + explanation + estimate + ' Click to stop.'
     : s.stick_waiting

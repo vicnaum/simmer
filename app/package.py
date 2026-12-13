@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build the self-contained Sess.app: interface, server, Python, skills and the background helper. Then sign it,
+"""Build the self-contained Simmer.app: interface, server, Python, skills and the background helper. Then sign it,
 pack it into a disk image and have Apple notarize it.
 
   app/package.py --skills <vics-agent-skills checkout> [--trial] [--notarize]
 
---trial builds "Sess Trial" with its own identifier, service, port and state, to run next to an installed Sess."""
+--trial builds "Simmer Trial" with its own identifier, service, port and state, to run next to an installed Simmer."""
 import argparse
 import os
 from pathlib import Path
@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 IDENTITY = os.environ.get("SESS_SIGN_IDENTITY", "Developer ID Application")     # a name or SHA-1 in your keychain
-NOTARY_PROFILE = os.environ.get("SESS_NOTARY_PROFILE", "sess")     # from `xcrun notarytool store-credentials`
+NOTARY_PROFILE = os.environ.get("SESS_NOTARY_PROFILE", "simmer")     # from `xcrun notarytool store-credentials`
 PYTHON = "3.13"
 SKILLS = ("sess", "agent-chat", "session-stripper")
 # Parts of Python that sess never uses
@@ -63,22 +63,22 @@ def copy_python(target):
 def build(app, args, commit, skills_commit):
     contents, resources = app / "Contents", app / "Contents/Resources"
     (contents / "MacOS").mkdir(parents=True)
-    service = "com.sess.trial.service" if args.trial else "com.sess.service"
+    service = "com.vicnaum.simmer-trial.service" if args.trial else "com.vicnaum.simmer.service"
     port = 8796 if args.trial else 8787
 
     info = plistlib.loads((ROOT / "app/Info.plist").read_bytes())
     info.update(CFBundleShortVersionString=args.version, CFBundleVersion=output("git", "-C", ROOT, "rev-list", "--count", commit),
                 LSMinimumSystemVersion="15.0",      # agent-chat needs jq, part of macOS since 15
                 SessService=service, SessCommit=commit, SessSkillsCommit=skills_commit,
-                NSAppleEventsUsageDescription="Sess opens sessions in your terminal and finds the ones already there.")
-    agent = {"Label": service, "BundleProgram": "Contents/MacOS/sess-agent", "RunAtLoad": True,
+                NSAppleEventsUsageDescription="Simmer opens sessions in your terminal and finds the ones already there.")
+    agent = {"Label": service, "BundleProgram": "Contents/MacOS/simmer-agent", "RunAtLoad": True,
              # It ends normally only when a checkout already runs sess: then it must stay off.
              "KeepAlive": {"SuccessfulExit": False},
-             "ThrottleInterval": 10, "AssociatedBundleIdentifiers": ["com.sess.app"], "ProcessType": "Interactive"}
+             "ThrottleInterval": 10, "AssociatedBundleIdentifiers": ["com.vicnaum.simmer"], "ProcessType": "Interactive"}
     if args.trial:
-        info.update(CFBundleIdentifier="com.sess.trial", CFBundleName="Sess Trial", CFBundleDisplayName="Sess Trial",
+        info.update(CFBundleIdentifier="com.vicnaum.simmer-trial", CFBundleName="Simmer Trial", CFBundleDisplayName="Simmer Trial",
                     SessHomeURL=f"http://127.0.0.1:{port}/", SessDockBadge="trial", SessTrial=True)
-        agent.update(AssociatedBundleIdentifiers=["com.sess.trial"], EnvironmentVariables={
+        agent.update(AssociatedBundleIdentifiers=["com.vicnaum.simmer-trial"], EnvironmentVariables={
             "SESS_PORT": str(port), "SESS_DIR": "~/.claude/sess-trial", "SESS_TRIAL": "1"})
     (contents / "Info.plist").write_bytes(plistlib.dumps(info, sort_keys=False))
     agents = contents / "Library/LaunchAgents"
@@ -86,8 +86,8 @@ def build(app, args, commit, skills_commit):
     (agents / f"{service}.plist").write_bytes(plistlib.dumps(agent, sort_keys=False))
 
     resources.mkdir()
-    shutil.copyfile(ROOT / "app/Sess.icns", resources / "Sess.icns")
-    for swift, name in ((("Main.swift", "Sess.swift"), "Sess"), (("agent/main.swift",), "sess-agent")):
+    shutil.copyfile(ROOT / "app/Simmer.icns", resources / "Simmer.icns")
+    for swift, name in ((("Main.swift", "Simmer.swift"), "Simmer"), (("agent/main.swift",), "simmer-agent")):
         run("/usr/bin/swiftc", "-O", "-target", "arm64-apple-macosx15.0", *(ROOT / "app" / s for s in swift),
             "-o", contents / "MacOS" / name)
 
@@ -104,7 +104,7 @@ def build(app, args, commit, skills_commit):
         shutil.rmtree(resources / "skills" / name / "tests", ignore_errors=True)
     tool = resources / "bin/agent-chat"
     tool.parent.mkdir()
-    tool.write_text('#!/bin/sh\n# agent-chat with the Python inside Sess.app. It is started through links.\n'
+    tool.write_text('#!/bin/sh\n# agent-chat with the Python inside Simmer.app. It is started through links.\n'
                     'here=$(dirname "$(dirname "$(readlink -f "$0")")")\n'
                     'PATH="$here/python/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 \\\n'
                     '  exec "$here/skills/agent-chat/scripts/agent-chat" "$@"\n')
@@ -134,7 +134,7 @@ def sign(app, entitlements):
     flags = ["--force", "--timestamp", "--options", "runtime", "--sign", IDENTITY]
     inner = [p for p in (app / "Contents/Resources").rglob("*") if p.is_file() and not p.is_symlink() and is_program(p)]
     run("/usr/bin/codesign", *flags, *inner, capture_output=True)
-    run("/usr/bin/codesign", *flags, "--entitlements", entitlements, app / "Contents/MacOS/sess-agent", capture_output=True)
+    run("/usr/bin/codesign", *flags, "--entitlements", entitlements, app / "Contents/MacOS/simmer-agent", capture_output=True)
     run("/usr/bin/codesign", *flags, "--entitlements", entitlements, app, capture_output=True)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
 
@@ -170,7 +170,7 @@ def main():
     commit = output("git", "-C", ROOT, "rev-parse", "HEAD")
     skills_commit = output("git", "-C", args.skills, "rev-parse", args.skills_commit)
     args.output.mkdir(parents=True)
-    name = "Sess Trial" if args.trial else "Sess"
+    name = "Simmer Trial" if args.trial else "Simmer"
     app = args.output / "image" / f"{name}.app"
     build(app, args, commit, skills_commit)
     check_private(app)
@@ -184,7 +184,7 @@ def main():
     if args.notarize:
         notarize(dmg)
     size = os.path.getsize(dmg) / 1e6
-    print(f"{dmg} ({size:.0f} MB), sess {commit[:7]}, skills {skills_commit[:7]}")
+    print(f"{dmg} ({size:.0f} MB), simmer {commit[:7]}, skills {skills_commit[:7]}")
 
 
 if __name__ == "__main__":

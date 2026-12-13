@@ -31,7 +31,7 @@ export function DockButtons({ s }: { s: Session }) {
       {move && (
         <button
           className="primary"
-          data-tip="Continue this conversation in sess after leaving the terminal"
+          data-tip="Continue this conversation in Simmer after leaving the terminal"
           disabled={lifecycle || (s.cli === 'codex' ? blocked : s.status !== 'idle')}
           onClick={() => panel({ kind: 'move', key })}
         >
@@ -47,7 +47,7 @@ export function DockButtons({ s }: { s: Session }) {
       </button>
       {s.running && (
         <button
-          data-tip={move ? 'Move to background before closing from sess' : 'Stop the process and keep the conversation available to reopen'}
+          data-tip={move ? 'Move to background before closing from Simmer' : 'Stop the process and keep the conversation available to reopen'}
           disabled={lifecycle || move}
           onClick={() => closeSession(s)}
         >
@@ -81,8 +81,8 @@ function Lifecycle({ s, move }: { s: Session; move: boolean }) {
     : s.running && !hasMove(s) && !codexActive
   const message = move
     ? codex
-      ? 'Codex will return its terminal to the shell prompt. The conversation, running turn and workers stay in sess.'
-      : 'Sess will stop the process in iTerm and resume the same conversation in the background. The iTerm window stays open.'
+      ? 'Codex will return its terminal to the shell prompt. The conversation, running turn and workers stay in Simmer.'
+      : 'Simmer will stop the process in iTerm and resume the same conversation in the background. The iTerm window stays open.'
     : 'Closing ends this session’s process. Its conversation stays here.'
   return (
     <div className="card">
@@ -278,7 +278,7 @@ function Warm({ s, cold, busy }: { s: Session; cold: boolean; busy: boolean }) {
     return (
       <>
         <h2>Wake it to keep warm</h2>
-        <p>Send a message to warm the cache. Sess will then keep this session warm until you unstick it.</p>
+        <p>Send a message to warm the cache. Simmer will then keep this session warm until you unstick it.</p>
         <p>
           About {usd(price * 32)} per day at this context size. A ping reads the cached context at the
           cache-read price about every 45 minutes. Your first message may cost about {usd(s.cost.turn_cold)}{' '}

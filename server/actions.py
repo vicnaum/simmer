@@ -1,4 +1,4 @@
-"""sess actions: the hook channel (dialogs waiting for the user), background jobs, resume / stop, uploads."""
+"""Simmer actions: the hook channel (dialogs waiting for the user), background jobs, resume / stop, uploads."""
 import fcntl
 import hashlib
 import json
@@ -286,7 +286,7 @@ def elicitation_answer(inp, answer, *, claude=False):
     if action == "accept" and inp["mode"] == "url" and not claude:
         return {"action": "accept", "content": None}
     if action != "accept" or inp["fields"] is None:
-        raise ValueError("this elicitation cannot be accepted in sess")
+        raise ValueError("this elicitation cannot be accepted in Simmer")
     fields = {f["key"]: f for f in inp["fields"]}
     content = answer.get("content")
     if not isinstance(content, dict) or content.keys() - fields.keys():
@@ -461,7 +461,7 @@ class Dialogs:
                 elif tool == "ExitPlanMode":
                     dec["updatedInput"] = inp
             elif action == "deny":
-                dec = {"behavior": "deny", "message": (a.get("message") or "The user declined this in sess.")[:4000]}
+                dec = {"behavior": "deny", "message": (a.get("message") or "The user declined this in Simmer.")[:4000]}
             else:
                 raise ValueError("action must be allow or deny")
             d["out"] = {"hookEventName": "PermissionRequest", "decision": dec}
@@ -928,7 +928,7 @@ def save_upload(media, data, queued_paths=()):
                 else:
                     size += st.st_size
         if size + len(data) > UPLOAD_QUOTA:
-            raise ValueError("sess upload quota reached (512 MiB)")
+            raise ValueError("Simmer upload quota reached (512 MiB)")
         with open(path, "xb") as f:
             f.write(data)
     return path
@@ -963,7 +963,7 @@ def use_uploads(paths, *, retain=False):
         raise ValueError("invalid image attachments")
     with edit_json(UPLOAD_LEASES, {}) as retained:
         if not all(isinstance(p, str) and upload_path_ok(p) for p in paths):
-            raise ValueError("images must be uploaded through sess and still available")
+            raise ValueError("images must be uploaded through Simmer and still available")
         for path in paths:
             name = os.path.basename(os.path.realpath(path))
             if name.startswith("temp-"):
@@ -1005,7 +1005,7 @@ def file_attachments(paths):
         if (not isinstance(path, str) or not os.path.isabs(path) or driver.sanitize(path) != path
                 or "\n" in path or "\t" in path or not os.path.realpath(path).startswith(root)
                 or not os.path.isfile(path)):
-            raise ValueError("attachments must be files uploaded through sess and still available")
+            raise ValueError("attachments must be files uploaded through Simmer and still available")
     return paths
 
 

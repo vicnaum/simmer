@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Sess</string>
+    <string>Simmer</string>
     <key>CFBundleExecutable</key>
-    <string>Sess</string>
+    <string>Simmer</string>
     <key>CFBundleIconFile</key>
-    <string>Sess.icns</string>
+    <string>Simmer.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>com.sess.app</string>
+    <string>com.vicnaum.simmer</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Sess</string>
+    <string>Simmer</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

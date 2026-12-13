@@ -211,7 +211,7 @@ class Bridge:
     def _request(self, generation, rid, method, p):
         kind = APPROVALS.get(method)
         if not kind:
-            raise RuntimeError("not handled by sess")
+            raise RuntimeError("not handled by Simmer")
         key = (generation, rid)
         did = "cx" + uuid.uuid4().hex[:10]
         d = dict(id=did, generation=generation, kind=kind, params=p, state="pending", rid=rid,

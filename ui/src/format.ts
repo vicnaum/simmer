@@ -109,5 +109,5 @@ export function weeklyPace(used: number, resets: number, time: number) {
   return (pace * 8) % 4 === 1 ? Math.floor(pace * 100) / 100 : Number(pace.toFixed(2))
 }
 
-/** Sess can name vague sessions with Haiku. Every other name is the user's. */
+/** Simmer can name vague sessions with Haiku. Every other name is the user's. */
 export const namedBy = (s: Pick<Session, 'named_by'>) => (s.named_by === 'haiku' ? 'named by Haiku' : 'named by you')

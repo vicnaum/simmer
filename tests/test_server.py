@@ -1165,7 +1165,7 @@ class WorkspaceTrustRecoveryTest(unittest.TestCase):
         self.run.side_effect = [self.untrusted, subprocess.CompletedProcess([], 0, "backgrounded · scratch-job", "")]
         result = server.resume_claude(self.sid, str(self.path), {})
         self.assertEqual(result["sid"], self.sid)
-        self.assertTrue(result["trust_status"].endswith("(first use from sess)"))
+        self.assertTrue(result["trust_status"].endswith("(first use from Simmer)"))
         self.assertEqual(self.run.call_count, 2)
         self.assertEqual(self.run.call_args_list[0], self.run.call_args_list[1])
         self.trust.assert_called_once()

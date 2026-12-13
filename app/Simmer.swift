@@ -2,10 +2,10 @@ import AppKit
 import ServiceManagement
 import WebKit
 
-/// The name from Info.plist, so a second build ("Sess Trial") names its window and menus correctly.
-let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "Sess"
+/// The name from Info.plist, so a second build ("Simmer Trial") names its window and menus correctly.
+let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "Simmer"
 
-final class SessWebView: WKWebView {
+final class SimmerWebView: WKWebView {
     let homeURL: URL
 
     init(homeURL: URL) {
@@ -70,8 +70,8 @@ final class SessWebView: WKWebView {
             alert.messageText = "Couldn’t insert the dropped paths"
             alert.informativeText = value as? Bool == false
                 ? "Open a session with an editable message box and drop the items again."
-                : "Reload Sess and try again. Path drops require an updated Sess web page."
-            if let error { NSLog("Sess path drop failed: %@", error.localizedDescription) }
+                : "Reload Simmer and try again. Path drops require an updated Simmer web page."
+            if let error { NSLog("Simmer path drop failed: %@", error.localizedDescription) }
             alert.beginSheetModal(for: window)
         }
         return true
@@ -84,8 +84,8 @@ final class SessWebView: WKWebView {
 }
 
 @MainActor
-final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
-    private let webView: SessWebView
+final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
+    private let webView: SimmerWebView
     private var window: NSWindow!
     private var lastSessionURL: URL
     private var showingOffline = false
@@ -93,7 +93,7 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
     private var failures = 0
 
     init(homeURL: URL = URL(string: "http://127.0.0.1:8787/")!) {
-        webView = SessWebView(homeURL: homeURL)
+        webView = SimmerWebView(homeURL: homeURL)
         lastSessionURL = homeURL
         super.init()
         webView.navigationDelegate = self
@@ -112,8 +112,8 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         window.delegate = self
         window.contentView = webView
         window.center()
-        _ = window.setFrameUsingName("Sess Main Window")
-        window.setFrameAutosaveName("Sess Main Window")
+        _ = window.setFrameUsingName("Simmer Main Window")
+        window.setFrameAutosaveName("Simmer Main Window")
         self.window = window
         window.makeKeyAndOrderFront(nil)
         startService()
@@ -137,7 +137,7 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         if service.status == .enabled {
             if known == build && !again { return }
             service.unregister { error in
-                if let error { NSLog("Sess service could not be stopped: %@", error.localizedDescription) }
+                if let error { NSLog("Simmer service could not be stopped: %@", error.localizedDescription) }
                 DispatchQueue.main.async { self.register(service, build: build) }
             }
         } else {
@@ -170,7 +170,7 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             try service.register()
             UserDefaults.standard.set(build, forKey: "serviceBuild")
         } catch {
-            NSLog("Sess service registration failed: %@", error.localizedDescription)
+            NSLog("Simmer service registration failed: %@", error.localizedDescription)
             // launchd can still be ending the previous version.
             if service.status != .requiresApproval && attempt < 5 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -181,8 +181,8 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         }
         if service.status == .requiresApproval {
             let alert = NSAlert()
-            alert.messageText = "Allow Sess to run in the background"
-            alert.informativeText = "Sess keeps your sessions running after you close its window. "
+            alert.messageText = "Allow Simmer to run in the background"
+            alert.informativeText = "Simmer keeps your sessions running after you close its window. "
                 + "Turn it on under Allow in the Background."
             alert.addButton(withTitle: "Open System Settings")
             alert.addButton(withTitle: "Later")
@@ -248,7 +248,7 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         } else {
             decisionHandler(.cancel)
             guard action.targetFrame?.isMainFrame != false else { return }
-            if url.scheme == "sess-retry" && showingOffline {
+            if url.scheme == "simmer-retry" && showingOffline {
                 loadSession()
             } else if url.scheme == "https" || url.scheme == "http" {
                 NSWorkspace.shared.open(url)
@@ -350,7 +350,7 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         <html lang="en">
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Sess</title>
+        <title>Simmer</title>
         <style>
           :root { color-scheme: light dark; font: 15px system-ui; }
           body { margin: 0; min-height: 100vh; display: grid; place-items: center; }
@@ -360,10 +360,10 @@ final class SessApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
           button { font: inherit; padding: 5px 16px; }
         </style>
         <main>
-          <h1>Starting Sess…</h1>
-          <p>Connecting to the Sess background service. This can take a few seconds after the first start.</p>
-          <p>If it stays like this, check that Sess is allowed in System Settings, General, Login Items &amp; Extensions.</p>
-          <button type="button" onclick="location.href = 'sess-retry:'">Retry</button>
+          <h1>Starting Simmer…</h1>
+          <p>Connecting to the Simmer background service. This can take a few seconds after the first start.</p>
+          <p>If it stays like this, check that Simmer is allowed in System Settings, General, Login Items &amp; Extensions.</p>
+          <button type="button" onclick="location.href = 'simmer-retry:'">Retry</button>
         </main>
         </html>
         """

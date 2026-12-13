@@ -310,7 +310,7 @@ function Card({ s, d }: { s: Session; d: Dialog }) {
         <>
           <h3>Codex asks for extra permissions</h3>
           <pre>{JSON.stringify(inp, null, 1)}</pre>
-          <div className="hint">sess can't grant these yet: answer in a Codex terminal (codex resume).</div>
+          <div className="hint">Simmer can't grant these yet: answer in a Codex terminal (codex resume).</div>
         </>
       )
     if (['codex:command', 'codex:patch'].includes(d.tool)) {
@@ -442,8 +442,8 @@ export function Dialogs({ s }: { s: Session }) {
         {picker
           ? ''
           : s.sess_hooks
-            ? "A menu or dialog sess can't answer is open in the session (for example a slash-command picker). "
-            : "This session wasn't started by sess, so its dialogs can only be answered in its terminal. "}
+            ? "A menu or dialog Simmer can't answer is open in the session (for example a slash-command picker). "
+            : "This session wasn't started by Simmer, so its dialogs can only be answered in its terminal. "}
         Esc closes it. To answer it, open the terminal.
       </div>
       <div className="row">

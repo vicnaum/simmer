@@ -324,7 +324,7 @@ export function Composer({ s }: { s: Session }) {
       {saved && dismissed !== saved.at && (
         <div className="card" role="status">
           <h3>Text found in Claude's input box</h3>
-          <div className="hint">It was there before your message, so sess set it aside to send yours.</div>
+          <div className="hint">It was there before your message, so Simmer set it aside to send yours.</div>
           <pre>{saved.text}</pre>
           <div className="row">
             <button className="primary" data-tip="Restore the saved text to the draft for editing" onClick={() => settle(true)}>
@@ -361,7 +361,7 @@ export function Composer({ s }: { s: Session }) {
       {terminal ? (
         <p className="notice">
           Runs in a terminal window (iTerm), so it is read-only here: <b>Move to background</b> below makes it
-          usable from sess.
+          usable from Simmer.
         </p>
       ) : (
         <Editor
@@ -373,14 +373,14 @@ export function Composer({ s }: { s: Session }) {
       )}
       <div className="status">
         <span id="sendmsg" role="status">
-          {status || (!terminal && s.running && !codex && !s.sess_hooks ? 'no sess hooks' : '')}
+          {status || (!terminal && s.running && !codex && !s.sess_hooks ? 'no Simmer hooks' : '')}
         </span>
         <span>
           {codex ? (
             'codex · ' + (s.model || '') + (s.running ? '' : ' · not loaded (sending loads it)')
           ) : cold ? (
             <>
-              {s.bg_state ? 'continues its background job' : 'starts as a background session with sess hooks'}
+              {s.bg_state ? 'continues its background job' : 'starts as a background session with Simmer hooks'}
               {s.ctx ? ' · wake ≈ ' + usd(s.cost.turn_cold) : ''} ·{' '}
               <a
                 href="#"
