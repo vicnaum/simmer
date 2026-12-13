@@ -151,6 +151,14 @@ def check_unchanged_by_use(app):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
 
 
+def disk_image(app, dmg, name):
+    """The window people see: the app, an arrow, and the Applications folder. Needs `brew install create-dmg`."""
+    run("create-dmg", "--volname", name, "--volicon", ROOT / "app/Simmer.icns", "--background", ROOT / "app/dmg/background.tiff",
+        "--window-pos", "240", "160", "--window-size", "660", "448", "--icon-size", "120", "--text-size", "14",
+        "--icon", app.name, "165", "230", "--hide-extension", app.name, "--app-drop-link", "495", "230",
+        "--no-internet-enable", "--format", "UDZO", "--filesystem", "APFS", dmg, app.parent, stdout=subprocess.DEVNULL)
+
+
 def notarize(path):
     run("xcrun", "notarytool", "submit", path, "--keychain-profile", NOTARY_PROFILE, "--wait")
     run("xcrun", "stapler", "staple", path)
@@ -176,10 +184,8 @@ def main():
     check_private(app)
     sign(app, ROOT / "app/entitlements.plist")
     check_unchanged_by_use(app)
-    (args.output / "image/Applications").symlink_to("/Applications")
     dmg = args.output / f"{name.replace(' ', '-')}-{args.version}.dmg"
-    run("hdiutil", "create", "-quiet", "-volname", name, "-srcfolder", args.output / "image", "-format", "UDZO",
-        "-fs", "APFS", dmg)
+    disk_image(app, dmg, name)
     run("/usr/bin/codesign", "--timestamp", "--sign", IDENTITY, dmg)
     if args.notarize:
         notarize(dmg)

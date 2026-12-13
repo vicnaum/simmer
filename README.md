@@ -61,7 +61,8 @@ Anthropic and OpenAI as always.
 
 ## Build it yourself
 
-You need Xcode's command-line tools, Node.js and [uv](https://docs.astral.sh/uv/).
+You need Xcode's command-line tools, Node.js, [uv](https://docs.astral.sh/uv/) and
+[create-dmg](https://github.com/create-dmg/create-dmg).
 
 ```sh
 git clone https://github.com/vicnaum/vics-agent-skills ../vics-agent-skills
