@@ -22,7 +22,8 @@ running in the background, and tells you which one needs you.
 You need a Mac with Apple silicon, macOS 15 or newer, and [Claude Code](https://code.claude.com/docs/en/setup) or
 [Codex](https://developers.openai.com/codex/cli).
 
-There is no public download yet. See [Build it yourself](#build-it-yourself).
+Download the disk image from [Releases](https://github.com/vicnaum/sess-app/releases), drag Sess to Applications and
+start it. There are no automatic updates yet: to update, replace the app with a newer one.
 
 On first start, Sess checks your agents and asks two things: whether new sessions should ask for permission, and
 whether sessions may start workers. If you have many old sessions, the first start can take a minute.
