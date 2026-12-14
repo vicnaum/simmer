@@ -750,3 +750,4 @@ button.archgroup { border-top: 1px solid var(--line); }
 .setup-check { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
 .setup-choice { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: baseline; padding: 7px 0; cursor: pointer; }
 .setup-choice .small { display: block; }
+.leftover { font-size: 13px; margin: 6px 0 2px; padding: 7px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); background: color-mix(in srgb, var(--warm) 10%, transparent); }

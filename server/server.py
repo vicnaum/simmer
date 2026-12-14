@@ -2924,7 +2924,7 @@ def slim_into_fork(sid, mode, keep):
 def api_slim_restart(body):
     sid, mode, keep = body.get("sid", ""), body.get("slim"), body.get("keep", 10)
     choice = resume_cost_choice(body)
-    result = restart_slim(sid, mode, keep)
+    result = restart_slim(sid, mode, keep, stop_work=body.get("stop_work") is True)
     acknowledge_resume(sid, result, choice)
     return result
 
@@ -2939,7 +2939,8 @@ class SlimRestartFailed(ValueError):
         self.fork = fork
 
 
-def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None):
+def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None, stop_work=False):
+    """stop_work: the user saw that background work still runs after the last turn, and chose to end it."""
     api = skills_api.require()
     if mode not in slim.MODES or type(keep) is not int or not 1 <= keep <= 200:
         raise ValueError("choose a slim mode and keep between 1 and 200 prompts")
@@ -2950,7 +2951,11 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None)
     identity = ("pid", "_proc_start", "kind", "jobId")
     if expected and rec and any(rec.get(k) != expected.get(k) for k in identity):
         raise SlimWait("The source session changed. Wait until it is idle, then retry.")
-    if session_dialog(sid) or (rec and rec.get("status") != "idle"):
+
+    def ready(record):
+        return at_prompt(sid, record) if stop_work else record.get("status") == "idle" and not session_dialog(sid)
+
+    if session_dialog(sid) or (rec and not ready(rec)):
         raise SlimWait("Wait until the session is idle and any dialog is answered.")
     if any(item["id"] != sending_id for item in outbox.for_session(sid)):
         raise ValueError("resolve this session's outbox before slimming it")
@@ -2961,7 +2966,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None)
             raise ValueError("the source background job is still starting or running")
     h = head_facts(path)
     f = scan(path, rec["_proc_start"] if rec else 0)
-    if rec and (f["pending"] or request_running(rec, f)):
+    if rec and ((f["pending"] and not stop_work) or request_running(rec, f)):
         raise SlimWait("Wait until the session is idle and its background work finishes.")
     cwd = actions.session_folder(sid, h.get("cwd") or (rec or {}).get("cwd"))
     if not cwd or not os.path.isdir(cwd):
@@ -2974,7 +2979,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None)
     try:
         if rec:
             latest = live_rec(sid)
-            if (not latest or latest.get("status") != "idle" or session_dialog(sid)
+            if (not latest or not ready(latest)
                     or any(latest.get(k) != rec.get(k) for k in identity)):
                 raise SlimWait("The source session changed. Wait until it is idle, then retry.")
             if phase:
@@ -2982,7 +2987,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None)
             if latest.get("kind") == "bg" and latest.get("jobId"):
                 actions.stop(latest["jobId"])
             elif latest.get("kind") in (None, "interactive"):
-                api.stop_process(latest)
+                api.stop_process(latest, force=stop_work)
             else:
                 raise ValueError("unsupported Claude session holder")
             stopped = True

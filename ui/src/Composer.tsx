@@ -1,5 +1,5 @@
 import { DockPanel } from './Panels'
-import { resume, focusComposer, leaveSearchHistory } from './controls'
+import { resume, focusComposer, leaveSearchHistory, leftoverWork } from './controls'
 import { useLayoutEffect, useEffect, useRef, useState, memo } from 'react'
 import { useStore, needs } from './store'
 import { draft, addFiles, persist, refresh, restore, release, lease } from './drafts'
@@ -411,15 +411,19 @@ function SlimButton({ s, sending }: { s: Session; sending: boolean }) {
     ? 'Answer the open question first'
     : sending
       ? 'Wait until your message is delivered'
-      : s.pending?.length
-        ? 'Available when the background work is done: ' + s.pending.join(', ')
+      : leftoverWork(s)
+        ? ''
         : (s.running && s.status !== 'idle') || s.in_flight
           ? 'Available when Claude has finished this turn'
           : (s.holders || 0) > 1
             ? 'This session is open in more than one place. Close the other one first'
             : ''
   return (
-    <span data-tip={reason || 'Make a smaller copy of this session and continue in it'}>
+    <span data-tip={
+        reason ||
+        'Make a smaller copy of this session and continue in it' +
+          (leftoverWork(s) ? '. Background work is still running and would be stopped' : '')
+      }>
       <button
         disabled={!!reason}
         style={reason ? { pointerEvents: 'none' } : undefined}

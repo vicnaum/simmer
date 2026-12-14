@@ -662,6 +662,30 @@ class ColdSlimSendTest(unittest.TestCase):
         resumed.assert_called_once()
         self.deliver.assert_called_once()
 
+    def test_leftover_background_work_is_stopped_only_when_asked(self):
+        self.source_job["status"] = "shell"
+        self.facts["pending"] = ["Bash: search"]
+        server._send_progress[(self.source, self.message)] = "slimming"
+        self.addCleanup(server._send_progress.clear)
+
+        def resume(sid, *_args, **_kwargs):
+            self.jobs[sid] = self.fork_job
+            return {"sid": sid, "job": "resumed"}
+
+        with (patch.object(server.slim, "slim", return_value=(self.fork, {})),
+              patch.object(server, "resume_claude", side_effect=resume),
+              patch.object(server, "at_prompt", return_value=True) as prompt):
+            with self.assertRaises(server.SlimWait):
+                server.restart_slim(self.source, "strip", 3)
+            self.stop.assert_not_called()
+            prompt.return_value = False         # a turn is running: never stop that
+            with self.assertRaises(server.SlimWait):
+                server.restart_slim(self.source, "strip", 3, stop_work=True)
+            self.stop.assert_not_called()
+            prompt.return_value = True
+            self.assertEqual(server.restart_slim(self.source, "strip", 3, stop_work=True)["sid"], self.fork)
+        self.stop.assert_called_once_with("original")
+
     def test_busy_slim_request_neither_stops_nor_queues(self):
         self.source_job["status"] = "busy"
         with patch.object(server, "queue_message") as queue:

@@ -3,6 +3,7 @@ import { useStore } from './store'
 import { get } from './stream'
 import { post, report, perform, follow } from './actions'
 import { drain, change, type Item } from './delivery'
+import { leftoverWork } from './controls'
 import { k, usd, subPrices } from './format'
 import type { Session } from './types'
 const modes = [
@@ -54,10 +55,13 @@ export function Slim({
     }
   }, [sid, keep])
   const quote = item?.quote
+  const leftover = !item && leftoverWork(s)
   const restriction =
     quote && !quote.can_slim
       ? 'Slim is unavailable for this message.'
-      : s.running && (s.status !== 'idle' || (s.holders || 0) > 1 || s.pending?.length || s.in_flight)
+      : s.running &&
+          !leftover &&
+          (s.status !== 'idle' || (s.holders || 0) > 1 || s.pending?.length || s.in_flight)
         ? 'Wait until the session is idle to slim it.'
         : ''
   const choice = (m: string): Choice | undefined =>
@@ -82,6 +86,7 @@ export function Slim({
         sid,
         slim: mode,
         keep,
+        ...(leftover ? { stop_work: true } : {}),
         cold_quote: { ctx: c.ctx, cost: c.cost },
       })
       report(sid, r)
@@ -98,6 +103,11 @@ export function Slim({
       </div>
       {item?.error && <div className="hint">{subPrices(item.error)}.</div>}
       {restriction && <div className="hint">{restriction}</div>}
+      {leftover && (
+        <div className="leftover" role="note">
+          <b>Background work is still running{s.pending?.length ? ': ' + s.pending.join(', ') : ''}.</b> Slimming stops it.
+        </div>
+      )}
       {est?.error && <div className="err-row">{est.error}</div>}
       <div className="slimrows">
         {modes.map(([m, label, what]) => {
@@ -146,12 +156,12 @@ export function Slim({
           }
           onClick={go}
         >
-          {busy ? 'Working…' : item ? 'Send' : 'Resume'}
+          {busy ? 'Working…' : item ? 'Send' : leftover && mode !== 'asis' ? 'Stop it and slim' : 'Resume'}
         </button>
         {!item && (
           <button
             data-tip="Open the setup for an agent-assisted context summary"
-            disabled={busy || blocked || !!restriction}
+            disabled={busy || blocked || !!restriction || leftover}
             onClick={() => useStore.setState({ setup: sid, slim: '' })}
           >
             Smart distill…

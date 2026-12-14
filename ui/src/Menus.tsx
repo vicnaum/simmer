@@ -28,6 +28,7 @@ import {
   hasMove,
   canHold,
   panel,
+  leftoverWork,
 } from './controls'
 import type { Session, Project } from './types'
 export function Name({
@@ -229,8 +230,7 @@ export function Context() {
             !sending &&
             !useStore.getState().picker[s.sid] &&
             !useStore.getState().busy['resume:' + s.sid] &&
-            (!s.running || s.status === 'idle') &&
-            !s.pending?.length &&
+            (!s.running || s.status === 'idle' || leftoverWork(s)) &&
             !s.in_flight &&
             (s.holders || 0) <= 1 &&
             action('Slim…', () => {

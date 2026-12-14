@@ -334,3 +334,10 @@ export function focusComposer(sid: string) {
     return
   input.focus({ preventScroll: true })
 }
+/** The turn is over, but a background command or agent it started still runs. */
+export const leftoverWork = (s: Session) =>
+  s.cli === 'claude' &&
+  s.running &&
+  !s.in_flight &&
+  (s.holders || 0) <= 1 &&
+  (s.status === 'shell' || (s.status === 'idle' && !!s.pending?.length))
