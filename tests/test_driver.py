@@ -105,6 +105,11 @@ class SendRecoveryTests(unittest.TestCase):
 
 
 class InputBoxTextTests(unittest.TestCase):
+    def test_accent_from_a_mac_file_name_matches_what_claude_records(self):
+        sent = "Here:\n'/Users/demo/Mu\u0308ller, Martin.pdf'\n\nmove it"
+        self.assertTrue(driver.same_text("Here:\n'/Users/demo/M\u00fcller, Martin.pdf'\n\nmove it", sent))
+        self.assertFalse(driver.same_text("Here:\n'/Users/demo/Muller, Martin.pdf'\n\nmove it", sent))
+
     """Text already in Claude's input box: ours is cleared, a stranger's is kept or shown."""
 
     @staticmethod

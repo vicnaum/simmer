@@ -1140,7 +1140,8 @@ PASTED = re.compile(r'<pasted_content id="[^"]*">\s*(.*?)\s*</pasted_content id=
 
 def same_text(recorded, sent, images=0):
     """Does a transcript prompt match what sess typed? Claude may prefix [Image #N] marks, wrap long pastes
-    in <pasted_content id="..."> tags and re-flow whitespace, so compare normalised text."""
+    in <pasted_content id="..."> tags and re-flow whitespace, so compare normalised text. macOS file names spell
+    "ü" as u + two dots, which Claude joins into one character."""
     if recorded is None:
         return False
     sent, dropped = split_image_lines(sent or "")
@@ -1150,7 +1151,7 @@ def same_text(recorded, sent, images=0):
         rec = without_image_marks(rec, images)
         if rec is None:
             return False
-    norm = lambda t: " ".join((t or "").split())
+    norm = lambda t: " ".join(unicodedata.normalize("NFC", t or "").split())
     return norm(rec) == norm(PASTED.sub(r"\1", sent))
 
 

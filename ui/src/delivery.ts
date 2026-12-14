@@ -149,7 +149,7 @@ export function matches(row: Row, item: Item, sid: string) {
   const text = normalize(row.text),
     expected = normalize(promptText(item))
   const clipped = text.match(/^(.*) … \[[\d,]+ more characters\]$/)
-  return text === expected || !!(clipped && expected.startsWith(clipped[1]))
+  return same(text) === same(expected) || !!(clipped && same(expected).startsWith(same(clipped[1])))
 }
 export function reconcile(sid: string, rows: Row[], items: Item[], records: RecordItem[]) {
   const all = new Map(records.map((i) => [i.id, remote(sid, i)]))
@@ -462,3 +462,5 @@ export async function change(s: Session, item: Item, action: string, text = item
     throw e
   }
 }
+// macOS file names spell "ü" as two characters, Claude records one.
+const same = (text: string) => text.normalize('NFC')
