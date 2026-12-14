@@ -887,6 +887,13 @@ class FactsCacheTest(unittest.TestCase):
             self.assertEqual(server.head_facts(str(path))["perm"], "plan")
 
 
+class HelperProcessTest(unittest.TestCase):
+    def test_the_claude_that_only_trusts_a_folder_is_not_a_session(self):
+        rows = [{"pid": 1, "sessionId": "a"}, {"pid": 2, "sessionId": "b"}]
+        with patch.object(server, "_live_cache", {"at": time.time(), "rows": rows}), patch.object(server.driver, "HELPERS", {2}):
+            self.assertEqual(server.live(), rows[:1])
+
+
 class TakenInTest(unittest.TestCase):
     def test_accented_file_name_is_found_after_claude_reads_it_from_its_queue(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory()), "t.jsonl")

@@ -670,7 +670,7 @@ def live():
     """live session records (ps per record, so cached for a few seconds)."""
     if time.time() - _live_cache["at"] > 4:
         _live_cache.update(at=time.time(), rows=list(SKILLS.live_sessions()) if SKILLS else [])
-    return _live_cache["rows"]
+    return [r for r in _live_cache["rows"] if r.get("pid") not in driver.HELPERS]
 
 
 def claude_project_folder(cwd):

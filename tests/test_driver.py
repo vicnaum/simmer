@@ -104,6 +104,33 @@ class SendRecoveryTests(unittest.TestCase):
         self.assertEqual(result["item"]["state"], "queued")
 
 
+class DialogTextTests(unittest.TestCase):
+    def test_long_message_is_recognised_by_its_shortened_line(self):
+        message = "Please look at this first.\n\nThen the second part."
+        self.assertTrue(driver._shows(" Please look at this first.…", message))
+        self.assertTrue(driver._shows("[Image #1] Please look at this first.…", message, 1))
+        self.assertTrue(driver._shows("Please look at this first. Then the second part.", message))
+        for other in ("Please look at that first.…", "Please look at this first.", "…", ""):
+            self.assertFalse(driver._shows(other, message), other)
+        rows = ["  Rewind", "    Please look at this first.…", "  ❯ (current)"]
+        self.assertFalse(driver._picker_has_expected(rows, message))       # shown, but not selected
+        self.assertTrue(driver._picker_has_expected(["  ❯ Please look at this first.…", "    (current)"], message))
+
+    def test_open_question_is_seen_in_any_letter_case(self):
+        for row in ("Enter to confirm · Esc to cancel", " enter to confirm · esc to cancel", "ENTER TO SELECT", "esc to go back"):
+            self.assertTrue(driver.DIALOG_FOOTER.search(row), row)
+        self.assertFalse(driver.DIALOG_FOOTER.search("esc to interrupt"))
+
+    def test_trust_question_of_old_and_new_claude(self):
+        for footer in ("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel"):
+            rows = ["Accessing workspace:", "/demo", "Quick safety check: Is this yours?", "❯ No, exit",
+                    "  Yes, I trust this folder", footer]
+            with patch.object(driver, "_visible_rows", return_value=rows):
+                self.assertEqual(driver._workspace_trust_selection(None, "/demo"), "exit")
+                with self.assertRaises(driver.DriverError):
+                    driver._workspace_trust_selection(None, "/other")
+
+
 class InputBoxTextTests(unittest.TestCase):
     def test_accent_from_a_mac_file_name_matches_what_claude_records(self):
         sent = "Here:\n'/Users/demo/Mu\u0308ller, Martin.pdf'\n\nmove it"

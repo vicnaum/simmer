@@ -46,7 +46,8 @@ except ImportError:          # sess runs from .venv; without it the driver repor
     wcwidth = wcswidth
 
 PROMPT = "❯\xa0"
-DIALOG_FOOTER = re.compile(r"\b(?:Enter to (?:select|confirm)|Esc to (?:cancel|close|go back)|Tab to amend)\b")
+# Claude 2.1.347 changed "Enter to confirm" to "enter to confirm": never depend on upper or lower case here.
+DIALOG_FOOTER = re.compile(r"\b(?:Enter to (?:select|confirm)|Esc to (?:cancel|close|go back)|Tab to amend)\b", re.I)
 IMAGE_MARK = re.compile(r"^\[Image #\d+\]\s*")
 IMAGE_TOKEN = re.compile(r"\[Image #\d+\]")
 KEYS = {"esc": b"\x1b"}
@@ -365,7 +366,7 @@ class Attached(_Terminal):
         rows = [self.screen.row(i) for i in range(self.screen.lines)]
         bottom = next((i for i in range(len(rows) - 1, -1, -1)
                        if rows[i].startswith("─" * 8)), len(rows))
-        return any(re.search(r"\besc to interrupt\b", row) for row in rows[bottom + 1:])
+        return any(re.search(r"\besc to interrupt\b", row, re.I) for row in rows[bottom + 1:])
 
     def wait_ready(self, secs=15):
         def ready():
@@ -840,7 +841,11 @@ def _visible_rows(attached):
 
 
 _TRUST_TITLE = "Accessing workspace:"
-_TRUST_FOOTER = "Enter to confirm · Esc to cancel"
+_TRUST_FOOTER = "enter to confirm · esc to cancel"
+
+
+def _is_trust_footer(row):
+    return row.strip().lower() == _TRUST_FOOTER
 
 
 def _workspace_trust_selection(terminal, cwd):
@@ -850,7 +855,7 @@ def _workspace_trust_selection(terminal, cwd):
     title = rows.index(_TRUST_TITLE)
     if (rows.count(_TRUST_TITLE) != 1 or rows[title + 1:title + 2] != [cwd]
             or not any(r.startswith("Quick safety check:") for r in rows[title + 2:])
-            or rows[-1] != _TRUST_FOOTER):
+            or not _is_trust_footer(rows[-1])):
         raise DriverError("Claude's workspace trust dialog doesn't match the expected folder")
     choices = rows[-3:-1]
     if choices == ["❯ No, exit", "Yes, I trust this folder"]:
@@ -870,6 +875,9 @@ def _workspace_trust_saved(cwd):
         return False
 
 
+HELPERS = set()     # pids of Claude processes that only answer the trust question: not sessions to show
+
+
 def trust_workspace(path, *, expected=None, empty=False):
     """Use Claude's own trust dialog in a prompt-free interactive session."""
     cwd = os.path.realpath(os.path.expanduser(path))
@@ -887,8 +895,9 @@ def trust_workspace(path, *, expected=None, empty=False):
         return False
     terminal = _Terminal(["claude", "--model", "haiku", "--safe-mode"],
                          cwd=cwd, cols=max(140, wcswidth(cwd) + 4))
+    HELPERS.add(terminal.pid)
     try:
-        if not terminal.pump(15, lambda: any(r.strip() == _TRUST_FOOTER for r in _visible_rows(terminal))):
+        if not terminal.pump(15, lambda: any(_is_trust_footer(r) for r in _visible_rows(terminal))):
             message = "Claude exited before showing" if terminal.closed else "Timed out waiting for"
             raise DriverError(f"{message} the workspace trust dialog for {cwd}")
         # Claude can redraw and reset the initial selection after probing terminal capabilities.
@@ -918,6 +927,7 @@ def trust_workspace(path, *, expected=None, empty=False):
         return True
     finally:
         terminal.close()
+        HELPERS.discard(terminal.pid)
 
 
 def cancel_workspace_move(sid, job, cwd):
@@ -926,7 +936,7 @@ def cancel_workspace_move(sid, job, cwd):
 
     def verified(attached):
         rows = [r.lstrip() for r in _visible_rows(attached) if r.strip()]
-        if rows.count(title) != 1 or rows[-3:] != ["❯ No, stay put", "Yes, move here", _TRUST_FOOTER]:
+        if rows.count(title) != 1 or rows[-3:-1] != ["❯ No, stay put", "Yes, move here"] or not _is_trust_footer(rows[-1]):
             return False
         start = rows.index(title)
         return (rows[start + 1:start + 2] == [cwd]
@@ -965,8 +975,19 @@ def squash(text):
 _plain = squash
 
 
-def _picker_has_expected(rows, expected, *, prefix=None):
+def _shows(shown, expected, images=0):
+    """Is this the expected message, whole or cut off with "…" as Claude's rewind screens do with long ones?"""
+    shown, expected = _plain(shown), _plain(expected)
+    if images:
+        shown = _plain(without_image_marks(shown, images) or shown)
+    lead = shown.removesuffix("…").rstrip()
+    return shown == expected or (shown.endswith("…") and bool(lead) and expected.startswith(lead))
+
+
+def _picker_has_expected(rows, expected, *, prefix=None, images=0):
     """The prompt must be fully rendered in the panel and its selected row must start with it."""
+    if not prefix and any(_shows(row.split("❯", 1)[1], expected, images) for row in rows if "❯" in row):
+        return True
     wanted = _plain(prefix or expected)
     if not wanted or wanted not in _plain("\n".join(rows)):
         return False
@@ -1064,13 +1085,14 @@ def rewind_last(session_id, job, expected_text, *, require_idle=False, image_cou
             if not a.pump(3, at_current):
                 raise DriverError("the Rewind picker wasn't on the current conversation")
             panel = _panel_rows(a)
-            if visible_text not in _plain("\n".join(panel)) and not picker_prefix:
+            if (visible_text not in _plain("\n".join(panel)) and not picker_prefix
+                    and not any(_shows(row, expected_text, image_count) for row in panel)):
                 raise DriverError("the Rewind picker doesn't show the expected latest message")
             for _ in range(steps):
                 a.write(UP)
                 a.pump(0.2)
             panel = _panel_rows(a)
-            if not _picker_has_expected(panel, expected_text, prefix=picker_prefix):
+            if not _picker_has_expected(panel, expected_text, prefix=picker_prefix, images=image_count):
                 raise DriverError("the expected latest message wasn't selected")
 
             a.write(b"\r")
@@ -1093,7 +1115,11 @@ def rewind_last(session_id, job, expected_text, *, require_idle=False, image_cou
                     a.write(DOWN)
                     a.pump(2, conversation_selected)
                     panel = _panel_rows(a)
-            if (visible_text not in _plain("\n".join(panel))
+            quoted = [row.strip()[1:] for row in panel if row.strip().startswith("│")]
+            if quoted and re.fullmatch(r"\(.+ ago\)", quoted[-1].strip()):
+                quoted.pop()
+            if ((visible_text not in _plain("\n".join(panel))
+                 and (picker_prefix or not _shows("\n".join(quoted), expected_text, image_count)))
                     or not conversation_selected()
                     or not any("The code will be unchanged" in row for row in panel)):
                 raise DriverError("conversation-only restore wasn't safely selected")
