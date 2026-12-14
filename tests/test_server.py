@@ -914,6 +914,66 @@ class NewSessionTrustTest(unittest.TestCase):
         self.assertEqual(self.run.call_count, 2)
 
 
+class MoveClosedSessionTest(unittest.TestCase):
+    sid = "11111111-1111-4111-8111-111111111111"
+
+    def setUp(self):
+        self.root = Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+        self.cwd = str(self.root / "new place")
+        os.mkdir(self.cwd)
+        self.enterContext(patch.object(server, "CC", str(self.root)))
+        self.enterContext(patch.object(server, "PATHS", {}))
+        self.enterContext(patch.object(server.actions, "SESS", str(self.root / "sess")))
+        self.enterContext(patch.object(server.actions, "jobs", return_value={}))
+        self.enterContext(patch.object(server, "live_rec", return_value=None))
+        self.enterContext(patch.object(server, "distill_guard"))
+        self.resume = self.enterContext(patch.object(server, "resume_claude"))
+        self.home = self.root / "projects/-home"
+        (self.home / self.sid / "subagents").mkdir(parents=True)
+        self.path = self.home / f"{self.sid}.jsonl"
+        self.text = json.dumps({"type": "user", "cwd": "/home", "sessionId": self.sid}) + "\n"
+        self.path.write_text(self.text)
+        os.utime(self.path, (1000, 1000))
+        (self.home / "22222222-2222-4222-8222-222222222222.jsonl").write_text("other\n")
+        self.target = self.root / "projects" / server.claude_project_folder(self.cwd)
+
+    def move(self):
+        return server.api_move_project({"sid": self.sid, "cwd": self.cwd})
+
+    def test_moves_the_files_without_waking_claude(self):
+        self.assertEqual(self.move(), {"ok": True, "cwd": self.cwd})
+        self.resume.assert_not_called()
+        moved = self.target / self.path.name
+        self.assertEqual(json.loads(moved.read_text().splitlines()[-1]),
+                         {"type": "relocated", "sessionId": self.sid, "relocatedCwd": self.cwd})
+        self.assertEqual(moved.stat().st_mtime, 1000)
+        self.assertTrue((self.target / self.sid / "subagents").is_dir())
+        self.assertEqual([p.name for p in self.home.iterdir()], ["22222222-2222-4222-8222-222222222222.jsonl"])
+        self.assertEqual(server.transcript_of(self.sid), str(moved))
+        self.assertEqual(server.head_facts(str(moved))["cwd"], self.cwd)
+
+    def test_a_failed_move_changes_nothing(self):
+        real = os.rename
+
+        def rename(source, target):
+            if os.path.basename(source) == self.sid and "-home" in source:
+                raise OSError("disk trouble")
+            real(source, target)
+
+        with patch.object(server.os, "rename", side_effect=rename), self.assertRaisesRegex(ValueError, "nothing was changed"):
+            self.move()
+        self.assertEqual(self.path.read_text(), self.text)
+        self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_never_overwrites_files_in_the_new_folder(self):
+        self.target.mkdir(parents=True)
+        (self.target / self.path.name).write_text("keep me")
+        with self.assertRaisesRegex(ValueError, "already has files"):
+            self.move()
+        self.assertEqual((self.target / self.path.name).read_text(), "keep me")
+        self.assertEqual(self.path.read_text(), self.text)
+
+
 class HelperProcessTest(unittest.TestCase):
     def test_the_claude_that_only_trusts_a_folder_is_not_a_session(self):
         rows = [{"pid": 1, "sessionId": "a"}, {"pid": 2, "sessionId": "b"}]

@@ -3063,6 +3063,41 @@ def api_resume(body):
     return r
 
 
+def move_closed_session(sid, path, cwd):
+    """File a closed session under another folder, as Claude's own /cd does: a `relocated` record, then the files.
+
+    Nothing is woken, so it costs nothing, and it also works for sessions in the home folder, which Claude doesn't
+    open in the background."""
+    source = os.path.dirname(path)
+    target = os.path.join(CC, "projects", claude_project_folder(cwd))
+    names = [name for name in os.listdir(source) if name == sid or name.startswith(sid + ".")]
+    os.makedirs(target, exist_ok=True)
+    taken = [name for name in names if os.path.lexists(os.path.join(target, name))]
+    if source == target or taken:
+        raise ValueError(f"the new folder already has files of this session: {', '.join(taken) or target}")
+    before = os.stat(path)
+    moved = []
+    try:
+        with open(path, "rb+") as f:
+            f.seek(max(0, before.st_size - 1))
+            gap = b"" if f.read(1) in (b"\n", b"") else b"\n"
+            f.seek(0, os.SEEK_END)
+            f.write(gap + json.dumps({"type": "relocated", "sessionId": sid, "relocatedCwd": cwd},
+                                     separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))     # moving is not activity
+        for name in sorted(names, key=lambda name: name != sid + ".jsonl"):
+            os.rename(os.path.join(source, name), os.path.join(target, name))
+            moved.append(name)
+    except OSError as error:
+        for name in reversed(moved):
+            os.rename(os.path.join(target, name), os.path.join(source, name))
+        os.truncate(path, before.st_size)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        raise ValueError(f"couldn't move the session, nothing was changed: {error}") from error
+    PATHS.pop(sid, None)
+    _head_cache.pop(path, None)
+
+
 @locked_session
 def api_move_project(body):
     sid, cwd = body.get("sid", ""), body.get("cwd")
@@ -3094,6 +3129,13 @@ def api_move_project(body):
     if not rec:
         if not path:
             raise ValueError("no transcript for that session")
+        if sid not in actions.jobs(fresh=True):     # a saved background job remembers its own folder: let Claude move it
+            try:
+                move_closed_session(sid, path, cwd)
+            finally:
+                _live_cache["at"] = 0
+                actions.DIALOGS.bump()
+            return {"ok": True, "cwd": cwd}
         woke = resume_claude(sid, path, scan(path, 0), cwd=current)
         sid, job = woke["sid"], woke["job"]
     else:
