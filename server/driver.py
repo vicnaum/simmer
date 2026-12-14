@@ -956,8 +956,13 @@ def _panel_rows(attached, title="Rewind"):
     return rows[starts[-1]:] if starts else []
 
 
-def _plain(text):
-    return " ".join((text or "").replace("\xa0", " ").split())
+def squash(text):
+    """For comparing a text with what Claude or Codex recorded or shows: spacing may differ, and macOS file names
+    spell "ü" as u + two dots, which Claude joins into one character."""
+    return " ".join(unicodedata.normalize("NFC", text or "").replace("\xa0", " ").split())
+
+
+_plain = squash
 
 
 def _picker_has_expected(rows, expected, *, prefix=None):
@@ -1140,8 +1145,7 @@ PASTED = re.compile(r'<pasted_content id="[^"]*">\s*(.*?)\s*</pasted_content id=
 
 def same_text(recorded, sent, images=0):
     """Does a transcript prompt match what sess typed? Claude may prefix [Image #N] marks, wrap long pastes
-    in <pasted_content id="..."> tags and re-flow whitespace, so compare normalised text. macOS file names spell
-    "ü" as u + two dots, which Claude joins into one character."""
+    in <pasted_content id="..."> tags and re-flow whitespace, so compare normalised text."""
     if recorded is None:
         return False
     sent, dropped = split_image_lines(sent or "")
@@ -1151,8 +1155,7 @@ def same_text(recorded, sent, images=0):
         rec = without_image_marks(rec, images)
         if rec is None:
             return False
-    norm = lambda t: " ".join(unicodedata.normalize("NFC", t or "").split())
-    return norm(rec) == norm(PASTED.sub(r"\1", sent))
+    return squash(rec) == squash(PASTED.sub(r"\1", sent))
 
 
 def without_image_marks(text, count):

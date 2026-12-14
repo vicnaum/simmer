@@ -1956,8 +1956,7 @@ def _deliver_queued(sid):
 def taken_in(path, after, text):
     """After a message went into Claude's own queue: True once the transcript shows Claude took it in —
     absorbed mid-turn (queue-operation remove / a queued_command attachment) or as an ordinary prompt."""
-    want = driver.squash(text) if hasattr(driver, "squash") else " ".join(text.split())
-    norm = (lambda t: driver.squash(t)) if hasattr(driver, "squash") else (lambda t: " ".join(t.split()))
+    want = driver.squash(text)
     try:
         with open(path, "rb") as f:
             f.seek(after)
@@ -1978,7 +1977,7 @@ def taken_in(path, after, text):
                         b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
                 else:
                     continue
-                if isinstance(body, str) and want and want in norm(body):
+                if isinstance(body, str) and want and want in driver.squash(body):
                     return True
     except OSError:
         pass
@@ -2018,7 +2017,7 @@ def submitted_message(sid, item, receipt):
             content = prompt.get("content") or []
             said = "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
             attached = [c.get("path") for c in content if c.get("type") in ("image", "localImage")]
-            if " ".join(said.split()) == " ".join(text.split()) and attached == images:
+            if driver.squash(said) == driver.squash(text) and attached == images:
                 return "delivered"
         return ""
     after = receipt.get("after")

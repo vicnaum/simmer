@@ -864,6 +864,15 @@ class ResumeColdQuoteTest(unittest.TestCase):
         self.assertEqual(self.send(self.fork), 409)
 
 
+class TakenInTest(unittest.TestCase):
+    def test_accented_file_name_is_found_after_claude_reads_it_from_its_queue(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()), "t.jsonl")
+        path.write_text(json.dumps({"type": "queue-operation", "operation": "remove",
+                                    "content": "see /Users/demo/M\u00fcller.pdf"}) + "\n")
+        self.assertTrue(server.taken_in(path, 0, "see /Users/demo/Mu\u0308ller.pdf"))
+        self.assertFalse(server.taken_in(path, 0, "see /Users/demo/Muller.pdf"))
+
+
 class ForkLaunchRaceTest(unittest.TestCase):
     fork = "5" * 8 + "-5555-5555-5555-555555555555"
     extra = "6" * 8 + "-6666-6666-6666-666666666666"
