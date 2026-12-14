@@ -887,6 +887,33 @@ class FactsCacheTest(unittest.TestCase):
             self.assertEqual(server.head_facts(str(path))["perm"], "plan")
 
 
+class NewSessionTrustTest(unittest.TestCase):
+    def setUp(self):
+        self.cwd = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        refused = SimpleNamespace(returncode=1, stdout="", stderr=(
+            f"Workspace not trusted. Run `claude` in {self.cwd} once and accept the trust prompt, then retry."))
+        started = SimpleNamespace(returncode=0, stdout="backgrounded · new1", stderr="")
+        actions = server.actions
+        self.run = self.enterContext(patch.object(actions.subprocess, "run", side_effect=[refused, started]))
+        self.enterContext(patch.object(actions, "jobs", return_value={"s": {"id": "new1", "sessionId": "s"}}))
+        self.enterContext(patch.object(actions, "_launch_flags", return_value=[]))
+        self.enterContext(patch.object(actions, "_remember_launch"))
+        self.trust = self.enterContext(patch.object(actions, "trust_workspace", return_value="trusted"))
+
+    def test_unknown_folder_offers_the_trust_button(self):
+        with patch.object(server.actions, "known_workspace", return_value=False), patch.object(server, "TOKEN", "t"):
+            with self.assertRaises(server.actions.WorkspaceNotTrusted) as caught:
+                server.actions.new_session(self.cwd)
+            self.assertEqual(server.workspace_error(caught.exception)["trust"]["cwd"], self.cwd)
+        self.trust.assert_not_called()
+
+    def test_folder_created_here_is_trusted_without_asking(self):
+        with patch.object(server.actions, "known_workspace", return_value=True):
+            self.assertEqual(server.actions.new_session(self.cwd)["sid"], "s")
+        self.trust.assert_called_once()
+        self.assertEqual(self.run.call_count, 2)
+
+
 class HelperProcessTest(unittest.TestCase):
     def test_the_claude_that_only_trusts_a_folder_is_not_a_session(self):
         rows = [{"pid": 1, "sessionId": "a"}, {"pid": 2, "sessionId": "b"}]
@@ -1237,7 +1264,7 @@ class WorkspaceTrustRecoveryTest(unittest.TestCase):
         self.holder.return_value = None
         self.jobs.return_value = {}
         self.run.return_value = self.untrusted
-        with self.assertRaisesRegex(ValueError, "Workspace not trusted"):
+        with self.assertRaisesRegex(ValueError, "hasn't worked in this folder"):
             server.resume_claude(self.sid, str(self.path), {})
         self.assertEqual(self.run.call_count, 2)
         self.trust.assert_called_once()
@@ -1247,7 +1274,7 @@ class WorkspaceTrustRecoveryTest(unittest.TestCase):
         self.holder.return_value = None
         self.jobs.return_value = {}
         self.run.return_value = self.untrusted
-        with self.assertRaisesRegex(ValueError, "Workspace not trusted") as caught:
+        with self.assertRaisesRegex(ValueError, "hasn't worked in this folder") as caught:
             server.resume_claude(self.sid, str(self.path), {}, cwd=str(self.cwd))
         self.assertEqual(self.run.call_count, 1)
         self.trust.assert_not_called()

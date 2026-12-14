@@ -615,6 +615,14 @@ class WorkspaceNotTrusted(ValueError):
         self.cwd = cwd
 
 
+def launch_error(out, cwd, code, job=None):
+    trust_error = f"Workspace not trusted. Run `claude` in {cwd} once and accept the trust prompt, then retry."
+    if not job and trust_error.lower() in out.lower().splitlines():
+        return WorkspaceNotTrusted(cwd, "Claude hasn't worked in this folder yet. Trust it only if you know what is in it: "
+                                        "files there can run code.")
+    return ValueError(out[:500] or f"claude exited {code}")
+
+
 def _folder_id(folder):
     return [folder.st_dev, folder.st_ino, getattr(folder, "st_birthtime", None)]
 
@@ -708,11 +716,23 @@ def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, c
         notice = None
         if folder is not None:
             notice = trust_workspace(cwd, _folder_id(folder), empty=True)
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
-        out = (r.stdout + r.stderr).strip()
-        job = _job_of(out)
-        if r.returncode != 0 or not job:
-            raise ValueError(out[:500] or f"claude exited {r.returncode}")
+
+        def launch():
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+            out = (r.stdout + r.stderr).strip()
+            job = _job_of(out)
+            if r.returncode != 0 or not job:
+                raise launch_error(out, cwd, r.returncode, job)
+            return out, job
+
+        try:
+            out, job = launch()
+        except WorkspaceNotTrusted:
+            identity = workspace_identity(cwd)
+            if not known_workspace(cwd, identity):      # only the user can vouch for what is in it
+                raise
+            notice = trust_workspace(cwd, identity)     # a folder the user created here, or used from here before
+            out, job = launch()
         sid = None
         for _ in range(20):
             try:
@@ -849,10 +869,7 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
     out = (r.stdout + r.stderr).strip()
     job = _job_of(out)
     if r.returncode != 0 or not job:
-        trust_error = f"Workspace not trusted. Run `claude` in {cwd} once and accept the trust prompt, then retry."
-        if not job and trust_error in out.splitlines():
-            raise WorkspaceNotTrusted(cwd, trust_error)
-        raise ValueError(out[:500] or f"claude exited {r.returncode}")
+        raise launch_error(out, cwd, r.returncode, job)
     actual = _verified_launch(job)
     if same_session and actual != sid:
         try:

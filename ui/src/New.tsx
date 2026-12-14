@@ -118,7 +118,7 @@ export function New({ folder }: { folder: string }) {
       const missingFolder = e instanceof Rejection && e.body.code === 'folder_missing'
       if (e instanceof Rejection) ask(e.body.trust)
       offer(missingFolder)
-      failed(!missingFolder)
+      failed(!missingFolder && !(e instanceof Rejection && e.body.trust))
       note(missingFolder ? 'New folder: ' + cwd + ' will be created when you start.' : failure(e))
       if (e instanceof Rejection) {
         set(false)
@@ -230,21 +230,27 @@ export function New({ folder }: { folder: string }) {
           {trust && (
             <button
               type="button"
-              data-tip="Approve this folder so the session can start there"
-              onClick={async () => {
+              id="new-trust"
+              data-tip={'Let Claude work in ' + trust.cwd + ', then start the session'}
+              onClick={async (event) => {
+                const form = event.currentTarget.form!
                 set(true)
+                note('Trusting the folder…')
                 try {
-                  const r = await post('trust-workspace', trust)
-                  note(r.trust_status || 'Workspace trusted.')
-                  ask(undefined)
+                  await post('trust-workspace', trust)
                 } catch (e) {
+                  failed(true)
                   note(failure(e))
+                  return
                 } finally {
                   set(false)
                 }
+                ask(undefined)
+                // Read the form only after its fields are enabled again.
+                requestAnimationFrame(() => void submit(form))
               }}
             >
-              Trust workspace {trust.cwd}
+              Trust this folder and start
             </button>
           )}
         </fieldset>

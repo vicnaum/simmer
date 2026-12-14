@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -102,6 +103,52 @@ class SendRecoveryTests(unittest.TestCase):
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["item"]["state"], "queued")
+
+
+FAKE_CLAUDE = r'''#!@PYTHON@
+import json, os, sys, tty
+tty.setraw(0)
+cwd, chosen = os.getcwd(), 0
+def draw():
+    rows = ["Accessing workspace:", " " + cwd, "Quick safety check: Is this a project you trust?",
+            ("\u276f " if chosen == 0 else "  ") + "No, exit", ("\u276f " if chosen else "  ") + "Yes, I trust this folder",
+            "enter to confirm \u00b7 esc to cancel"]
+    os.write(1, ("\x1b[2J\x1b[H" + "\r\n".join(rows)).encode())
+draw()
+while True:
+    key = os.read(0, 16)
+    if key == b"\x1b[B":
+        chosen = 1
+        draw()
+    elif key == b"\r":
+        with open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".claude.json"), "w") as f:
+            json.dump({"projects": {cwd: {"hasTrustDialogAccepted": bool(chosen)}}}, f)
+    elif b"\x03" in key:
+        sys.exit()
+'''
+
+
+class TrustFolderTests(unittest.TestCase):
+    def test_whole_trust_question_in_a_real_terminal(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for name in ("bin", "config", "project"):
+            (root / name).mkdir()
+        fake = root / "bin/claude"
+        fake.write_text(FAKE_CLAUDE.replace("@PYTHON@", sys.executable))
+        fake.chmod(0o755)
+        seen = []
+        real = driver._is_trust_footer
+
+        def footer(row):
+            seen.append(set(driver.HELPERS))
+            return real(row)
+
+        with (patch.dict(os.environ, {"PATH": f"{root}/bin:/usr/bin:/bin", "CLAUDE_CONFIG_DIR": str(root / "config")}),
+              patch.object(driver, "_is_trust_footer", side_effect=footer)):
+            self.assertTrue(driver.trust_workspace(str(root / "project")))
+            self.assertFalse(driver.trust_workspace(str(root / "project")))     # already trusted
+        self.assertTrue(all(len(pids) == 1 for pids in seen))       # hidden from the list while it runs
+        self.assertEqual(driver.HELPERS, set())
 
 
 class DialogTextTests(unittest.TestCase):

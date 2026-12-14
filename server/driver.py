@@ -895,7 +895,7 @@ def trust_workspace(path, *, expected=None, empty=False):
         return False
     terminal = _Terminal(["claude", "--model", "haiku", "--safe-mode"],
                          cwd=cwd, cols=max(140, wcswidth(cwd) + 4))
-    HELPERS.add(terminal.pid)
+    HELPERS.add(terminal.process.pid)
     try:
         if not terminal.pump(15, lambda: any(_is_trust_footer(r) for r in _visible_rows(terminal))):
             message = "Claude exited before showing" if terminal.closed else "Timed out waiting for"
@@ -927,7 +927,7 @@ def trust_workspace(path, *, expected=None, empty=False):
         return True
     finally:
         terminal.close()
-        HELPERS.discard(terminal.pid)
+        HELPERS.discard(terminal.process.pid)
 
 
 def cancel_workspace_move(sid, job, cwd):
