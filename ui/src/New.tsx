@@ -80,9 +80,9 @@ export function New({ folder }: { folder: string }) {
   useEffect(() => {
     if (found) open(found, true)
   }, [found])
-  async function submit(form: HTMLFormElement) {
+  // Disabled fields are missing from FormData, so it is always read before the form is locked.
+  async function submit(data: FormData) {
     if (lock.current) return
-    const data = new FormData(form)
     const value = (key: string) => String(data.get(key) || '')
     const cwd = value('cwd').trim()
     const before = new Set(Object.values(useStore.getState().data?.sessions || {}).map((r) => r.sid))
@@ -133,7 +133,7 @@ export function New({ folder }: { folder: string }) {
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          void submit(e.currentTarget)
+          void submit(new FormData(e.currentTarget))
         }}
       >
         <fieldset id="new-fields" className="new-fields" disabled={busy}>
@@ -233,7 +233,7 @@ export function New({ folder }: { folder: string }) {
               id="new-trust"
               data-tip={'Let Claude work in ' + trust.cwd + ', then start the session'}
               onClick={async (event) => {
-                const form = event.currentTarget.form!
+                const data = new FormData(event.currentTarget.form!)
                 set(true)
                 note('Trusting the folder…')
                 try {
@@ -246,8 +246,7 @@ export function New({ folder }: { folder: string }) {
                   set(false)
                 }
                 ask(undefined)
-                // Read the form only after its fields are enabled again.
-                requestAnimationFrame(() => void submit(form))
+                void submit(data)
               }}
             >
               Trust this folder and start
