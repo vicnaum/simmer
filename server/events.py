@@ -261,7 +261,7 @@ class Hub:
         snapshot = None
 
         def ready():
-            return page.pending is not None or (previous is not None and page.window is not None)
+            return page.pending is not None or page.window is not None
 
         while True:
             # GET has no request body. Readability here normally means EOF.
@@ -273,7 +273,8 @@ class Hub:
             with self.condition:
                 if not self.condition.wait_for(ready, timeout=.5):
                     continue
-                if page.pending is not None:
+                listed = page.pending is not None
+                if listed:
                     rev, snapshot = page.pending
                     page.pending = None
                 conv, distill = page.window or (None, None)
@@ -281,15 +282,17 @@ class Hub:
                 cursor = page.cursor
                 if conv and "end" in conv:
                     page.cursor = str(conv["end"])
-            if snapshot is None:
-                return  # EventSource reconnects with a fresh snapshot
-            if previous is None:
-                send("snapshot", snapshot)
-            elif previous is not snapshot:
-                patch = changes(previous, snapshot)
-                if patch:
-                    send("patch", patch)
-            previous = snapshot
+            # The open conversation doesn't wait for the first list, which can take a while after a restart.
+            if listed:
+                if snapshot is None:
+                    return  # EventSource reconnects with a fresh snapshot
+                if previous is None:
+                    send("snapshot", snapshot)
+                elif previous is not snapshot:
+                    patch = changes(previous, snapshot)
+                    if patch:
+                        send("patch", patch)
+                previous = snapshot
             if distill is not None and distill != last_distill:
                 send("distill", dict(sid=page.sid, **distill))
                 last_distill = distill

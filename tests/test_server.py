@@ -864,6 +864,29 @@ class ResumeColdQuoteTest(unittest.TestCase):
         self.assertEqual(self.send(self.fork), 409)
 
 
+class FactsCacheTest(unittest.TestCase):
+    def test_unchanged_transcripts_are_not_read_again_after_a_restart(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "-demo" / "11111111-1111-4111-8111-111111111111.jsonl"
+        path.parent.mkdir()
+        path.write_text(json.dumps({"type": "user", "cwd": "/demo", "permissionMode": "default", "timestamp": "2026-12-01T10:00:00Z",
+                                    "promptSource": "typed", "message": {"role": "user", "content": "Hello"}}) + "\n")
+        store = str(folder / "facts.json")
+        version = server.facts_version()
+        with patch.object(server, "_head_cache", {}) as heads, patch.object(server, "_scan_cache", {}) as scans:
+            before = server.head_facts(str(path)), server.scan(str(path), 0)
+            server.facts_cache.save(version, heads, scans, store)
+        self.assertEqual(os.stat(store).st_mode & 0o777, 0o600)
+        with patch.object(server, "_head_cache", {}) as heads, patch.object(server, "_scan_cache", {}) as scans:
+            self.assertEqual(server.facts_cache.load("other code", heads, scans, store), 0)
+            self.assertEqual(server.facts_cache.load(version, heads, scans, store), 2)
+            with patch.object(server, "open", side_effect=AssertionError("read again"), create=True):
+                self.assertEqual((server.head_facts(str(path)), server.scan(str(path), 0)), before)
+            with open(path, "a") as f:
+                f.write(json.dumps({"type": "user", "cwd": "/demo", "permissionMode": "plan"}, separators=(",", ":")) + "\n")
+            self.assertEqual(server.head_facts(str(path))["perm"], "plan")
+
+
 class TakenInTest(unittest.TestCase):
     def test_accented_file_name_is_found_after_claude_reads_it_from_its_queue(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory()), "t.jsonl")

@@ -363,10 +363,10 @@ function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (
         (waiting && delivered ? (
           <DeliveryWait created={delivered} />
         ) : (
-          <Running key={a?.turn} a={a} status={s.status} dialog={dialog} open={open} />
+          c && <Running key={a?.turn} a={a} status={s.status} dialog={dialog} open={open} />
         ))}
-      {!rows?.length && !pending.length && !c?.error && (
-        <div className="empty">{c ? 'No messages yet.' : 'Loading…'}</div>
+      {!rows?.length && (!pending.length || !c) && !c?.error && (
+        <div className="empty">{c ? 'No messages yet.' : 'Loading the conversation…'}</div>
       )}
     </ChatFrame>
   )

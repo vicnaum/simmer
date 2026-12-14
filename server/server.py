@@ -18,6 +18,7 @@ from datetime import datetime
 from functools import lru_cache, wraps
 import glob
 import hmac
+import inspect
 from itertools import islice
 import json
 import math
@@ -42,6 +43,7 @@ import codex_bridge
 import defaults
 import driver
 import events
+import facts_cache
 import first_start
 import outbox
 import plan_value
@@ -4678,6 +4680,26 @@ LABEL = "com.sess.web"
 PLIST = os.path.join(HOME, "Library", "LaunchAgents", LABEL + ".plist")
 
 
+def facts_version():
+    folder = os.path.dirname(os.path.abspath(inspect.getfile(type(STORE)))) if STORE else ""
+    chat = os.path.join(os.path.dirname(os.path.dirname(folder)), "agent-chat", "scripts")
+    return facts_cache.code_version(head_facts, scan, files=(
+        os.path.join(folder, "sess_api.py"), os.path.join(folder, "sess_branches.py"), os.path.join(chat, "keepalive.py")))
+
+
+def facts_loop(version):
+    """Save soon after the first list, then now and then."""
+    saved = None
+    wait = 45
+    while True:
+        time.sleep(wait)
+        wait = 600
+        state = sum(entry[0] for entry in list(_head_cache.values())), len(_scan_cache)
+        if state != saved:
+            facts_cache.save(version, _head_cache, _scan_cache)
+            saved = state
+
+
 def primary_port():
     """A foreground alternate port must never replace launchd's shared hook route."""
     import plistlib
@@ -4757,6 +4779,8 @@ def main():
     if a.dump:
         print(json.dumps(collect(a.days, wait_codex=True), indent=1))
         return
+    version = facts_version()
+    facts_cache.load(version, _head_cache, _scan_cache)
     TOKEN = actions.new_token()
     Handler.days, Handler.port = a.days, a.port
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
@@ -4769,6 +4793,7 @@ def main():
         outbox.reset_sending()
         threading.Thread(target=outbox_loop, daemon=True, name="outbox").start()
         threading.Thread(target=reconcile_loop, daemon=True, name="reconcile").start()
+        threading.Thread(target=facts_loop, args=(version,), daemon=True, name="facts").start()
         if STORE:
             threading.Thread(target=stuck_loop, daemon=True, name="stuck-warm").start()
     url = f"http://127.0.0.1:{a.port}/"
