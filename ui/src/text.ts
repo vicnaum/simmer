@@ -246,3 +246,10 @@ export function md(src: string, base = '') {
   }
   return out.join('')
 }
+
+/** Text for files dropped into a message: one stays in the line, several get a line each. */
+export function droppedPaths(before: string, paths: string[], after: string) {
+  if (paths.length < 2) return (/\S$/.test(before) ? ' ' : '') + paths.join('') + (/^\S/.test(after) ? ' ' : '')
+  const open = before && !before.endsWith('\n') ? '\n' : ''
+  return open + paths.join('\n') + (after.startsWith('\n') ? '' : '\n')
+}

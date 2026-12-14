@@ -1,3 +1,4 @@
+import { droppedPaths } from './text'
 import { expect, test } from 'vitest'
 import { md, renderPromptText } from './text'
 import { finalAnswers, collapsePokes } from './turns'
@@ -43,4 +44,11 @@ test('bundle names and single route segments stay plain in replies and prompts',
     expect(render('https://sess.app')).toContain('href="https://sess.app"')
     expect(render('/tmp/demo.md')).toContain('data-path="/tmp/demo.md"')
   }
+})
+
+test('several dropped files get a line each, one stays in the line', () => {
+  expect(droppedPaths('see', ['/a'], 'now')).toBe(' /a ')
+  expect(droppedPaths('', ['/a', "'/b c'", '/d'], '')).toBe("/a\n'/b c'\n/d\n")
+  expect(droppedPaths('compare these:', ['/a', '/b'], 'and tell me')).toBe('\n/a\n/b\n')
+  expect(droppedPaths('compare these:\n', ['/a', '/b'], '\nand tell me')).toBe('/a\n/b')
 })

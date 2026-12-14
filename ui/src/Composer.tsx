@@ -1,3 +1,4 @@
+import { droppedPaths } from './text'
 import { DockPanel } from './Panels'
 import { resume, focusComposer, leaveSearchHistory, leftoverWork } from './controls'
 import { useLayoutEffect, useEffect, useRef, useState, memo } from 'react'
@@ -23,10 +24,8 @@ if (typeof window !== 'undefined')
     const quote = (p: string) =>
       /^[A-Za-z0-9_@%+=:,./-]+$/.test(p) ? p : "'" + p.replaceAll("'", "'\"'\"'") + "'"
     const { value, selectionStart: start, selectionEnd: end } = t
-    const before = /\S$/.test(value.slice(0, start)) ? ' ' : ''
-    const after = /^\S/.test(value.slice(end)) ? ' ' : ''
     t.focus()
-    t.setRangeText(before + paths.map(quote).join(' ') + after, start, end, 'end')
+    t.setRangeText(droppedPaths(value.slice(0, start), paths.map(quote), value.slice(end)), start, end, 'end')
     t.dispatchEvent(new Event('input', { bubbles: true }))
     return true
   }
