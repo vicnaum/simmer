@@ -137,6 +137,12 @@ function DiscussionView({ rows, plan }: Discussion) {
     <>
       {rows.map((r, i) => {
         const key = r.pos + ':' + i
+        if (r.k === 'step')
+          return (
+            <div key={key} className="divider">
+              - {r.text} -
+            </div>
+          )
         if (r.k === 'prompt')
           return (
             <div key={key} className="msg prompt">

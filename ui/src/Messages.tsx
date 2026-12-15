@@ -204,6 +204,12 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
           {r.text}
         </div>
       )
+    case 'step':
+      return (
+        <div {...attr} className="divider">
+          - {r.text} -
+        </div>
+      )
     case 'compact':
       return (
         <div {...attr} className="divider">

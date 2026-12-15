@@ -2521,10 +2521,11 @@ def distill_discussion(work, path, cutoff):
                         if start is None:
                             start = row["pos"]
                         text = row["text"][len(work["tag"]) + 1:]
+                        # sess's own instructions to the distiller: shown as steps, not as the user's messages
                         if text == work["kickoff"]:
-                            row["text"] = "Start Smart distill"
+                            row.update(k="step", text="Smart distill started")
                         elif text.startswith(DISTILL_FINALIZE):
-                            row["text"] = "Apply Smart distill"
+                            row.update(k="step", text="Apply: writing the final plan")
                         else:
                             row["text"] = text.removeprefix(DISTILL_FEEDBACK)
                     elif start is not None and work["mode"] == "session":
