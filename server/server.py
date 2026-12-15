@@ -2472,7 +2472,9 @@ def distill_begin(sid, path, source, facts, branch, root, body, *, snapshot=None
         if mode != "session":
             name = f"{title[:70]} · distill"
             launched = with_workspace_retry(cwd, lambda: actions.launch_distiller(
-                sid, cwd, head_facts(path).get("perm"), name, facts["model"], opening, fresh=mode == "fresh"),
+                sid, cwd, head_facts(path).get("perm"), name,
+                # The price quoted for reading from disk is Sonnet's, so Sonnet reads.
+                slim.DISTILL_SONNET if mode == "fresh" else facts["model"], opening, fresh=mode == "fresh"),
                 owned=head_facts(path).get("cwd") == cwd)
             actor, job = launched["sid"], launched["job"]
         else:
