@@ -146,34 +146,29 @@ function Facts({ s }: { s: Session }) {
         </span>
       ))}
     </div>
-  );
+  )
 }
 function Unlisted() {
-  const old = useStore((state) => state.known[state.selected]);
-  const saved = old && draft(old);
+  const old = useStore((state) => state.known[state.selected])
+  const saved = old && draft(old)
   const branches = useStore(
     useShallow((st) =>
       old && st.data?.sessions[old.key]
         ? [st.data.sessions[old.key]]
-        : Object.values(st.data?.sessions || {}).filter(
-            (r) => !!old?.lineage && r.lineage === old.lineage,
-          ),
+        : Object.values(st.data?.sessions || {}).filter((r) => !!old?.lineage && r.lineage === old.lineage),
     ),
-  );
+  )
   return (
     <>
       <Menu />
       <div className="notice">
-        {old ? old.title + " is" : "This session is"} no longer in the session
-        list.
+        {old ? old.title + ' is' : 'This session is'} no longer in the session list.
         {branches.length > 0 && (
           <>
-            {branches.length === 1
-              ? " Current branch: "
-              : " Related branches: "}
+            {branches.length === 1 ? ' Current branch: ' : ' Related branches: '}
             {branches.map((r) => (
               <a key={r.key} href={href(r)}>
-                {r.title} ({r.sid.replace(/^codex:/, "").slice(0, 8)}){" "}
+                {r.title} ({r.sid.replace(/^codex:/, '').slice(0, 8)}){' '}
               </a>
             ))}
           </>
@@ -182,11 +177,7 @@ function Unlisted() {
       {saved?.text && (
         <div className="composer">
           <div className="composer-editor">
-            <textarea
-              aria-label="Draft for unlisted session"
-              value={saved.text}
-              readOnly
-            />
+            <textarea aria-label="Draft for unlisted session" value={saved.text} readOnly />
           </div>
         </div>
       )}
@@ -194,13 +185,13 @@ function Unlisted() {
         <FileChip key={i} a={a} />
       ))}
     </>
-  );
+  )
 }
 export function Dock({ s }: { s?: Session }) {
-  const live = useLive(s?.sid || "");
-  useDistillResult(s);
-  const setup = useStore((st) => !!s && st.setup === s.sid);
-  const starting = useStore((st) => !!s && st.busy["distill:" + s.sid]);
+  const live = useLive(s?.sid || '')
+  useDistillResult(s)
+  const setup = useStore((st) => !!s && st.setup === s.sid)
+  const starting = useStore((st) => !!s && st.busy['distill:' + s.sid])
   return (
     <div className="dock">
       <div className="dock-in" id="dock">
@@ -209,16 +200,14 @@ export function Dock({ s }: { s?: Session }) {
         {s && <Dialogs s={s} />}
         {s?.distill_sources?.map((id) => (
           <div key={id} className="row">
-            <a href={"#distill:" + encodeURIComponent(id)}>
+            <a href={'#distill:' + encodeURIComponent(id)}>
               Smart distill history
-              {s.distill_sources!.length > 1 ? " · " + id.slice(0, 8) : ""}
+              {s.distill_sources!.length > 1 ? ' · ' + id.slice(0, 8) : ''}
             </a>
           </div>
         ))}
         {s && setup && !live && <DistillSetup s={s} />}
-        {s && live && (
-          <DistillLive key={live.id} s={s} live={live} place="dock" />
-        )}
+        {s && live && <DistillLive key={live.id} s={s} live={live} place="dock" />}
         {s && !live && !starting && <Composer s={s} />}
         {s ? (
           <div className="dock-section" id="dock-trailing">
@@ -234,10 +223,7 @@ export function Dock({ s }: { s?: Session }) {
             </div>
             <div className="sinfo" id="session-info">
               <Menu short />
-              <span
-                className="stitle"
-                data-tip={s.named_by ? namedBy(s) + ' (was: ' + s.orig_title + ')' : ''}
-              >
+              <span className="stitle" data-tip={s.named_by ? namedBy(s) + ' (was: ' + s.orig_title + ')' : ''}>
                 <Name where="dock:" row={s}>
                   <span>{s.title}</span>
                 </Name>
@@ -255,5 +241,5 @@ export function Dock({ s }: { s?: Session }) {
         )}
       </div>
     </div>
-  );
+  )
 }
