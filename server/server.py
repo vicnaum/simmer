@@ -758,11 +758,20 @@ def head_facts(path):
 
 
 def title_heads(view, sid, heads):
-    """Include parents and split siblings even when their rows are outside the date filter."""
-    titles = dict(heads)
+    """Include parents and split siblings even when their rows are outside the date filter. A copy made for another
+    task (Fork for a task) has a title of its own and never lends it to the session it came from."""
+    if not view:
+        return dict(heads)
+    own = view.id_of(sid)
+
+    def other_task(member):
+        branch = view.id_of(member)
+        return branch != own and bool(view.data["branches"].get(branch, {}).get("forked_from"))
+
+    titles = {member: head for member, head in heads.items() if not other_task(member)}
     if view:
         for member in view.lineage_members(sid):
-            if member in titles:
+            if member in titles or other_task(member):
                 continue
             try:
                 titles[member] = head_facts(view.facts[member]["path"])
@@ -1164,6 +1173,8 @@ def collect(days, wait_codex=False):
         b = branches.get(r["key"], {})
         if b.get("name"):
             r["title"], r["named_by"] = b["name"], b.get("name_by")
+        if b.get("forked_from"):
+            r["forked_from"] = b["forked_from"]
         if r["cli"] == "codex" and b.get("state"):
             r["state"] = b["state"]
         r["kept"] = bool(b.get("kept"))
@@ -2434,7 +2445,7 @@ def distill_begin(sid, path, source, facts, branch, root, body, *, snapshot=None
     cwd = actions.session_folder(sid, (source or {}).get("cwd") or head_facts(path).get("cwd"))
     if not cwd or not os.path.isdir(cwd):
         raise ValueError(f"Its folder {cwd!r} does not exist.")
-    title = resume_title(sid, path, source)
+    title = resume_title(sid, path, source) or f"Session {sid[:8]}"     # a session can have no title yet
     work_id = uuid.uuid4().hex
     request_path = root / f"{work_id}.request.json"
     work = {"sid": sid, "branch": branch, "id": work_id, "mode": mode, "goal": goal.strip(),
@@ -2442,7 +2453,7 @@ def distill_begin(sid, path, source, facts, branch, root, body, *, snapshot=None
             "title": title, "cwd": cwd, "path": path, "directory": str(root), "end": end, "leaf": leaf,
             "size": sizes, "ctx": quote["ctx"], "model": facts["model"], "tag": f"[sess distill {work_id[:12]}]",
             "source_after": source_after, "error": "", "fresh_cost": quote["choices"]["fresh"]["cost"],
-            "ignore_previous": bool(body.get("fresh")),
+            "ignore_previous": bool(body.get("fresh")), "fork_task": body.get("fork"),
             "source_process": [(source or {}).get(k) for k in ("pid", "_proc_start", "jobId", "kind")]}
     if previous and not work["goal"]:
         work["goal"] = previous.get("goal", "")
@@ -2699,6 +2710,8 @@ def distill_remove_work(work):
 
 def distill_publish(work, plan):
     sid, path = work["sid"], work["path"]
+    if work.get("fork_task"):
+        return distill_publish_fork(work, plan)
     prompts = distill_prompts_after(path, work["source_after"])
     source_changed = (bool(prompts) if work["mode"] != "session" else
                       any(not p[2].startswith(work["tag"] + " ") for p in prompts))
@@ -2773,6 +2786,38 @@ def distill_publish(work, plan):
         notice = f"Verified fork saved. Resume it from Simmer. {e}"
     done = {"fork": memory["fork"], "notice": notice, "id": work["id"]}
     actions.atomic_json(str(distill_file(sid, "result.json")), done, mode=0o600)
+    distill_remove_work(work)
+    _live_cache["at"] = 0
+    return done
+
+
+def distill_publish_fork(work, plan):
+    """Smart distill for another task: the source keeps running, untouched, and may even have moved on."""
+    if not work.get("stage"):
+        stage, fork = slim.build_distilled(work["path"], work, plan)
+        work.update(stage=str(stage), fork=str(fork))
+        distill_save(work)
+    stage, fork = Path(work["stage"]), Path(work["fork"])
+    distill_archive(work, plan)
+    distill_clean(work)
+    if stage.exists():
+        if fork.exists():
+            raise ValueError("The distill fork destination already exists.")
+        stage.rename(fork)
+    if not fork.is_file():
+        raise ValueError("The verified Smart distill fork is missing.")
+    PATHS.pop(fork.stem, None)
+    distill_complete(work, "applied", plan)
+    wish = work["fork_task"]
+    notice = ""
+    try:
+        result = open_fork(work["sid"], fork.stem, task=wish["task"], name=wish["name"], cwd=wish["cwd"],
+                           start=wish["start"], model=work["model"])
+        made = result["sid"]
+    except (ValueError, RuntimeError, OSError, driver.DriverError, subprocess.SubprocessError) as e:
+        made, notice = fork.stem, f"Verified fork saved. Resume it from sess. {e}"
+    done = {"fork": made, "notice": notice, "id": work["id"], "separate": True}
+    actions.atomic_json(str(distill_file(work["sid"], "result.json")), done, mode=0o600)
     distill_remove_work(work)
     _live_cache["at"] = 0
     return done
@@ -3096,6 +3141,66 @@ def move_closed_session(sid, path, cwd):
         raise ValueError(f"couldn't move the session, nothing was changed: {error}") from error
     PATHS.pop(sid, None)
     _head_cache.pop(path, None)
+
+
+FORK_MODES = ("asis", "strip", "offload", "smart")
+
+
+def fork_request(body):
+    """Check what the user asked for. -> (task, name, cwd, start)"""
+    task, name, cwd = body.get("task"), body.get("name") or "", body.get("cwd")
+    if not isinstance(task, str) or not task.strip() or len(task) > 4000:
+        raise ValueError("Describe the task, in up to 4,000 characters.")
+    if not isinstance(name, str) or len(name) > 80 or not isinstance(body.get("start", True), bool):
+        raise ValueError("invalid name or start choice")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+        raise ValueError(f"no such folder: {cwd}")
+    name = " ".join(name.split()) or " ".join(task.split())[:60]
+    return task.strip(), name, os.path.realpath(cwd), body.get("start", True)
+
+
+def open_fork(source, fork, *, task, name, cwd, start, model=None):
+    """A new transcript made from `source` becomes its own session in `cwd`, opened in the background."""
+    path = transcript_of(fork)
+    if not path:
+        raise ValueError("the copy was not written")
+    skills_api.require().STORE.mark_fork(fork, source, name)
+    if os.path.dirname(path) != os.path.join(CC, "projects", claude_project_folder(cwd)):
+        move_closed_session(fork, path, cwd)
+        path = transcript_of(fork)
+    facts = scan(path, 0)
+    if model:
+        facts = {**facts, "model": model}
+    result = resume_fork(fork, path, facts, name=name, cwd=cwd)
+    if start:
+        queue_message(result["sid"], task, [], [], None)
+    _live_cache["at"] = 0
+    actions.DIALOGS.bump()
+    return {**result, "fork": result["sid"]}
+
+
+@locked_session
+def api_fork(body):
+    """Fork a session, closed or running, into a new session for another task. The source is never touched."""
+    sid, mode, keep = body.get("sid", ""), body.get("mode"), body.get("keep", 10)
+    if mode not in FORK_MODES or type(keep) is not int or not 1 <= keep <= 200:
+        raise ValueError("choose how much to take along, and keep between 1 and 200 prompts")
+    if not re.fullmatch(r"[0-9a-f-]{36}", sid):
+        raise ValueError("only Claude sessions can be forked")
+    task, name, cwd, start = fork_request(body)
+    if mode == "smart":
+        return distill_start(sid, {"mode": "fresh", "goal": task, "cost": body.get("cost"), "fresh": True,
+                                   "fork": {"task": task, "name": name, "cwd": cwd, "start": start}})
+    path = transcript_of(sid)
+    if not path:
+        raise ValueError("no transcript for that session")
+    if mode == "asis":
+        made = skills_api.require()._stripper("fork", path, "--fork-title", name, "--operation", "fork for a task")
+        fork = made.get("fork") or Path(made.get("path", "")).stem
+    else:
+        fork, _ = slim.slim(path, mode, keep)
+    PATHS.pop(fork, None)
+    return open_fork(sid, fork, task=task, name=name, cwd=cwd, start=start, model=head_facts(path).get("model"))
 
 
 @locked_session
@@ -4680,6 +4785,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True})
             if u.path == "/api/move":
                 return self.send(200, api_move(body))
+            if u.path == "/api/fork":
+                return self.send(200, api_fork(body))
             if u.path == "/api/move-project":
                 return self.send(200, api_move_project(body))
             if u.path == "/api/archive":

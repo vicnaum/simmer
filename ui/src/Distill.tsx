@@ -22,7 +22,7 @@ type Epoch = {
 }
 type Plan = { epochs: Epoch[]; context: number; rules: string[] }
 type Discussion = { rows: Row[]; plan?: Plan }
-type Result = { id: string; fork?: string; notice?: string }
+type Result = { id: string; fork?: string; notice?: string; separate?: boolean }
 export type History = {
   id: string
   start: number
@@ -243,7 +243,10 @@ export function ArchiveDiscussion({ entry, sid }: { entry: History; sid: string 
   )
 }
 function finish(s: Session, r: Result, selected: string) {
-  if (r.fork) {
+  if (r.fork && r.separate) {
+    notice(r.fork, r.notice || 'The new session for your task is ready')
+    location.hash = encodeURIComponent(r.fork)
+  } else if (r.fork) {
     notice(r.fork, r.notice || 'Smart distill fork is ready')
     follow(s, r.fork, selected)
   }

@@ -751,3 +751,13 @@ button.archgroup { border-top: 1px solid var(--line); }
 .setup-choice { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: baseline; padding: 7px 0; cursor: pointer; }
 .setup-choice .small { display: block; }
 .leftover { font-size: 13px; margin: 6px 0 2px; padding: 7px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); background: color-mix(in srgb, var(--warm) 10%, transparent); }
+/* Fork for a task */
+.keep-warm-dialog.fork-wide { width: min(620px, calc(100% - 32px)); }
+.fork-dialog label { display: block; margin-top: 10px; }
+.fork-dialog textarea, .fork-dialog input[type=text] { width: 100%; }
+.fork-row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px; }
+.fork-kinds { border: 0; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 4px; }
+.fork-kinds legend { font-size: 13px; color: var(--mute); margin-bottom: 4px; padding: 0; }
+.fork-kinds label.slimrow { margin-top: 0; display: grid; }
+.fork-kinds .sp { white-space: nowrap; color: var(--mute); }
+.fork-start { display: flex !important; align-items: center; gap: 6px; }

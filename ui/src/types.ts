@@ -31,6 +31,7 @@ export type Session = {
   claude_name?: string
   claude_names?: string[]
   named_by?: string
+  forked_from?: string
   orig_title?: string
   last_prompt: string
   last_prompt_at: number

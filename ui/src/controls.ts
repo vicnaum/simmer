@@ -7,7 +7,7 @@ import type { SessionFold } from './layout'
 import { drawer, href } from './common'
 import type { Session, Project, Transcript } from './types'
 export type Panel = {
-  kind: 'move-project' | 'archive' | 'hold' | 'stick' | 'move' | 'stop' | 'notes'
+  kind: 'move-project' | 'archive' | 'hold' | 'stick' | 'move' | 'stop' | 'notes' | 'fork'
   key: string
   target?: string
   risk?: string

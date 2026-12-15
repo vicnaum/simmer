@@ -252,6 +252,8 @@ export function Context() {
           {!s.agent_only && action(s.kept ? 'Unstar session' : 'Star session', () => keep(s), '', false, s.kept ? 'Let activity determine where this session appears' : 'Keep this session visible in its project')}
           {s.cli === 'claude' &&
             action('Move to project…', () => panel({ kind: 'move-project', key: s.key }), '', false, 'Choose a different project folder for this session')}
+          {s.cli === 'claude' &&
+            action('Fork for a task…', () => { open(s); panel({ kind: 'fork', key: s.key }) }, '', false, 'Start a new session for another task, with context from this one')}
           {parent && action(s.role === 'worker' ? 'Show as its own session' : 'Show under "' + parent.title + '"',
             () => relation(s), '', false, 'Change where this worker appears in the sidebar')}
           {copy('Copy session id', s.sid.replace(/^codex:/, ''))}

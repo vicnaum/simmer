@@ -18,6 +18,7 @@ import {
   relocate,
 } from './controls'
 import { Stick } from './Row'
+import { ForkForTask } from './Fork'
 import type { Session } from './types'
 export function DockButtons({ s }: { s: Session }) {
   const busy = useStore((st) => st.busy)
@@ -36,6 +37,11 @@ export function DockButtons({ s }: { s: Session }) {
           onClick={() => panel({ kind: 'move', key })}
         >
           Move to background
+        </button>
+      )}
+      {s.cli === 'claude' && (
+        <button data-tip="Start a new session for another task, with context from this one" onClick={() => panel({ kind: 'fork', key })}>
+          Fork…
         </button>
       )}
       <button
@@ -374,8 +380,8 @@ export function Modal() {
     <dialog
       ref={ref}
       id={state.kind}
-      aria-labelledby={state.kind === 'move-project' ? 'move-project-title' : undefined}
-      className={'keep-warm-dialog ' + (state.kind === 'move-project' ? 'move-project-dialog' : '')}
+      aria-labelledby={state.kind === 'move-project' ? 'move-project-title' : state.kind === 'fork' ? 'fork-title' : undefined}
+      className={'keep-warm-dialog ' + (state.kind === 'move-project' ? 'move-project-dialog' : state.kind === 'fork' ? 'fork-wide' : '')}
       onCancel={(e) => (busy ? e.preventDefault() : panel())}
     >
       {state.kind === 'notes' ? (
@@ -383,6 +389,8 @@ export function Modal() {
           <pre>{state.target}</pre>
           <button data-tip="Return to the conversation (Esc)" onClick={() => panel()}>Close</button>
         </>
+      ) : state.kind === 'fork' ? (
+        <ForkForTask s={s} />
       ) : state.kind === 'move-project' ? (
         <MoveProject s={s} target={state.target} busy={busy} />
       ) : (

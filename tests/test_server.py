@@ -974,6 +974,72 @@ class MoveClosedSessionTest(unittest.TestCase):
         self.assertEqual(self.path.read_text(), self.text)
 
 
+class ForkForTaskTest(unittest.TestCase):
+    sid = "33333333-3333-4333-8333-333333333333"
+
+    def setUp(self):
+        self.root = Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+        self.here, self.there = str(self.root / "here"), str(self.root / "there")
+        os.mkdir(self.here)
+        os.mkdir(self.there)
+        self.enterContext(patch.object(server, "CC", str(self.root)))
+        self.enterContext(patch.object(server, "PATHS", {}))
+        self.enterContext(patch.object(server.actions, "SESS", str(self.root / "sess")))
+        self.enterContext(patch.object(server, "distill_guard"))
+        self.store = Mock()
+        self.enterContext(patch.object(server.skills_api, "require", return_value=SimpleNamespace(STORE=self.store)))
+        self.resume = self.enterContext(patch.object(server, "resume_fork", side_effect=lambda sid, *a, **k: {
+            "ok": True, "sid": sid, "job": "j"}))
+        self.queue = self.enterContext(patch.object(server, "queue_message"))
+        folder = self.root / "projects" / server.claude_project_folder(self.here)
+        folder.mkdir(parents=True)
+        self.source = folder / f"{self.sid}.jsonl"
+        self.source.write_text(json.dumps({"type": "user", "cwd": self.here}) + "\n")
+        self.fork = "44444444-4444-4444-8444-444444444444"
+
+        def strip(path, mode, keep):
+            (folder / f"{self.fork}.jsonl").write_text(Path(path).read_text())
+            return self.fork, {}
+
+        self.slim = self.enterContext(patch.object(server.slim, "slim", side_effect=strip))
+
+    def ask(self, **body):
+        return server.api_fork({"sid": self.sid, "mode": "strip", "task": "Write the installer README", "cwd": self.here,
+                                **body})
+
+    def test_a_new_session_for_the_task_next_to_the_untouched_source(self):
+        before = self.source.read_text()
+        result = self.ask()
+        self.assertEqual(result["fork"], self.fork)
+        self.store.mark_fork.assert_called_once_with(self.fork, self.sid, "Write the installer README")
+        self.assertEqual(self.resume.call_args.kwargs["cwd"], self.here)
+        self.queue.assert_called_once_with(self.fork, "Write the installer README", [], [], None)
+        self.assertEqual(self.source.read_text(), before)
+
+    def test_into_another_folder_without_starting(self):
+        self.ask(cwd=self.there, start=False, name="Docs")
+        moved = self.root / "projects" / server.claude_project_folder(self.there) / f"{self.fork}.jsonl"
+        self.assertTrue(moved.is_file())
+        self.assertEqual(self.resume.call_args.kwargs, {"name": "Docs", "cwd": self.there})
+        self.queue.assert_not_called()
+
+    def test_needs_a_task_and_a_real_folder(self):
+        for body in ({"task": " "}, {"cwd": str(self.root / "missing")}, {"mode": "everything"}):
+            with self.assertRaises(ValueError):
+                self.ask(**body)
+        self.slim.assert_not_called()
+
+
+class ForkTitleTest(unittest.TestCase):
+    def test_a_fork_for_another_task_keeps_its_title_to_itself(self):
+        view = SimpleNamespace(ids={"fork": "fork"}, data={"branches": {"fork": {"forked_from": "src"}}},
+                               facts={}, lineage_members=lambda sid: [])
+        view.id_of = lambda sid: view.ids.get(sid, sid)
+        heads = {"src": {"ai-title": "Bakery"}, "fork": {"custom-title": "Installer README"}, "strip": {"custom-title": "Bakery (Stripped)"}}
+        self.assertEqual(set(server.title_heads(view, "src", heads)), {"src", "strip"})
+        self.assertEqual(set(server.title_heads(view, "fork", heads)), {"src", "fork", "strip"})
+
+
 class HelperProcessTest(unittest.TestCase):
     def test_the_claude_that_only_trusts_a_folder_is_not_a_session(self):
         rows = [{"pid": 1, "sessionId": "a"}, {"pid": 2, "sessionId": "b"}]

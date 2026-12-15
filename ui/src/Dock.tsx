@@ -16,10 +16,11 @@ import type { Session } from './types'
 
 function Relations({ s }: { s: Session }) {
   const parent = useStore((state) => state.data?.sessions[s.parent])
+  const origin = useStore((state) =>
+    s.forked_from ? state.data?.sessions[s.forked_from] || state.data?.sessions['codex:' + s.forked_from] : undefined,
+  )
   const kids = useStore(
-    useShallow((state) =>
-      Object.values(state.data!.sessions).filter((r) => r.role === 'worker' && r.parent === s.key),
-    ),
+    useShallow((state) => Object.values(state.data!.sessions).filter((r) => r.role === 'worker' && r.parent === s.key)),
   )
   const [open, setOpen] = useState(false)
   const running = kids
@@ -35,34 +36,47 @@ function Relations({ s }: { s: Session }) {
       </a>
     </span>
   )
-  if (!parent && !s.started_by && !kids.length) return null
+  const forked = s.forked_from && (
+    <span className="smeta">forked from {origin ? <a href={href(origin)}>{origin.title}</a> : 'another session'}</span>
+  )
+  if (!parent && !s.started_by && !kids.length) return forked || null
   return (
-    <span className="smeta">
-      {parent ? (
-        <>
-          {s.role === 'worker' ? 'worker of ' : 'started by '}
-          <a href={href(parent)}>{parent.title}</a>
-        </>
-      ) : s.started_by ? (
-        'started by ' + s.started_by
-      ) : (
-        ''
-      )}
-      {(parent || s.started_by) && kids.length > 0 ? ' · ' : ''}
-      {running.length > 0 && (
-        <>
-          workers: <span className="worker-links">{running.map(link)}</span>{' '}
-        </>
-      )}
-      {stopped.length > 0 && (
-        <>
-          <button className="worker-fold-toggle" data-tip={open ? 'Hide stopped workers for this session' : 'Show the stopped workers and their conversations'} aria-expanded={open} onClick={() => setOpen(!open)}>
-            <Chev open={open} /> {stopped.length} stopped
-          </button>
-          {open && <span className="worker-fold-list">{stopped.map(link)}</span>}
-        </>
-      )}
-    </span>
+    <>
+      {forked}
+      <span className="smeta">
+        {parent ? (
+          <>
+            {s.role === 'worker' ? 'worker of ' : 'started by '}
+            <a href={href(parent)}>{parent.title}</a>
+          </>
+        ) : s.started_by ? (
+          'started by ' + s.started_by
+        ) : (
+          ''
+        )}
+        {(parent || s.started_by) && kids.length > 0 ? ' · ' : ''}
+        {running.length > 0 && (
+          <>
+            workers: <span className="worker-links">{running.map(link)}</span>{' '}
+          </>
+        )}
+        {stopped.length > 0 && (
+          <>
+            <button
+              className="worker-fold-toggle"
+              data-tip={
+                open ? 'Hide stopped workers for this session' : 'Show the stopped workers and their conversations'
+              }
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+            >
+              <Chev open={open} /> {stopped.length} stopped
+            </button>
+            {open && <span className="worker-fold-list">{stopped.map(link)}</span>}
+          </>
+        )}
+      </span>
+    </>
   )
 }
 function WarmFact({ s }: { s: Session }) {
@@ -132,29 +146,34 @@ function Facts({ s }: { s: Session }) {
         </span>
       ))}
     </div>
-  )
+  );
 }
 function Unlisted() {
-  const old = useStore((state) => state.known[state.selected])
-  const saved = old && draft(old)
+  const old = useStore((state) => state.known[state.selected]);
+  const saved = old && draft(old);
   const branches = useStore(
     useShallow((st) =>
       old && st.data?.sessions[old.key]
         ? [st.data.sessions[old.key]]
-        : Object.values(st.data?.sessions || {}).filter((r) => !!old?.lineage && r.lineage === old.lineage),
+        : Object.values(st.data?.sessions || {}).filter(
+            (r) => !!old?.lineage && r.lineage === old.lineage,
+          ),
     ),
-  )
+  );
   return (
     <>
       <Menu />
       <div className="notice">
-        {old ? old.title + ' is' : 'This session is'} no longer in the session list.
+        {old ? old.title + " is" : "This session is"} no longer in the session
+        list.
         {branches.length > 0 && (
           <>
-            {branches.length === 1 ? ' Current branch: ' : ' Related branches: '}
+            {branches.length === 1
+              ? " Current branch: "
+              : " Related branches: "}
             {branches.map((r) => (
               <a key={r.key} href={href(r)}>
-                {r.title} ({r.sid.replace(/^codex:/, '').slice(0, 8)}){' '}
+                {r.title} ({r.sid.replace(/^codex:/, "").slice(0, 8)}){" "}
               </a>
             ))}
           </>
@@ -163,7 +182,11 @@ function Unlisted() {
       {saved?.text && (
         <div className="composer">
           <div className="composer-editor">
-            <textarea aria-label="Draft for unlisted session" value={saved.text} readOnly />
+            <textarea
+              aria-label="Draft for unlisted session"
+              value={saved.text}
+              readOnly
+            />
           </div>
         </div>
       )}
@@ -171,13 +194,13 @@ function Unlisted() {
         <FileChip key={i} a={a} />
       ))}
     </>
-  )
+  );
 }
 export function Dock({ s }: { s?: Session }) {
-  const live = useLive(s?.sid || '')
-  useDistillResult(s)
-  const setup = useStore((st) => !!s && st.setup === s.sid)
-  const starting = useStore((st) => !!s && st.busy['distill:' + s.sid])
+  const live = useLive(s?.sid || "");
+  useDistillResult(s);
+  const setup = useStore((st) => !!s && st.setup === s.sid);
+  const starting = useStore((st) => !!s && st.busy["distill:" + s.sid]);
   return (
     <div className="dock">
       <div className="dock-in" id="dock">
@@ -186,13 +209,16 @@ export function Dock({ s }: { s?: Session }) {
         {s && <Dialogs s={s} />}
         {s?.distill_sources?.map((id) => (
           <div key={id} className="row">
-            <a href={'#distill:' + encodeURIComponent(id)}>
-              Smart distill history{s.distill_sources!.length > 1 ? ' · ' + id.slice(0, 8) : ''}
+            <a href={"#distill:" + encodeURIComponent(id)}>
+              Smart distill history
+              {s.distill_sources!.length > 1 ? " · " + id.slice(0, 8) : ""}
             </a>
           </div>
         ))}
         {s && setup && !live && <DistillSetup s={s} />}
-        {s && live && <DistillLive key={live.id} s={s} live={live} place="dock" />}
+        {s && live && (
+          <DistillLive key={live.id} s={s} live={live} place="dock" />
+        )}
         {s && !live && !starting && <Composer s={s} />}
         {s ? (
           <div className="dock-section" id="dock-trailing">
@@ -229,5 +255,5 @@ export function Dock({ s }: { s?: Session }) {
         )}
       </div>
     </div>
-  )
+  );
 }
