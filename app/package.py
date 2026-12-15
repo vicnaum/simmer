@@ -153,10 +153,13 @@ def check_unchanged_by_use(app):
 
 def disk_image(app, dmg, name):
     """The window people see: the app, an arrow, and the Applications folder. Needs `brew install create-dmg`."""
-    run("create-dmg", "--volname", name, "--volicon", ROOT / "app/Simmer.icns", "--background", ROOT / "app/dmg/background.tiff",
-        "--window-pos", "240", "160", "--window-size", "660", "448", "--icon-size", "120", "--text-size", "14",
-        "--icon", app.name, "165", "230", "--hide-extension", app.name, "--app-drop-link", "495", "230",
-        "--no-internet-enable", "--format", "UDZO", "--filesystem", "APFS", dmg, app.parent, stdout=subprocess.DEVNULL)
+    # create-dmg's first copy goes to /Volumes/<name>/, and macOS can refuse to write an app it has seen run there
+    # before ("Operation not permitted"). --add-file copies it later, into a mount point with a random name.
+    with tempfile.TemporaryDirectory() as empty:
+        run("create-dmg", "--volname", name, "--volicon", ROOT / "app/Simmer.icns", "--background", ROOT / "app/dmg/background.tiff",
+            "--window-pos", "240", "160", "--window-size", "660", "448", "--icon-size", "120", "--text-size", "14",
+            "--add-file", app.name, app, "165", "230", "--hide-extension", app.name, "--app-drop-link", "495", "230",
+            "--no-internet-enable", "--format", "UDZO", "--filesystem", "APFS", dmg, empty, stdout=subprocess.DEVNULL)
 
 
 def notarize(path):
