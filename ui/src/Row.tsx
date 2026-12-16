@@ -106,7 +106,7 @@ export const SessionRow = memo(function SessionRow({
 }: Props) {
   const s = useStore((state) => state.data?.sessions[branch])
   const selected = useStore((state) => state.selected === branch || state.selected === s?.sid)
-  const unread = useStore((state) => isUnread(s, state.seen, selected))
+  const unread = useStore((state) => !kid && isUnread(s, state.seen, selected)) // workers under a lead never glow
   const moving = useStore((st) => st.busy['move-project:' + branch])
   const keeping = useStore((st) => st.busy['keep:' + branch])
   const showTask = useStore((st) => st.prefs.onlyWorking)

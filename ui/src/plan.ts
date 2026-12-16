@@ -27,7 +27,9 @@ type Section = {
   folded: number
   children: string[]
   top: Entry[]
-  folds: { kind: SessionFold; count: number; open: boolean; rows: Entry[] }[]
+  folds: { kind: SessionFold; count: number; open: boolean; rows: Entry[]; keys: string[] }[]
+  /** Sessions listed directly in this project and its sub-projects, not workers under a lead (for the unread glow). */
+  own: string[]
 }
 type Roots = {
   needs: Entry[]
@@ -126,6 +128,11 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
         if (shown || selectedFamily.has(child.key)) append(entries, child, true, !shown)
     }
   }
+  const ownKeys = (g: Group): string[] => [
+    ...g.top.map((r) => r.key),
+    ...sessionFoldNames.flatMap((kind) => g.folds[kind].map((r) => r.key)),
+    ...g.children.flatMap(ownKeys),
+  ]
   function project(p: Group, sub = false): string {
     const path = p.project.cwd
     const closed = !searching && !filtering && !!prefs.projectClosed[path]
@@ -140,6 +147,7 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
       children: closed ? [] : p.children.map((c) => project(c, true)),
       top: [],
       folds,
+      own: ownKeys(p),
     }
     groups[path] = group
     if (!closed) for (const row of p.top) append(group.top, row)
@@ -156,7 +164,7 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
             group.shown++
           }
         }
-        folds.push({ kind, count: bucket.length, open, rows })
+        folds.push({ kind, count: bucket.length, open, rows, keys: bucket.map((r) => r.key) })
       }
     }
     return path

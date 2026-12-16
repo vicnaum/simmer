@@ -1,3 +1,4 @@
+import { anyUnread } from './unread'
 import { Name } from './Menus'
 import { startNew, menu, projectAction, toggleSessionFold } from './controls'
 import { dragHandlers } from './drag'
@@ -129,8 +130,8 @@ function Shortest({ times }: { times: string }) {
   ) : null
 }
 const Header = memo(function Header({
-  path, closed, shown, folded,
-}: { path: string; closed: boolean; shown: number; folded: number }) {
+  path, closed, shown, folded, glow,
+}: { path: string; closed: boolean; shown: number; folded: number; glow: boolean }) {
   const p = useStore((s) => s.data?.projects[path])
   const starring = useStore((st) => st.busy['starred:' + path])
   const archiving = useStore((st) => st.busy['archived:' + path])
@@ -153,7 +154,7 @@ const Header = memo(function Header({
     (cost ? '\n' + cost : '')
   return (
     <div
-      className="ph"
+      className={'ph' + (glow ? ' unread' : '')}
       onContextMenu={(e) => menu(e, { project: path })}
       data-tip={tip}
       tabIndex={0}
@@ -282,6 +283,11 @@ function group(id: string) {
 }
 const Group = memo(function Group({ id }: { id: string }) {
   const sectionData = useStore((s) => s.sidebar.groups[id])
+  // A collapsed project glows when one of its own sessions (not a worker) has an unread answer.
+  const glow = useStore((st) => !!sectionData?.closed && anyUnread(sectionData.own, st))
+  const foldGlow = useStore((st) =>
+    (sectionData?.folds || []).filter((f) => !f.open && anyUnread(f.keys, st)).map((f) => f.kind).join(' '),
+  )
   if (!sectionData) return null
   const {
     path,
@@ -300,7 +306,7 @@ const Group = memo(function Group({ id }: { id: string }) {
         .join(' ')}
       data-p={path}
     >
-      <Header path={path} closed={closed} shown={shown} folded={folded} />
+      <Header path={path} closed={closed} shown={shown} folded={folded} glow={glow} />
       {!closed && (
         <div className="items">
           {children.map(group)}
@@ -314,7 +320,7 @@ const Group = memo(function Group({ id }: { id: string }) {
               return (
                 <button
                   key={kind}
-                  className={'zone session-fold-toggle' + (fold ? '' : ' empty-fold')}
+                  className={'zone session-fold-toggle' + (fold ? '' : ' empty-fold') + (foldGlow.split(' ').includes(kind) ? ' unread' : '')}
                   data-zone={kind}
                   data-p={path}
                   aria-expanded={fold?.open}

@@ -61,3 +61,12 @@ export function useSeenTracker() {
     }
   }, [key, answered])
 }
+
+/** Whether any of these sessions has an unread answer (for collapsed projects and folds). */
+export function anyUnread(keys: string[] | undefined, st: { data?: { sessions: Record<string, Session> }; seen: Record<string, number>; selected: string }) {
+  if (!keys?.length || !st.data) return false
+  return keys.some((k) => {
+    const s = st.data!.sessions[k]
+    return isUnread(s, st.seen, !!s && (st.selected === k || st.selected === s.sid))
+  })
+}
