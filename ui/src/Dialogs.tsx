@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { useStore } from './store'
-import { post, perform } from './actions'
+import { post, perform, failure } from './actions'
+import { get } from './stream'
 import { interrupt } from './Edit'
 import { md } from './text'
 import type { Field, Dialog, Question, Session } from './types'
@@ -428,6 +429,7 @@ export function Dialogs({ s }: { s: Session }) {
     return () => clearTimeout(timer)
   }, [picker, s.status, s.sid])
   if (d) return <Card key={d.id} d={d} s={s} />
+  const fallback = <Fallback s={s} picker={!!picker} busy={!!busy} />
   if (pending)
     return (
       <div className="card" role="status">
@@ -435,6 +437,10 @@ export function Dialogs({ s }: { s: Session }) {
       </div>
     )
   if (!picker && s.status !== 'waiting') return null
+  if (!picker && s.kind === 'bg') return <TerminalQuestion s={s} fallback={fallback} />
+  return fallback
+}
+function Fallback({ s, picker, busy }: { s: Session; picker: boolean; busy: boolean }) {
   return (
     <div className="card">
       <h3>{picker ? 'Slash-command picker open' : 'Waiting for ' + (s.waiting_for || 'you')}</h3>
@@ -459,6 +465,58 @@ export function Dialogs({ s }: { s: Session }) {
           </>
         )}
       </div>
+    </div>
+  )
+}
+
+type ScreenQuestion = { text: string; question: string; options: string[]; selected: number; fingerprint: string }
+/** A question Claude asks only in its terminal, for example in auto mode. Read from the screen and answered there. */
+function TerminalQuestion({ s, fallback }: { s: Session; fallback: React.ReactNode }) {
+  const [q, set] = useState<ScreenQuestion | null>()
+  const [error, fail] = useState('')
+  const [sending, send] = useState(-1)
+  useEffect(() => {
+    let live = true
+    set(undefined)
+    get<{ question: ScreenQuestion | null }>('/api/screen-question?' + new URLSearchParams({ sid: s.sid }))
+      .then((r) => live && set(r.question))
+      .catch(() => live && set(null))
+    return () => {
+      live = false
+    }
+  }, [s.sid, s.status])
+  if (!q) return q === undefined ? <div className="card">Reading the question in Claude’s terminal…</div> : <>{fallback}</>
+  async function answer(choice: number) {
+    send(choice)
+    fail('')
+    try {
+      await post('screen-answer', { sid: s.sid, choice, fingerprint: q!.fingerprint })
+    } catch (e) {
+      fail(failure(e))
+      send(-1)
+    }
+  }
+  return (
+    <div className="card terminal-question">
+      <h3>{q.question}</h3>
+      {q.text && <pre className="terminal-question-text">{q.text}</pre>}
+      <div className="row">
+        {q.options.map((label, i) => (
+          <button
+            key={i}
+            className={i === q.selected ? 'primary' : undefined}
+            disabled={sending >= 0}
+            data-tip={'Answer “' + label + '” in Claude’s terminal'}
+            onClick={() => void answer(i)}
+          >
+            {sending === i ? 'Answering…' : label}
+          </button>
+        ))}
+      </div>
+      <div className="hint">
+        Claude asked this in its terminal, not through Simmer. The highlighted button is what Claude suggests.
+      </div>
+      {error && <div className="new-error">{error}</div>}
     </div>
   )
 }

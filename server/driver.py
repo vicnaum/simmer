@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import fcntl
 import glob
 from itertools import groupby
+import hashlib
 import json
 import os
 import re
@@ -838,6 +839,120 @@ def confirm_effort_switch(session_id, job, level):
 
 def _visible_rows(attached):
     return [attached.screen.row(i) for i in range(attached.screen.lines)]
+
+
+OPTION = re.compile(r"^(\s*)(\u276f\s+|\s\s)(\d+\.\s+)?(\S.*)$")
+RULE = re.compile(r"^\s*[\u2500\u254c\u2501\u2550]{8,}")
+
+
+def screen_question(rows):
+    """A question Claude asks in its terminal, read from the screen: the text above it, the question and its options.
+
+    -> {"text", "question", "options": [label, ...], "selected", "fingerprint"} or None when none is open."""
+    rows = [row.rstrip() for row in rows]
+    footer = next((i for i in range(len(rows) - 1, -1, -1) if DIALOG_FOOTER.search(rows[i])), None)
+    if footer is None:
+        return None
+    j = footer - 1
+    while j >= 0 and not rows[j].strip():
+        j -= 1
+    # The highlighted option sets the indent of the list. Deeper rows are wrapped text, shallower ones aren't options.
+    lead_of = lambda m: len(m.group(1)) + len(m.group(2))
+    candidates = []
+    while j >= 0 and (m := OPTION.match(rows[j])):
+        candidates.insert(0, (j, m))
+        j -= 1
+    marked = [lead_of(m) for _, m in candidates if "\u276f" in m.group(2)]
+    if len(marked) != 1:
+        return None
+    indent = marked[0]
+    while candidates and lead_of(candidates[0][1]) != indent:
+        if lead_of(candidates[0][1]) < indent:
+            j = candidates[0][0]
+        candidates.pop(0)
+    j = (candidates[0][0] - 1) if candidates else j
+    block = [m for _, m in candidates]
+    options, selected, indent = [], None, None
+    for m in block:
+        lead = len(m.group(1)) + len(m.group(2))
+        if indent is None:
+            indent = lead
+        if lead > indent and options:            # a long option wrapped onto this row
+            options[-1] += " " + m.group(4)
+            continue
+        if lead < indent:                        # not part of the list: start it here
+            options, selected, indent = [], None, lead
+        options.append((m.group(3) or "") + m.group(4))
+        if "\u276f" in m.group(2):
+            selected = len(options) - 1
+    while j >= 0 and not rows[j].strip():
+        j -= 1
+    if len(options) < 2 or selected is None or j < 0:
+        return None
+    question = rows[j].strip()
+    top = j - 1
+    while top >= 0 and not RULE.match(rows[top]):
+        top -= 1
+    text = "\n".join(row for row in rows[top + 1:j]).strip("\n")
+    fingerprint = hashlib.sha256(json.dumps([text, question, options]).encode()).hexdigest()[:16]
+    return {"text": text, "question": question, "options": options, "selected": selected,
+            "fingerprint": fingerprint}
+
+
+def _waiting(session_id, job):
+    rec = _check_holder(session_id, job)
+    if rec.get("status") != "waiting":
+        raise DriverError("Claude isn't asking anything in its terminal right now")
+    return rec
+
+
+def read_screen_question(session_id, job):
+    with _terminal_action(job) as action:
+        _waiting(session_id, job)
+        a = Attached(job, rows=60)
+        a.action = action
+        try:
+            if not a.wait_ready() or not a.pump(3, lambda: screen_question(_visible_rows(a)) is not None):
+                return None
+            a.pump(0.3)        # let a partial repaint finish
+            return screen_question(_visible_rows(a))
+        finally:
+            a.close()
+
+
+def answer_screen_question(session_id, job, fingerprint, choice):
+    """Move to the chosen option, check on screen that exactly it is highlighted, then press Enter."""
+    with _terminal_action(job) as action:
+        _waiting(session_id, job)
+        a = Attached(job, rows=60)
+        a.action = action
+        try:
+            if not a.wait_ready() or not a.pump(3, lambda: screen_question(_visible_rows(a)) is not None):
+                raise DriverError("the question is no longer on the screen")
+            a.pump(0.3)
+            seen = screen_question(_visible_rows(a))
+            if not seen or seen["fingerprint"] != fingerprint:
+                raise DriverError("the question changed since you saw it: look at it again")
+            if not 0 <= choice < len(seen["options"]):
+                raise DriverError("that option isn't there")
+            step = DOWN if choice > seen["selected"] else UP
+            for _ in range(abs(choice - seen["selected"])):
+                a.write(step)
+                a.pump(0.2)
+
+            def on_choice():
+                now = screen_question(_visible_rows(a))
+                return bool(now and now["fingerprint"] == fingerprint and now["selected"] == choice)
+
+            if not a.pump(2, on_choice) or not on_choice():
+                raise DriverError("couldn't highlight that option safely, nothing was answered")
+            _waiting(session_id, job)
+            a.write(b"\r")
+            a.pump(4, lambda: screen_question(_visible_rows(a)) is None
+                   or screen_question(_visible_rows(a))["fingerprint"] != fingerprint)
+            return {"answered": seen["options"][choice]}
+        finally:
+            a.close()
 
 
 _TRUST_TITLE = "Accessing workspace:"

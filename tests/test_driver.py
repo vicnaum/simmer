@@ -172,6 +172,46 @@ class PicturesOnlyTests(unittest.TestCase):
         self.assertEqual(driver.delivered(str(log), None, "", [str(photos[0])], timeout=0.2), "")
 
 
+class ScreenQuestionTests(unittest.TestCase):
+    rule = "─" * 60
+
+    def test_numbered_options_with_text_above(self):
+        rows = ["  earlier output", self.rule, " Bash command", "   rm build/old", "", " Do you want to proceed?",
+                " ❯ 1. Yes", "   2. Yes, allow reading from /a and /b", "      from this project", "   3. No", "",
+                " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"]
+        q = driver.screen_question(rows)
+        self.assertEqual(q["question"], "Do you want to proceed?")
+        self.assertEqual(q["options"], ["1. Yes", "2. Yes, allow reading from /a and /b from this project", "3. No"])
+        self.assertEqual(q["selected"], 0)
+        self.assertIn("rm build/old", q["text"])
+        self.assertNotIn("earlier output", q["text"])
+
+    def test_plain_options_and_selection_further_down(self):
+        rows = [self.rule, " Tool use", "   slug: \"4ed5\"", " Do you want to proceed?", "   No", " ❯ Yes",
+                " enter to confirm · esc to cancel"]
+        q = driver.screen_question(rows)
+        self.assertEqual((q["options"], q["selected"]), (["No", "Yes"], 1))
+        moved = driver.screen_question(rows[:4] + [" ❯ No", "   Yes"] + rows[6:])
+        self.assertEqual(moved["fingerprint"], q["fingerprint"])        # the selection isn't part of the question
+        other = driver.screen_question(rows[:2] + ["   slug: \"9999\""] + rows[3:])
+        self.assertNotEqual(other["fingerprint"], q["fingerprint"])
+
+    def test_an_indented_question_is_not_an_option(self):
+        rows = [self.rule, "  Delete this artifact?", "   ❯ No", "     Yes", "  enter to confirm · esc to cancel"]
+        q = driver.screen_question(rows)
+        self.assertEqual((q["question"], q["options"], q["selected"]), ("Delete this artifact?", ["No", "Yes"], 0))
+
+    def test_the_last_option_can_wrap(self):
+        rows = [self.rule, " Do you want to proceed?", " ❯ 1. Yes", "   2. No, and tell Claude what to do",
+                "      differently next time", " esc to cancel"]
+        q = driver.screen_question(rows)
+        self.assertEqual(q["options"], ["1. Yes", "2. No, and tell Claude what to do differently next time"])
+
+    def test_nothing_without_a_question(self):
+        self.assertIsNone(driver.screen_question(["❯ ", "some text", "esc to interrupt"]))
+        self.assertIsNone(driver.screen_question([" Pick one", "   a", "   b", " esc to cancel"]))  # nothing highlighted
+
+
 class DialogTextTests(unittest.TestCase):
     def test_long_message_is_recognised_by_its_shortened_line(self):
         message = "Please look at this first.\n\nThen the second part."

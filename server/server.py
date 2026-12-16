@@ -4414,6 +4414,28 @@ def api_key(body):
     return stop_turn(sid, rec["jobId"], transcript_of(sid), restore=True)
 
 
+def terminal_job(sid):
+    rec = driver.registry_record(sid)
+    if not rec or rec.get("kind") != "bg" or not rec.get("jobId"):
+        raise ValueError("not a running background session")
+    return rec["jobId"]
+
+
+def api_screen_question(sid):
+    return {"question": driver.read_screen_question(sid, terminal_job(sid))}
+
+
+@locked_session
+def api_screen_answer(body):
+    choice, fingerprint = body.get("choice"), body.get("fingerprint")
+    if type(choice) is not int or not isinstance(fingerprint, str):
+        raise ValueError("choose an option")
+    result = driver.answer_screen_question(body["sid"], terminal_job(body["sid"]), fingerprint, choice)
+    _live_cache["at"] = 0
+    actions.DIALOGS.bump()
+    return result
+
+
 @locked_session
 def api_dismiss_picker(body):
     sid = body["sid"]
@@ -4682,6 +4704,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, distill_status(sid, quote=q.get("quote") == "1"))
             if u.path == "/api/setup":
                 return self.send(200, first_start.status())
+            if u.path == "/api/screen-question":
+                return self.send(200, api_screen_question(sid))
             if u.path == "/api/send-progress":
                 return self.send(200, {"phase": _send_progress.get((sid, q.get("client_id")))})
             if u.path == "/api/state":     # cheap poll: has anything changed?
@@ -4735,6 +4759,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_slim_restart(body))
             if u.path == "/api/distill":
                 return self.send(200, api_distill(body))
+            if u.path == "/api/screen-answer":
+                return self.send(200, api_screen_answer(body))
             if u.path == "/api/key":
                 return self.send(200, api_key(body))
             if u.path == "/api/resume":

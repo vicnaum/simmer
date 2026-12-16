@@ -761,3 +761,5 @@ button.archgroup { border-top: 1px solid var(--line); }
 .fork-kinds label.slimrow { margin-top: 0; display: grid; }
 .fork-kinds .sp { white-space: nowrap; color: var(--mute); }
 .fork-start { display: flex !important; align-items: center; gap: 6px; }
+.terminal-question-text { max-height: 240px; overflow: auto; font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
+.terminal-question .row { flex-wrap: wrap; }
