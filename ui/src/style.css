@@ -765,3 +765,13 @@ button.archgroup { border-top: 1px solid var(--line); }
 .terminal-question .row { flex-wrap: wrap; }
 .running-row:has(> .agent-stop) { grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr) auto auto auto; }
 .running-row button.agent-stop { font-size: 11px; padding: 0 8px; max-width: none; }
+/* Unread: Claude finished an answer you haven't opened yet. Breathes like the old MacBook sleep light. */
+@keyframes unread-breathe {
+  0%, 100% { background-color: color-mix(in srgb, var(--accent) 3%, transparent); box-shadow: inset 3px 0 color-mix(in srgb, var(--accent) 25%, transparent); }
+  50% { background-color: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 3px 0 var(--accent); }
+}
+.item.unread { animation: unread-breathe 3.6s ease-in-out infinite; }
+.item.unread .t { font-weight: 600; color: var(--ink); }
+@media (prefers-reduced-motion: reduce) {
+  .item.unread { animation: none; background-color: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: inset 3px 0 var(--accent); }
+}

@@ -19,8 +19,9 @@ DIST = next((d for d in (HERE / "ui/dist", HERE.parent / "ui/dist") if d.is_dir(
 BOOT = uuid.uuid4().hex
 PING = 20
 WRITE_TIMEOUT = 5
-# Internal scan results and naming inputs. Keep the last prompt for search and preview.
-OMIT = {"title_source", "pid", "codex_window", "last_real", "first_prompt",
+# Internal scan results and naming inputs. Keep the last prompt for search and preview,
+# and last_real (Claude's last real answer, keep-warm pings excluded) for the unread glow.
+OMIT = {"title_source", "pid", "codex_window", "first_prompt",
         "forked_from", "keepalive", "members", "prompts"}
 
 

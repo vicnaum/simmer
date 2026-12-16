@@ -1,3 +1,4 @@
+import { isUnread } from './unread'
 import { Name } from './Menus'
 import { stick, menu, keep } from './controls'
 import { startDrag } from './drag'
@@ -105,6 +106,7 @@ export const SessionRow = memo(function SessionRow({
 }: Props) {
   const s = useStore((state) => state.data?.sessions[branch])
   const selected = useStore((state) => state.selected === branch || state.selected === s?.sid)
+  const unread = useStore((state) => isUnread(s, state.seen, selected))
   const moving = useStore((st) => st.busy['move-project:' + branch])
   const keeping = useStore((st) => st.busy['keep:' + branch])
   const showTask = useStore((st) => st.prefs.onlyWorking)
@@ -171,7 +173,7 @@ export const SessionRow = memo(function SessionRow({
       draggable={!moving && (!kid || s.cli === 'claude')}
       onDragStart={(e) => startDrag(e, s, kid)}
       onContextMenu={(e) => menu(e, { session: s.key })}
-      className={['item', !s.running && 'closed', selected && 'sel', kid && 'kid'].filter(Boolean).join(' ')}
+      className={['item', !s.running && 'closed', selected && 'sel', kid && 'kid', unread && 'unread'].filter(Boolean).join(' ')}
       data-sid={s.sid}
       data-branch={s.key}
       data-stick-tone={tone}

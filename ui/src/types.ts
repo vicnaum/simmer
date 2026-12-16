@@ -36,6 +36,7 @@ export type Session = {
   last_prompt: string
   last_prompt_at: number
   last_activity: number
+  last_real?: number | null
   started_at: number
   req_sent: number
   last?: number

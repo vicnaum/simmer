@@ -77,6 +77,7 @@ type State = {
   prefs: Preferences
   query: string
   selected: string
+  seen: Record<string, number>
   searchHit?: import('./search').SearchTarget
   error: string
   token: string
@@ -107,6 +108,7 @@ export const useStore = create<State>(() => ({
   prefs,
   query: '',
   selected: '',
+  seen: load('sess.seen', {}),
   error: '',
   drawer: false,
   token:

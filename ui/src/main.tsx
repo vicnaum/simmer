@@ -1,3 +1,4 @@
+import { useSeenTracker } from './unread'
 import { ImageMenu } from './ImageMenu'
 import { Weekly } from './Usage'
 import { New } from './New'
@@ -82,6 +83,7 @@ function navigate() {
   useStore.setState({ selected, searchHit, drawer: false, newFolder: undefined, rename: undefined })
 }
 function App() {
+  useSeenTracker()
   const days = 3650
   const menu = useStore((s) => s.drawer)
   const folder = useStore((st) => st.newFolder)
