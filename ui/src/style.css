@@ -765,20 +765,29 @@ button.archgroup { border-top: 1px solid var(--line); }
 .terminal-question .row { flex-wrap: wrap; }
 .running-row:has(> .agent-stop) { grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr) auto auto auto; }
 .running-row button.agent-stop { font-size: 11px; padding: 0 8px; max-width: none; }
-/* Unread: Claude finished an answer you haven't opened yet. Breathes like the old MacBook sleep light. */
+/* Unread: Claude finished an answer you haven't opened yet. A green light that breathes like the old MacBook
+   sleep LED: a soft halo that swells past the row's edge and fades almost out. */
 @keyframes unread-breathe {
-  0%, 100% { background-color: color-mix(in srgb, var(--accent) 3%, transparent); box-shadow: inset 3px 0 color-mix(in srgb, var(--accent) 25%, transparent); }
-  50% { background-color: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 3px 0 var(--accent); }
+  0%, 100% {
+    background-color: color-mix(in srgb, var(--ok) 5%, transparent);
+    box-shadow: inset 3px 0 color-mix(in srgb, var(--ok) 35%, transparent), 0 0 0 0 transparent;
+  }
+  50% {
+    background-color: color-mix(in srgb, var(--ok) 22%, transparent);
+    box-shadow: inset 3px 0 var(--ok), inset 0 0 16px color-mix(in srgb, var(--ok) 30%, transparent),
+      0 0 14px 1px color-mix(in srgb, var(--ok) 55%, transparent);
+  }
 }
-.item.unread { animation: unread-breathe 3.6s ease-in-out infinite; }
+.item.unread { animation: unread-breathe 3.2s ease-in-out infinite; position: relative; z-index: 1; }
 .item.unread .t { font-weight: 600; color: var(--ink); }
 @media (prefers-reduced-motion: reduce) {
-  .item.unread { animation: none; background-color: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: inset 3px 0 var(--accent); }
+  .item.unread { animation: none; background-color: color-mix(in srgb, var(--ok) 16%, transparent);
+    box-shadow: inset 3px 0 var(--ok), 0 0 10px color-mix(in srgb, var(--ok) 40%, transparent); }
 }
 /* A collapsed project, or a closed fold, with an unread answer inside breathes too. */
-.ph.unread, .session-fold-toggle.unread { animation: unread-breathe 3.6s ease-in-out infinite; border-radius: 6px; }
+.ph.unread, .session-fold-toggle.unread { animation: unread-breathe 3.2s ease-in-out infinite; border-radius: 6px; position: relative; z-index: 1; }
 .ph.unread .pname { font-weight: 700; }
 .session-fold-toggle.unread { color: var(--ink); font-weight: 600; }
 @media (prefers-reduced-motion: reduce) {
-  .ph.unread, .session-fold-toggle.unread { animation: none; background-color: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: inset 3px 0 var(--accent); }
+  .ph.unread, .session-fold-toggle.unread { animation: none; background-color: color-mix(in srgb, var(--ok) 16%, transparent); box-shadow: inset 3px 0 var(--ok); }
 }
