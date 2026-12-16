@@ -151,6 +151,27 @@ class TrustFolderTests(unittest.TestCase):
         self.assertEqual(driver.HELPERS, set())
 
 
+class PicturesOnlyTests(unittest.TestCase):
+    def test_large_photos_that_claude_shrank_are_recognised_by_their_file_names(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        photos = [root / f"IMG_{n}.jpeg" for n in (1, 2)]
+        for photo in photos:
+            photo.write_bytes(b"original photo data " + photo.name.encode())
+        log = root / "t.jsonl"
+        records = [
+            {"type": "user", "promptSource": "typed", "origin": {"kind": "human"}, "message": {"role": "user", "content": [
+                {"type": "text", "text": "[Image #1] [Image #2]"},
+                {"type": "image", "source": {"type": "base64", "data": "c2hydW5r"}},
+                {"type": "image", "source": {"type": "base64", "data": "c2hydW5r"}}]}},
+            {"type": "user", "isMeta": True, "message": {"role": "user", "content": [
+                {"type": "text", "text": f"[Image: source: {photos[0]}]"}, {"type": "text", "text": f"[Image: source: {photos[1]}]"}]}},
+        ]
+        log.write_text("".join(json.dumps(r) + "\n" for r in records))
+        self.assertEqual(driver.delivered(str(log), None, "", [str(p) for p in photos], timeout=0.2), "delivered")
+        self.assertEqual(driver.delivered(str(log), None, "", [str(p) for p in reversed(photos)], timeout=0.2), "")
+        self.assertEqual(driver.delivered(str(log), None, "", [str(photos[0])], timeout=0.2), "")
+
+
 class DialogTextTests(unittest.TestCase):
     def test_long_message_is_recognised_by_its_shortened_line(self):
         message = "Please look at this first.\n\nThen the second part."

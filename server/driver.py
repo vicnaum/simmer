@@ -1192,6 +1192,19 @@ def without_image_marks(text, count):
     return text
 
 
+IMAGE_SOURCE = re.compile(r"\[Image: source: (.+)\]")
+
+
+def image_sources(record):
+    """The files named by Claude's "[Image: source: <path>]" record, or None for any other record."""
+    content = (record.get("message") or {}).get("content") if record.get("type") == "user" else None
+    if not isinstance(content, list) or not content:
+        return None
+    names = [IMAGE_SOURCE.fullmatch((block.get("text") or "").strip()) if isinstance(block, dict) else None
+             for block in content]
+    return [os.path.realpath(m.group(1)) for m in names] if all(names) else None
+
+
 def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command_only=False,
               wait_command_output=False, picker_open=None):
     """Confirm a matching human prompt appended after the pre-Enter transcript offset.
@@ -1213,6 +1226,7 @@ def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command
             return False
     end = time.monotonic() + timeout
     pos = offset[2] if offset else 0
+    pictures_only = None
     while time.monotonic() < end:
         try:
             with open(transcript_path, "rb") as f:
@@ -1241,6 +1255,14 @@ def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command
                             queued = queued.strip()
                             if same_text(queued, text, len(image_paths)):
                                 return "queued"
+                    if pictures_only is not None:
+                        # Claude shrinks large photos, so their data differs from the files. The record right after
+                        # the message names the files it took: "[Image: source: <path>]".
+                        named = image_sources(record)
+                        if named is not None:
+                            if named == pictures_only:
+                                return "delivered"
+                            pictures_only = None
                     if ((record.get("origin") or {}).get("kind") != "human"
                             and record.get("promptSource") not in ("typed", "queued")):
                         continue
@@ -1251,6 +1273,7 @@ def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command
                         continue
                     if text or not image_paths or [(b.get("source") or {}).get("data") for b in inp[1]] == image_data:
                         return "delivered"
+                    pictures_only = [os.path.realpath(p) for p in image_paths]
         except OSError:
             pass
         if picker_open and picker_open():
