@@ -4421,6 +4421,14 @@ def terminal_job(sid):
     return rec["jobId"]
 
 
+@locked_session
+def api_stop_agent(body):
+    agent, started = body.get("type"), body.get("started")
+    if not isinstance(agent, str) or type(started) not in (int, float):
+        raise ValueError("which agent?")
+    return driver.stop_subagent(body["sid"], terminal_job(body["sid"]), agent, time.time() - started)
+
+
 def api_screen_question(sid):
     return {"question": driver.read_screen_question(sid, terminal_job(sid))}
 
@@ -4759,6 +4767,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_slim_restart(body))
             if u.path == "/api/distill":
                 return self.send(200, api_distill(body))
+            if u.path == "/api/stop-agent":
+                return self.send(200, api_stop_agent(body))
             if u.path == "/api/screen-answer":
                 return self.send(200, api_screen_answer(body))
             if u.path == "/api/key":

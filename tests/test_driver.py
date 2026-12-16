@@ -212,6 +212,17 @@ class ScreenQuestionTests(unittest.TestCase):
         self.assertIsNone(driver.screen_question([" Pick one", "   a", "   b", " esc to cancel"]))  # nothing highlighted
 
 
+class FooterAgentTests(unittest.TestCase):
+    def test_agent_rows_with_their_running_time(self):
+        rows = ["  ⏵⏵ auto mode on · ← 7 agents · ↓ to manage", "  ⏺ main",
+                "❯ ◯ general-purpose  Waiting for drive listing to finish      10m 47s · ↓ 76.3k tokens",
+                "  ◯ Explore  Reading the docs                                1h 2m 5s · ↓ 1.2k tokens"]
+        self.assertEqual(driver.footer_agents(rows), [("general-purpose", 647, True), ("Explore", 3725, False)])
+        self.assertEqual(driver.footer_agents(["❯ ⏺ main", "some text 5s"]), [])
+        stopped = "  ◯ general-purpose  Waiting 10 minutes via sleep        stopped · 1m 34s · ↓ 36.7k tokens"
+        self.assertEqual(driver.footer_agents([stopped]), [])
+
+
 class DialogTextTests(unittest.TestCase):
     def test_long_message_is_recognised_by_its_shortened_line(self):
         message = "Please look at this first.\n\nThen the second part."

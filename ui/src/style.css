@@ -763,3 +763,5 @@ button.archgroup { border-top: 1px solid var(--line); }
 .fork-start { display: flex !important; align-items: center; gap: 6px; }
 .terminal-question-text { max-height: 240px; overflow: auto; font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
 .terminal-question .row { flex-wrap: wrap; }
+.running-row:has(> .agent-stop) { grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr) auto auto auto; }
+.running-row button.agent-stop { font-size: 11px; padding: 0 8px; max-width: none; }

@@ -955,6 +955,85 @@ def answer_screen_question(session_id, job, fingerprint, choice):
             a.close()
 
 
+AGENT_ROW = re.compile(r"^(\u276f\s)?\s*\S\s+(\S+)\s{2,}.*?\s((?:\d+h\s)?(?:\d+m\s)?\d+s)\b")
+AGE_SLACK = 90       # Claude's clock for an agent starts a little later than its launch record
+# Hints Claude shows while its agent list (under the status line) has the keyboard focus.
+FOOTER_FOCUS = ("to select", "x to stop", "x to clear", "enter to view", "to view tasks")
+
+
+def _seconds(text):
+    return sum(int(n) * {"h": 3600, "m": 60, "s": 1}[u] for n, u in re.findall(r"(\d+)([hms])", text))
+
+
+def footer_agents(rows):
+    """The agent rows under Claude's status line: [(type, age in seconds, highlighted)]"""
+    out = []
+    for row in rows:
+        m = AGENT_ROW.match(row)
+        # Finished agents stay listed with their state before the time ("stopped · 1m 34s"): only running ones count.
+        if m and m.group(2) != "main" and not re.search(r"\b(stopped|done|completed|failed|killed|error)\s+\u00b7", row):
+            out.append((m.group(2), _seconds(m.group(3)), bool(m.group(1))))
+    return out
+
+
+def stop_subagent(session_id, job, agent_type, age):
+    """Stop one background subagent the way Claude's footer does: select it, check it, press x."""
+    def hint():
+        rows = [r.strip() for r in _visible_rows(a) if r.strip()]
+        return next((r for r in reversed(rows) if any(h in r for h in FOOTER_FOCUS) or "\u2193 to " in r), "")
+
+    def focused():
+        return any(h in hint() for h in FOOTER_FOCUS)
+
+    def leave():
+        # Back to the input box. Esc only while the footer list has the focus: two Esc in an empty
+        # input box would open Claude's rewind menu.
+        for _ in range(4):
+            if not focused():
+                return True
+            a.write(KEYS["esc"])
+            a.pump(0.6)
+        return not focused()
+
+    with _terminal_action(job) as action:
+        if _check_holder(session_id, job).get("status") == "waiting":
+            raise DriverError("answer the open question first")
+        a = Attached(job, rows=60)
+        a.action = action
+        try:
+            if not a.wait_ready():
+                raise DriverError("the session terminal is not ready yet", retryable=True)
+            composer, dialog = a.view()
+            if dialog or composer is None or not _empty_composer(a, composer):
+                raise DriverError("Claude's input box isn't empty: stop the agent in its terminal")
+            matches = [(t, s) for t, s, _ in footer_agents(_visible_rows(a)) if t == agent_type and abs(s - age) <= AGE_SLACK]
+            if len(matches) != 1:
+                raise DriverError("couldn't tell this agent apart from the others on the screen: stop it in its terminal")
+            try:
+                for _ in range(8):
+                    rows = footer_agents(_visible_rows(a))
+                    chosen = [(t, s) for t, s, on in rows if on]
+                    if chosen and chosen[0][0] == agent_type and abs(chosen[0][1] - age) <= AGE_SLACK:
+                        break
+                    a.write(DOWN)
+                    a.pump(0.5)
+                else:
+                    raise DriverError("couldn't select the agent, nothing was stopped")
+                if "x to stop" not in hint():
+                    raise DriverError("Claude doesn't offer to stop it here, nothing was stopped")
+                a.write(b"x")
+                a.pump(3, lambda: not any(t == agent_type and abs(s - age) <= AGE_SLACK and not on
+                                          for t, s, on in footer_agents(_visible_rows(a))) or "x to stop" not in hint())
+                if not leave():
+                    return {"stopped": agent_type,
+                            "warning": "Claude's agent list still has the focus: press Esc in its terminal before typing"}
+                return {"stopped": agent_type}
+            finally:
+                leave()
+        finally:
+            a.close()
+
+
 _TRUST_TITLE = "Accessing workspace:"
 _TRUST_FOOTER = "enter to confirm · esc to cancel"
 

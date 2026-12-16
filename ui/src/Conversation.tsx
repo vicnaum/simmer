@@ -363,7 +363,7 @@ function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (
         (waiting && delivered ? (
           <DeliveryWait created={delivered} />
         ) : (
-          c && <Running key={a?.turn} a={a} status={s.status} dialog={dialog} open={open} />
+          c && <Running key={a?.turn} a={a} status={s.status} dialog={dialog} open={open} sid={s.kind === 'bg' && s.running ? s.sid : undefined} />
         ))}
       {!rows?.length && (!pending.length || !c) && !c?.error && (
         <div className="empty">{c ? 'No messages yet.' : 'Loading the conversation…'}</div>

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { failure, notice, post } from './actions'
 import { Elapsed } from './common'
 import { fmtTime } from './format'
 import type { Activity, Agent, Workflow } from './types'
@@ -70,7 +71,8 @@ function Flow({ w, open }: { w: Workflow; open: Open }) {
     </div>
   )
 }
-function Worker({ a, open }: { a: Agent; open: Open }) {
+function Worker({ a, open, sid }: { a: Agent; open: Open; sid?: string }) {
+  const [stopping, stop] = useState<string>()
   const label = [a.type, a.description].filter(Boolean).join(' · ')
   const title = [label, a.model, a.updated ? 'Last active ' + fmtTime(a.updated * 1000) : '']
     .filter(Boolean)
@@ -94,6 +96,25 @@ function Worker({ a, open }: { a: Agent; open: Open }) {
       </span>
       <Elapsed {...a} />
       <Tokens n={a.tokens} />
+      {sid && !a.finished && a.started && (
+        <button
+          className="agent-stop"
+          disabled={!!stopping && stopping !== 'failed'}
+          data-tip={stopping && stopping !== 'stopping' ? stopping : 'Stop this subagent the way Claude’s own list does. The rest of the session keeps running.'}
+          onClick={async () => {
+            stop('stopping')
+            try {
+              const r = await post<{ warning?: string }>('stop-agent', { sid, type: a.type, started: a.started })
+              if (r.warning) notice(sid, r.warning)
+              stop('Stop sent')
+            } catch (e) {
+              stop(failure(e))
+            }
+          }}
+        >
+          {stopping === 'stopping' ? 'Stopping…' : stopping === 'Stop sent' ? 'Stopped' : 'Stop'}
+        </button>
+      )}
     </div>
   )
 }
@@ -102,7 +123,9 @@ export function Running({
   status,
   dialog,
   open,
+  sid,
 }: {
+  sid?: string
   a?: Activity
   status: string
   dialog: boolean
@@ -160,7 +183,7 @@ export function Running({
             <Flow w={w} key={w.id} open={open} />
           ))}
           {[...active, ...(show ? finished : [])].map((a) => (
-            <Worker key={a.id} a={a} open={open} />
+            <Worker key={a.id} a={a} open={open} sid={sid} />
           ))}
           {tasks.map((t, i) => (
             <div className="running-row" key={i}>
