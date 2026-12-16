@@ -23,6 +23,7 @@ export type Session = {
   status: string
   role: string
   parent: string
+  parent_chosen?: boolean
   started_by?: string
   agent_only?: boolean
   agent?: string

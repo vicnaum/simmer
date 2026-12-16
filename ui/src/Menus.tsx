@@ -16,6 +16,7 @@ import {
   keep,
   open,
   relation,
+  adopt,
   projectAction,
   askArchive,
   closeSession,
@@ -254,8 +255,11 @@ export function Context() {
             action('Move to project…', () => panel({ kind: 'move-project', key: s.key }), '', false, 'Choose a different project folder for this session')}
           {s.cli === 'claude' &&
             action('Fork for a task…', () => { open(s); panel({ kind: 'fork', key: s.key }) }, '', false, 'Start a new session for another task, with context from this one')}
-          {parent && action(s.role === 'worker' ? 'Show as its own session' : 'Show under "' + parent.title + '"',
-            () => relation(s), '', false, 'Change where this worker appears in the sidebar')}
+          {parent && s.parent_chosen
+            ? action('Take out of "' + parent.title + '"', () => adopt(s, null), '', false,
+                'Show it as its own session again. To nest a session, drag it onto another one.')
+            : parent && action(s.role === 'worker' ? 'Show as its own session' : 'Show under "' + parent.title + '"',
+                () => relation(s), '', false, 'Change where this worker appears in the sidebar')}
           {copy('Copy session id', s.sid.replace(/^codex:/, ''))}
           {s.cli !== 'codex' && !command(s) &&
             copy('Copy resume command', "cd '" + s.cwd.replaceAll("'", "'\\''") + "' && claude -r " + s.sid)}

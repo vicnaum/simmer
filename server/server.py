@@ -183,6 +183,12 @@ def link_relations(rows, branches, ids, spawns):
             r["started_by"] = (parent or {}).get("title") or by.get("name") or None
         elif r.get("cli") == "codex" and r.get("parent"):
             r["role"] = "worker"
+        chosen = branches.get(r["key"], {}).get("parent")
+        r["parent_chosen"] = False
+        if chosen and chosen != r["key"] and chosen in by_key and not _leads_back(by_key, branches, chosen, r["key"]):
+            # The user's choice of lead (dropped onto it in the sidebar) wins over what the spawn record says.
+            r["parent"], r["role"], r["parent_chosen"] = chosen, "worker", True
+            r["started_by"] = by_key[chosen].get("title")
         ov = branches.get(r["key"], {}).get("role")
         if ov in ("worker", "session"):
             r["role"] = ov
@@ -190,6 +196,17 @@ def link_relations(rows, branches, ids, spawns):
             r["role"] = "session"   # parent unknown: show it as a normal session
         if r["parent"] and r["parent"] == r["key"]:
             r["parent"], r["role"] = None, None
+
+
+def _leads_back(by_key, branches, start, key, limit=50):
+    """Whether following chosen leads up from start reaches key (A under B under A is refused)."""
+    seen = set()
+    while start and start not in seen and len(seen) < limit:
+        if start == key:
+            return True
+        seen.add(start)
+        start = branches.get(start, {}).get("parent")
+    return False
 
 
 _codex_ctx_cache = {}   # rollout path -> (mtime_ns, (ctx, window))
@@ -4429,6 +4446,18 @@ def api_stop_agent(body):
     return driver.stop_subagent(body["sid"], terminal_job(body["sid"]), agent, time.time() - started)
 
 
+def api_parent(body):
+    key, parent = body.get("key"), body.get("parent")
+    if not isinstance(key, str) or not key or (parent is not None and (not isinstance(parent, str) or not parent)):
+        raise ValueError("which sessions?")
+    store = skills_api.require().STORE
+    store.set_parent(key, parent)   # refuses a session under itself or under its own worker
+    if parent:
+        store.set_role(key, None)   # an earlier "show as its own session" would hide the new nesting
+    actions.DIALOGS.bump()
+    return {"ok": True}
+
+
 def api_screen_question(sid):
     return {"question": driver.read_screen_question(sid, terminal_job(sid))}
 
@@ -4822,6 +4851,8 @@ class Handler(BaseHTTPRequestHandler):
                 skills_api.require().STORE.set_role(key, role)
                 actions.DIALOGS.bump()
                 return self.send(200, {"ok": True})
+            if u.path == "/api/parent":       # the user drops a session onto another: show it as its worker
+                return self.send(200, api_parent(body))
             if u.path == "/api/move":
                 return self.send(200, api_move(body))
             if u.path == "/api/fork":

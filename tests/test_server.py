@@ -2126,3 +2126,25 @@ class RewoundTranscriptTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ChosenParentTests(unittest.TestCase):
+    def rows(self):
+        return [dict(key=k, sid=k, title=k.upper(), cwd="/p", cli="claude") for k in ("lead", "a", "b")]
+
+    def test_dropped_session_nests_under_its_chosen_lead(self):
+        rows = self.rows()
+        server.link_relations(rows, {"a": {"parent": "lead"}}, {}, {})
+        a = rows[1]
+        self.assertEqual((a["role"], a["parent"], a["parent_chosen"], a["started_by"]), ("worker", "lead", True, "LEAD"))
+        self.assertEqual((rows[2]["role"], rows[2]["parent"]), (None, None))
+
+    def test_a_loop_or_a_missing_lead_is_ignored(self):
+        rows = self.rows()
+        server.link_relations(rows, {"a": {"parent": "b"}, "b": {"parent": "a"}, "lead": {"parent": "gone"}}, {}, {})
+        self.assertEqual([r["parent_chosen"] for r in rows], [False, False, False])
+
+    def test_show_as_own_session_still_wins(self):
+        rows = self.rows()
+        server.link_relations(rows, {"a": {"parent": "lead", "role": "session"}}, {}, {})
+        self.assertEqual((rows[1]["role"], rows[1]["parent"]), ("session", "lead"))

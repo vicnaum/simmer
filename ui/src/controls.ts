@@ -80,6 +80,15 @@ export function relation(s: Session) {
   const role = s.role === 'worker' ? 'session' : 'worker'
   return sessionAction(s, 'relation', { key: s.key, role }, { role })
 }
+/** Show a session as a worker of another one (dropped onto it in the sidebar), or take it out again (lead = null). */
+export async function adopt(s: Session, lead: Session | null) {
+  const before = s.parent_chosen ? s.parent : null
+  const change = (parent: string | null) =>
+    sessionAction(s, 'parent', { key: s.key, parent },
+      parent ? { parent, role: 'worker', parent_chosen: true } : { parent_chosen: false }, 'parent')
+  await change(lead ? lead.key : null)
+  if (lead) undoNotice(s.title, 'is now a worker of ' + lead.title, () => change(before))
+}
 export function projectAction(p: Project, change: Partial<Project>) {
   const key = Object.keys(change)[0] + ':' + p.cwd
   return perform(p.cwd, key, () =>

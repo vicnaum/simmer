@@ -791,3 +791,8 @@ button.archgroup { border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: reduce) {
   .ph.unread, .session-fold-toggle.unread { animation: none; background-color: color-mix(in srgb, var(--ok) 16%, transparent); box-shadow: inset 3px 0 var(--ok); }
 }
+/* Dragging a session onto the middle of another one: it will become that session's worker. */
+.item.nest-drop { outline: 2px dashed var(--ok); outline-offset: -2px; background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.item.nest-drop::after { content: "Drop to make it a worker here"; position: absolute; right: 8px; bottom: 2px; font-size: 10px;
+  color: var(--ok); background: var(--side); padding: 0 4px; border-radius: 4px; pointer-events: none; }
+.item { position: relative; }

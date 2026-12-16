@@ -1,5 +1,5 @@
 import { useStore } from './store'
-import { starInProject, askArchive, panel } from './controls'
+import { starInProject, askArchive, panel, adopt } from './controls'
 import type { Session } from './types'
 let drag: { key: string; project?: HTMLElement; row: HTMLElement; path?: string; zone?: string } | undefined
 export function startDrag(e: React.DragEvent<HTMLDivElement>, s: Session, kid: boolean) {
@@ -19,8 +19,8 @@ export function startDrag(e: React.DragEvent<HTMLDivElement>, s: Session, kid: b
 }
 function clear() {
   document
-    .querySelectorAll('.drop,.project-drop')
-    .forEach((el) => el.classList.remove('drop', 'project-drop'))
+    .querySelectorAll('.drop,.project-drop,.nest-drop')
+    .forEach((el) => el.classList.remove('drop', 'project-drop', 'nest-drop'))
 }
 export function endDrag() {
   drag?.project?.classList.remove('session-drag-source')
@@ -36,8 +36,17 @@ function dragTarget(e: React.DragEvent, drop = false) {
   const header = el.closest<HTMLElement>('.ph'),
     cwd = header?.parentElement?.dataset.p
   const zone = el.closest<HTMLElement>('.zone')
+  // The middle of another session's row: make the dragged session its worker. The row's top and bottom
+  // edges keep the area's own drop (star, archive), so those still work between rows.
+  const row = el.closest<HTMLElement>('.item[data-branch]')
+  const box = row?.getBoundingClientRect()
+  const lead = row && row.dataset.branch !== s.key ? useStore.getState().data?.sessions[row.dataset.branch!] : undefined
+  const middle = !!box && e.clientY > box.top + box.height * 0.2 && e.clientY < box.bottom - box.height * 0.2
   clear()
-  if (header && cwd && s.cli === 'claude' && cwd !== s.cwd) {
+  if (lead && middle && !(s.parent_chosen && s.parent === lead.key)) {
+    if (drop) void adopt(s, lead)
+    else row!.classList.add('nest-drop')
+  } else if (header && cwd && s.cli === 'claude' && cwd !== s.cwd) {
     if (drop) panel({ kind: 'move-project', key: s.key, target: cwd })
     else header.classList.add('project-drop')
   } else if (zone && zone.dataset.p === drag.path) {
