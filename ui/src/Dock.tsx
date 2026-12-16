@@ -5,6 +5,7 @@ import { Name, MoreActions } from './Menus'
 import { DockPanel, DockButtons } from './Panels'
 import { Settings } from './Settings'
 import { Dialogs } from './Dialogs'
+import { PlanCard } from './PlanCard'
 import { Composer, SendButtons } from './Composer'
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
@@ -198,6 +199,7 @@ export function Dock({ s }: { s?: Session }) {
         <Warnings />
         {s && <DockPanel s={s} leading />}
         {s && <Dialogs s={s} />}
+        {s && <PlanCard s={s} />}
         {s?.distill_sources?.map((id) => (
           <div key={id} className="row">
             <a href={'#distill:' + encodeURIComponent(id)}>

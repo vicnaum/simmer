@@ -796,3 +796,17 @@ button.archgroup { border-top: 1px solid var(--line); }
 .item.nest-drop::after { content: "Drop to make it a worker here"; position: absolute; right: 8px; bottom: 2px; font-size: 10px;
   color: var(--ok); background: var(--side); padding: 0 4px; border-radius: 4px; pointer-events: none; }
 .item { position: relative; }
+/* Claude Code's plan for review (/plan): the plan with Start and comments per line. */
+.plan-card { border-left: 3px solid var(--accent); }
+.plan-card-head { display: flex; align-items: baseline; gap: 10px; }
+.plan-card-head h3 { margin: 0; }
+.plan-body { max-height: min(30vh, 320px); overflow: auto; margin: 6px 0; font-size: 13px; }
+.plan-line .plan-text { padding: 1px 6px; border-radius: 5px; cursor: pointer; }
+.plan-line .plan-text:hover, .plan-line.active .plan-text { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.plan-line .plan-text > :first-child { margin-top: 0; } .plan-line .plan-text > :last-child { margin-bottom: 0; }
+.plan-line .plan-text ul, .plan-line .plan-text ol { margin: 0; padding-left: 18px; }
+.plan-title .plan-text { font-weight: 700; font-size: 14px; margin-bottom: 4px; }
+.plan-head .plan-text { font-weight: 600; margin-top: 8px; }
+.plan-comment { width: 100%; margin: 3px 0 6px 18px; width: calc(100% - 18px); font-size: 13px; }
+.plan-actions { display: flex; gap: 8px; align-items: center; }
+.plan-actions .plan-comment { margin: 0; flex: 1; width: auto; }

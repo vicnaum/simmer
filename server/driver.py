@@ -410,8 +410,20 @@ def _check_not_waiting(session_id, job):
     return rec
 
 
+# Claude Code's plan sidebar (/plan) when it has the keyboard focus: Esc there only goes back to the input box.
+PLAN_SIDEBAR_FOCUS = re.compile(r"type to (?:comment|reply) \u00b7 \u2191/\u2193 to move \u00b7 esc to go back")
+
+
+def _leave_plan_sidebar(attached):
+    rows = [attached.screen.row(i) for i in range(attached.screen.lines)]
+    if any(PLAN_SIDEBAR_FOCUS.search(r) for r in rows):
+        attached.write(KEYS["esc"])
+        attached.pump(0.8)
+
+
 def _check_composer(attached, session_id, job, allow_busy):
     rec = _check_not_waiting(session_id, job)
+    _leave_plan_sidebar(attached)
     composer, dialog = attached.view()
     if dialog:
         raise DriverError("a dialog is open in the session")

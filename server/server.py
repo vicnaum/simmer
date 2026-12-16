@@ -959,7 +959,8 @@ def transcript_activity(sid, path):
     status = (rec.get("status") or "idle") if rec else "closed"
     if session_dialog(sid):
         status = "waiting"
-    activity = dict(status=status, in_flight=False, agents=[], tasks=[], workflows=[], background_tasks=0)
+    activity = dict(status=status, in_flight=False, agents=[], tasks=[], workflows=[], background_tasks=0,
+                    plan=review_plan(sid))
     key = stat_key(path) if path else None
     if not key:
         return activity
@@ -4513,6 +4514,22 @@ def claude_window(sid, path, after, before=None, limit=250):
     if before is None:
         result["activity"] = transcript_activity(sid, path)
     return result
+
+
+def review_plan(sid):
+    """The plan Claude Code shows in its terminal sidebar for comments (/plan, "plan-for-review.md" in the
+    session's scratchpad), so sess can show it with Start and comments. None when there is none."""
+    if not sid or sid.startswith("codex:") or not re.fullmatch(r"[0-9a-f-]{36}", sid):
+        return None
+    for path in glob.glob(f"/private/tmp/claude-{os.getuid()}/*/{sid}/scratchpad/plan-for-review.md"):
+        try:
+            st = os.stat(path)
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(65536)
+        except OSError:
+            continue
+        return {"text": text, "mtime": st.st_mtime, "path": path}
+    return None
 
 
 def event_conversation(sid, after):

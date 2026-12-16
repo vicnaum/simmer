@@ -813,3 +813,10 @@ class BusyDriverLiveTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanSidebarTests(unittest.TestCase):
+    def test_focus_hint_is_recognised(self):
+        self.assertTrue(driver.PLAN_SIDEBAR_FOCUS.search("│   [ Start ]  type to reply · ↑/↓ to move · esc to go back"))
+        self.assertTrue(driver.PLAN_SIDEBAR_FOCUS.search("│   [ Start ]  type to comment · ↑/↓ to move · esc to go back"))
+        self.assertFalse(driver.PLAN_SIDEBAR_FOCUS.search("│   [ Start ]  enter to start · → to comment · esc to close"))

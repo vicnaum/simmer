@@ -140,6 +140,7 @@ export type Workflow = Timed & {
   phases: { name: string; finished: number; total: number }[]
 }
 export type Activity = {
+  plan?: import('./PlanCard').ReviewPlan | null
   status?: string
   turn?: number
   turn_ended?: boolean
