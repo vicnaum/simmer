@@ -52,3 +52,8 @@ test('several dropped files get a line each, one stays in the line', () => {
   expect(droppedPaths('compare these:', ['/a', '/b'], 'and tell me')).toBe('\n/a\n/b\n')
   expect(droppedPaths('compare these:\n', ['/a', '/b'], '\nand tell me')).toBe('/a\n/b')
 })
+test('an answer after a finished background task is still yours', () => {
+  const rows = ['prompt', 'text', 'notify', 'text', 'peer', 'text', 'notify', 'text'].map((k, pos) => ({ k, pos, ts: 0, text: 'x' }))
+  expect([...finalAnswers(rows, false)]).toEqual([1, 3])
+  expect([...finalAnswers(rows.slice(0, 4), true)]).toEqual([1])
+})

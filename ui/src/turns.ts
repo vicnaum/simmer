@@ -21,7 +21,9 @@ export function finalAnswers(rows: Row[], busy: boolean) {
     if (r.k === 'prompt' || r.k === 'peer' || (r.k === 'notify' && r.summary !== 'interrupted')) {
       if (r.k === 'peer' && /\[agent-chat keepalive\]/.test(r.text || '')) continue // pings don't start a turn
       close()
-      byUser = r.k === 'prompt'
+      // A finished background task or subagent continues the turn that started it: the answer after it
+      // is still addressed to whoever asked. Only a prompt or a peer message changes who that is.
+      if (r.k !== 'notify') byUser = r.k === 'prompt'
       last = null
     } else if (r.k === 'text' && !keepaliveReply(r)) last = r.pos
   }
