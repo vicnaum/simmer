@@ -1,6 +1,6 @@
 import { droppedPaths } from './text'
 import { DockPanel } from './Panels'
-import { resume, focusComposer, leaveSearchHistory, leftoverWork } from './controls'
+import { resume, focusComposer, leaveSearchHistory, leftoverWork, closeSession } from './controls'
 import { useLayoutEffect, useEffect, useRef, useState, memo } from 'react'
 import { useStore, needs } from './store'
 import { draft, addFiles, persist, refresh, restore, release, lease } from './drafts'
@@ -439,12 +439,33 @@ export function SendButtons({ s }: { s: Session }) {
   const busy = useStore(
     (st) => st.busy['resume:' + sid] || st.local[sid]?.some((i) => i.locked || i.state === 'confirm'),
   )
+  // Esc stops only the answer. Once it has ended, what still runs is background work that only closing stops.
+  const activity = useStore((st) => st.conversations[sid]?.activity)
+  const closing = useStore((st) => !!st.busy['life:' + s.key])
+  const leftover =
+    s.cli === 'claude' &&
+    s.kind === 'bg' &&
+    s.running &&
+    s.status === 'busy' &&
+    !!activity?.turn_ended &&
+    !activity.in_flight &&
+    !!((activity.agents || []).some((a) => !a.finished) || activity.tasks?.length || activity.background_tasks)
   return (
     <>
-      {((((s.kind === 'bg' && s.running) || s.cli === 'codex') && s.status === 'busy') || stopping) && (
-        <button disabled={stopping} data-tip="Interrupt the running turn (Esc)" onClick={() => interrupt(s)}>
-          {stopping ? 'Stopping turn…' : '■ Stop turn'}
+      {leftover && !stopping ? (
+        <button
+          data-tip="The answer has ended, but subagents or commands it started still run. Esc can't stop them: closing the session does, and keeps the conversation."
+          disabled={closing}
+          onClick={() => closeSession(s)}
+        >
+          ■ Stop background work…
         </button>
+      ) : (
+        ((((s.kind === 'bg' && s.running) || s.cli === 'codex') && s.status === 'busy') || stopping) && (
+          <button disabled={stopping} data-tip="Interrupt the running turn (Esc)" onClick={() => interrupt(s)}>
+            {stopping ? 'Stopping turn…' : '■ Stop turn'}
+          </button>
+        )
       )}
       {!s.running && (
         <button data-tip="Resume this session in the background without sending a message" disabled={busy} onClick={() => resume(s)}>

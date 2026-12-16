@@ -127,8 +127,8 @@ async function lifecycleRisk(s: Session) {
   const data = useStore.getState().data!
   const losses = []
   if (needs(s, data) || activity?.status === 'waiting') losses.push('the unanswered request')
-  if (s.in_flight || s.status === 'busy' || activity?.in_flight ||
-      (activity?.status === 'busy' && !activity.turn_ended))
+  // Background work keeps a session "busy" after its answer has ended: that is no running turn.
+  if (s.in_flight || activity?.in_flight || ((s.status === 'busy' || activity?.status === 'busy') && !activity?.turn_ended))
     losses.push('the current turn')
   if (s.status === 'shell') losses.push('the running shell')
   if (activity?.agents?.some((agent) => !agent.finished)) losses.push('running subagents')
