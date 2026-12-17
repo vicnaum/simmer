@@ -880,6 +880,7 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
     # its saved options when its title already matches.
     reuse = existing and (same_session or not name or name[:80] == existing.get("name"))
     if existing:
+        _wait_for_end(existing.get("id"))
         _add_mod(existing)
     cmd = ["claude", "--bg", "--resume", sid]
     if existing and not reuse:
@@ -933,10 +934,41 @@ def move_keepalive_hold(source, target, now):
             holds[target] = max(until, holds.get(target, 0))
 
 
+_ending = {}        # job -> process that was told to stop
+
+
+def _worker(job):
+    for path in glob.glob(os.path.join(CLAUDE_HOME, "sessions", "*.json")):
+        try:
+            with open(path) as f:
+                record = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("jobId") == job and isinstance(record.get("pid"), int):
+            return record["pid"]
+    return None
+
+
+def _wait_for_end(job, seconds=15):
+    """A closed session is off the list at once, but its process can take seconds to end. Woken before that, Claude says
+    it is "already running" and starts a copy instead."""
+    pid = _ending.pop(job, None)
+    end = time.monotonic() + seconds
+    while pid and time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return
+        time.sleep(0.05)
+
+
 def stop(job):
+    pid = _worker(job)
     r = subprocess.run(["claude", "stop", job], capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         raise ValueError((r.stdout + r.stderr).strip()[:300])
+    if pid:
+        _ending[job] = pid
     _jobs["at"] = 0
     return {"ok": True}
 

@@ -3,8 +3,10 @@ import http.client
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -328,6 +330,42 @@ class StopNoteTests(unittest.TestCase):
     def test_another_plugins_note_does_not(self):
         other = {**self.note, "attachment": {**self.note["attachment"], "plugin": "other"}}
         self.assertIsNone(transcript._task_notification(other))
+
+
+class EndingTests(unittest.TestCase):
+    """Waking a session whose old process is still ending makes Claude start a copy."""
+
+    def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(actions, "CLAUDE_HOME", home))
+        self.enterContext(patch.dict(actions._ending, clear=True))
+        os.makedirs(os.path.join(home, "sessions"))
+        self.process = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(self.process.wait)
+        self.addCleanup(self.process.kill)
+        with open(os.path.join(home, "sessions", "1.json"), "w") as f:
+            json.dump({"jobId": "j1", "pid": self.process.pid}, f)
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(actions.subprocess, "run", return_value=done):
+            started = time.monotonic()
+            actions.stop("j1")
+            self.assertLess(time.monotonic() - started, 1)      # closing doesn't wait
+
+    def test_waking_waits_for_the_old_process(self):
+        def end():
+            self.process.kill()
+            self.process.wait()
+        threading.Timer(0.4, end).start()
+        started = time.monotonic()
+        actions._wait_for_end("j1")
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertEqual(actions._ending, {})
+
+    def test_it_never_waits_for_long_or_for_others(self):
+        started = time.monotonic()
+        actions._wait_for_end("another job")
+        actions._wait_for_end("j1", seconds=0.2)
+        self.assertLess(time.monotonic() - started, 1)
 
 
 class SavedOptionsTests(unittest.TestCase):
