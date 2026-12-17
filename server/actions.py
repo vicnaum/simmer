@@ -589,7 +589,9 @@ def chat_hooks():
 
 
 def _launch_flags(perm_mode, name, model):
-    flags = ["--settings", HOOKS_SETTINGS]
+    import mod_bridge
+
+    flags = ["--settings", HOOKS_SETTINGS, *mod_bridge.flags()]
     if perm_mode == "bypassPermissions":
         flags.append("--dangerously-skip-permissions")
     elif perm_mode in ("acceptEdits", "plan", "default", "auto", "dontAsk"):

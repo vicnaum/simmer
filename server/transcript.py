@@ -86,11 +86,23 @@ def command_output(r):
     return None
 
 
+SESS_MODS = ("sess", "simmer")
+
+
+def origin_kind(r):
+    """Where a prompt came from. Claude records one that sess sent through its own mod as a plugin's, but marks it
+    as the user's words (asUser): that is the user. Any other plugin's prompt is not."""
+    origin = r.get("origin") or {}
+    if origin.get("kind") == "plugin" and origin.get("asUser") is True and origin.get("name") in SESS_MODS:
+        return "human"
+    return origin.get("kind")
+
+
 def human_input(r):
     """Untruncated (text, image blocks) for a human turn, including older Claude records."""
     if r.get("type") != "user" or any(r.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary")):
         return None
-    origin = (r.get("origin") or {}).get("kind")
+    origin = origin_kind(r)
     turn = r.get("turnOrigin")
     if origin not in (None, "human") or turn == "peer":
         return None
@@ -161,7 +173,7 @@ def _has_human_prompt(record, codex):
     if codex:
         text, images = _codex_input(record)
         return bool((text or images) and not _automated_prompt(text, codex=True))
-    origin = (record.get("origin") or {}).get("kind")
+    origin = origin_kind(record)
     if origin != "human" and record.get("promptSource") not in ("typed", "queued"):
         return False
     inp = human_input(record)
@@ -210,7 +222,7 @@ def spoken_text(record, *, codex=False, legacy_human=False):
         text = PASTE_WRAPPER.sub(r"\2", text)
     elif kind == "attachment":
         attachment = record.get("attachment") or {}
-        origin = (attachment.get("origin") or {}).get("kind")
+        origin = origin_kind(attachment)
         if attachment.get("type") != "queued_command" or origin not in (None, "human"):
             return None
         if origin != "human" and not attachment.get("humanTurn"):
@@ -305,7 +317,7 @@ def rows_from_record(r, pos, *, sidechain=False):
     content = msg.get("content")
     out = []
     if kind == "user":
-        origin = (r.get("origin") or {}).get("kind")
+        origin = origin_kind(r)
         if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
             for bi, b in enumerate(content):
                 if not isinstance(b, dict) or b.get("type") != "tool_result":
@@ -349,7 +361,8 @@ def rows_from_record(r, pos, *, sidechain=False):
                 if isinstance(b, dict) and b.get("type") == "image":
                     images.append({"pos": pos, "i": i, "media": (b.get("source") or {}).get("media_type")})
         return [{**base, "k": "prompt", "text": _cut(PASTE_WRAPPER.sub(r"\2", text), MAX_TEXT), "images": images,
-                 "source": r.get("promptSource") or origin or ""}]
+                 "source": "typed" if origin == "human" and r.get("promptSource") == "system"
+                 else r.get("promptSource") or origin or ""}]
     if kind == "assistant":
         if msg.get("model") == "<synthetic>" and r.get("isApiErrorMessage"):
             return [{**base, "k": "error", "api_error": True, "text": _cut(text_of(content), MAX_RESULT)}]
@@ -371,7 +384,7 @@ def rows_from_record(r, pos, *, sidechain=False):
         # A message sent while Claude was working, absorbed into the running turn (queue-operation remove,
         # reason absorbed_mid_turn). It never gets an ordinary user record, so show it here.
         a = r["attachment"]
-        origin = (a.get("origin") or {}).get("kind")
+        origin = origin_kind(a)
         text = text_of(a.get("prompt"))
         if origin == "human" or a.get("humanTurn"):
             return [{**base, "k": "prompt", "text": _cut(PASTE_WRAPPER.sub(r"\2", text), MAX_TEXT), "images": [],

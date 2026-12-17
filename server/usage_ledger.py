@@ -222,10 +222,12 @@ def _limits(row):
 
 
 def _prompt_source(row):
-    origin = object_of(row.get("origin")).get("kind") or row.get("turnOrigin")
+    origin = transcript.origin_kind({"origin": object_of(row.get("origin"))}) or row.get("turnOrigin")
     if origin == "peer":
         return "peer"
     source = row.get("promptSource")
+    if origin == "human" and source == "system":
+        source = "typed"        # sent through sess's mod
     if origin not in (None, "human", "sdk") or source == "system":
         return None
     candidate = dict(row, isSidechain=False) if row.get("isSidechain") else row

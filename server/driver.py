@@ -643,6 +643,8 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
     set_aside(text): keep someone else's draft before it is cleared."""
     text, dropped_images = split_image_lines(sanitize(text or ""))
     image_paths = list(image_paths) + dropped_images
+    if re.search(r"(?:^|\s)@\S+\Z", text):
+        text += " "     # otherwise Enter picks Claude's file suggestion instead of sending
     if not text and not image_paths:
         raise DriverError("nothing to send")
     if any(sanitize(p) != p or "\n" in p or "\t" in p for p in image_paths):
@@ -839,6 +841,14 @@ def _interrupt(session_id, job, path, state):
         return result
     finally:
         a.close()
+
+
+def cancel_typing(job):
+    """Stop was asked for: abandon a message that is still being typed."""
+    state = _job(job)
+    with state.input_lock:
+        if state.action is not None:
+            state.action.cancelled.set()
 
 
 def interrupt(session_id, job, transcript_path, restore_candidates=()):
@@ -1466,10 +1476,11 @@ def image_sources(record):
 
 
 def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command_only=False,
-              wait_command_output=False, picker_open=None):
+              wait_command_output=False, picker_open=None, started=False):
     """Confirm a matching human prompt appended after the pre-Enter transcript offset.
     -> "delivered" (a human prompt record), "queued" (Claude put it in its own queue: a queue-operation
-    enqueue record; it is delivered at the next tool boundary or turn end) or "" (not seen)."""
+    enqueue record; it is delivered at the next tool boundary or turn end) or "" (not seen).
+    started: it began its own turn (sess's mod said so), so passing through Claude's queue means nothing."""
     # Lines that are image paths were sent as attachments (see send()); count them as images here too.
     text, dropped_images = split_image_lines(text)
     image_paths = list(image_paths) + dropped_images
@@ -1509,7 +1520,7 @@ def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command
                         return "delivered"
                     if command_only:
                         continue
-                    if record.get("type") == "queue-operation" and record.get("operation") == "enqueue":
+                    if not started and record.get("type") == "queue-operation" and record.get("operation") == "enqueue":
                         queued = record.get("content")
                         if isinstance(queued, str):
                             queued = queued.strip()
@@ -1523,7 +1534,7 @@ def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command
                             if named == pictures_only:
                                 return "delivered"
                             pictures_only = None
-                    if ((record.get("origin") or {}).get("kind") != "human"
+                    if (transcript.origin_kind(record) != "human"
                             and record.get("promptSource") not in ("typed", "queued")):
                         continue
                     inp = transcript.human_input(record)
