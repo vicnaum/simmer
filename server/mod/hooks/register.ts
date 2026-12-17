@@ -31,15 +31,31 @@ async function run($: any, c: any): Promise<unknown> {
       await $.turn.abort({ turnId: id })
       return { stopped: true }
     }
-    case 'undo': {
-      // An early stop: take the unanswered message out of the conversation again.
+    case 'rewind': {
+      // Take this message and everything after it out of the conversation (a row's handle is its transcript uuid).
       const id = await $.session.id()
       const rows = await $.session.messages({ id })
-      if (turn || 'deny' in rows) return { undone: false }
-      const at = rows.map((r: any) => r.role === 'user' && r.text?.trim() === c.text.trim()).lastIndexOf(true)
-      if (at < 1 || rows.slice(at + 1).some((r: any) => r.role === 'assistant')) return { undone: false }
+      if (turn || 'deny' in rows) return { rewound: false }
+      const at = rows.findIndex((r: any) => r.role === 'user' && r.handle === c.uuid)
+      if (at < 1) return { rewound: false } // not there, or the first message: one row has to stay
+      if (c.unanswered && rows.slice(at + 1).some((r: any) => r.role === 'assistant')) return { rewound: false }
       const r = await $.session.load({ id, messages: rows.slice(0, at) })
-      return { undone: r.skip === undefined }
+      return { rewound: r.skip === undefined }
+    }
+    case 'stop-task': {
+      const r = await $.tool.call({ tool: 'TaskStop', task_id: c.id }) // a subagent or a background command
+      if (r.deny !== undefined || r.isError) return { refused: r.deny ?? r.text }
+      if (r.result?.task_type !== 'local_agent') {
+        // Claude records the end of a stopped subagent, but not of a stopped command: without this note it
+        // would go on believing that the command runs.
+        const note = `<task-notification>\n<task-id>${c.id}</task-id>\n<status>killed</status>\n<summary>The user stopped the background command "${r.result?.command ?? c.id}" in the sess app</summary>\n</task-notification>`
+        await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: note }] } }).catch(() => undefined)
+      }
+      return { stopped: true }
+    }
+    case 'tell-agent': {
+      const r = await $.session.send({ to: { agentId: c.id }, text: c.text })
+      return r.isDelivered ? { sent: true } : { refused: r.reason ?? 'not delivered' }
     }
     default: return { error: 'unknown command' }
   }

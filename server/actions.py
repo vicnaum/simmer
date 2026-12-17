@@ -849,6 +849,23 @@ def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False):
     return {"job": job, "sid": actual}
 
 
+def _add_mod(existing):
+    """A closed session keeps the options it was started with. Add sess's mod to them before it wakes up."""
+    import mod_bridge
+
+    path = os.path.join(CLAUDE_HOME, "jobs", str(existing.get("id") or ""), "state.json")
+    try:
+        with open(path) as f:
+            saved = json.load(f)
+        options = saved["respawnFlags"]
+        if (saved["sessionId"] == existing["sessionId"] and isinstance(options, list)
+                and mod_bridge.MOD not in options and (extra := mod_bridge.flags())):
+            saved["respawnFlags"] = options + extra
+            atomic_json(path, saved)
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        print(f"sess: the mod couldn't be added to job {existing.get('id')}, typing instead: {e}", file=sys.stderr)
+
+
 def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=False):
     """Continue a closed session as a background job. Refuses when any process holds it."""
     if driver.registry_record(sid):
@@ -862,6 +879,8 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
     # Even a repeated -n creates a new UUID on an existing daemon job. Reuse
     # its saved options when its title already matches.
     reuse = existing and (same_session or not name or name[:80] == existing.get("name"))
+    if existing:
+        _add_mod(existing)
     cmd = ["claude", "--bg", "--resume", sid]
     if existing and not reuse:
         cmd += _named_job_flags(existing, name)

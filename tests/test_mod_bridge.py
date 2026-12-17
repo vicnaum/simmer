@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+import actions
 import driver
 import mod_bridge
 import server
@@ -38,7 +39,12 @@ class Mod(http.client.HTTPConnection):
                     if (value := answer(c)) is not None:
                         self.ask("/done", {"n": c["n"], "value": value})
         self.left, self.got = count, []
-        thread = threading.Thread(target=work, daemon=True)
+        def quiet():
+            try:
+                work()
+            except (OSError, http.client.HTTPException):
+                pass        # the test ended first
+        thread = threading.Thread(target=quiet, daemon=True)
         thread.start()
         return thread
 
@@ -146,15 +152,100 @@ class RoutingTests(unittest.TestCase):
 
     def test_only_an_unanswered_message_comes_back(self):
         prompt = {"type": "user", "promptSource": "system", "message": {"content": "my text"},
-                  "origin": {"kind": "plugin", "name": "sess", "asUser": True}}
+                  "origin": {"kind": "plugin", "name": "sess", "asUser": True}, "uuid": "u1"}
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as f:
             f.write(json.dumps(prompt) + "\n")
             f.flush()
-            self.assertEqual(server.unanswered_prompt(f.name, ["other", "my text"]), "my text")
+            self.assertEqual(server.unanswered_prompt(f.name, ["other", "my text"]), ("my text", "u1"))
             self.assertIsNone(server.unanswered_prompt(f.name, ["other"]))
             f.write(json.dumps({"type": "assistant", "message": {"content": []}}) + "\n")
             f.flush()
             self.assertIsNone(server.unanswered_prompt(f.name, ["my text"]))
+
+
+class TaskTests(unittest.TestCase):
+    def call(self, answer=None, error=None):
+        return patch.object(mod_bridge, "call", return_value=answer, side_effect=error)
+
+    def test_stop_uses_the_screen_only_when_the_mod_never_got_it(self):
+        body = {"sid": "s", "id": "a1", "type": "general-purpose", "started": 1.0}
+        with self.call({"stopped": True}) as call, patch.object(driver, "stop_subagent") as typed:
+            self.assertEqual(server.api_stop_agent(body), {"ok": True})
+            self.assertEqual(call.call_args.kwargs, {"id": "a1"})
+            typed.assert_not_called()
+        with self.call(error=mod_bridge.NotSent), patch.object(server, "terminal_job", return_value="j"), \
+                patch.object(driver, "stop_subagent", return_value={"ok": True}) as typed:
+            server.api_stop_agent(body)
+            typed.assert_called_once()
+        for outcome in (dict(error=mod_bridge.Unanswered), dict(answer={"refused": "no such task"})):
+            with self.call(**outcome), patch.object(driver, "stop_subagent") as typed:
+                self.assertRaises(ValueError, server.api_stop_agent, body)
+                typed.assert_not_called()
+        with self.call(error=mod_bridge.NotSent):       # one command can't be stopped from the screen
+            self.assertRaisesRegex(ValueError, "single command", server.api_stop_agent, {"sid": "s", "id": "b1"})
+
+    def test_a_message_to_a_subagent_reports_what_happened(self):
+        body = {"sid": "s", "id": "a1", "text": " hello "}
+        with self.call({"sent": True}) as call:
+            self.assertEqual(server.api_tell_agent(body), {"ok": True})
+            self.assertEqual(call.call_args.kwargs, {"id": "a1", "text": "hello"})
+        for outcome in (dict(error=mod_bridge.NotSent), dict(error=mod_bridge.Unanswered), dict(answer={"refused": "gone"})):
+            with self.call(**outcome):
+                self.assertRaises(ValueError, server.api_tell_agent, body)
+        self.assertRaises(ValueError, server.api_tell_agent, {**body, "id": "../x"})
+        self.assertRaises(ValueError, server.api_tell_agent, {**body, "text": "  "})
+
+    def test_it_is_shown_as_the_users_in_the_subagent(self):
+        origin = {"kind": "coordinator", "plugin": "sess"}
+        told = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "KIWI", "origin": origin,
+                                                     "isMeta": True}}
+        woken = {"type": "user", "isMeta": True, "origin": origin, "message": {"content": "KIWI"}}
+        for record in (told, woken):
+            self.assertEqual([(r["k"], r["text"]) for r in transcript.rows_from_record(record, 0)], [("prompt", "KIWI")])
+        told["attachment"]["origin"] = {"kind": "coordinator"}
+        self.assertEqual(transcript.rows_from_record(told, 0), [])
+
+
+class StopNoteTests(unittest.TestCase):
+    """Recorded by Claude Code 2.1.351 after the mod stopped a background command."""
+    note = {"type": "attachment", "attachment": {"type": "plugin_note", "plugin": "sess", "content": [], "heldContent": [
+        "<task-notification>\n<task-id>bjt80alx9</task-id>\n<status>killed</status>\n<summary>The user stopped the "
+        'background command "sleep 200" in the sess app</summary>\n</task-notification>']}}
+
+    def test_a_stopped_command_counts_as_ended(self):
+        self.assertEqual(transcript._task_notification(self.note), ("bjt80alx9", None))
+        self.assertEqual(transcript.rows_from_record(self.note, 0), [])
+
+    def test_another_plugins_note_does_not(self):
+        other = {**self.note, "attachment": {**self.note["attachment"], "plugin": "other"}}
+        self.assertIsNone(transcript._task_notification(other))
+
+
+class SavedOptionsTests(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(actions, "CLAUDE_HOME", home))
+        self.enterContext(patch.object(mod_bridge, "flags", return_value=["--plugin-dir", mod_bridge.MOD]))
+        os.makedirs(os.path.join(home, "jobs", "j1"))
+        self.path = os.path.join(home, "jobs", "j1", "state.json")
+
+    def options(self, saved, sid="s1"):
+        with open(self.path, "w") as f:
+            json.dump(saved, f)
+        actions._add_mod({"id": "j1", "sessionId": sid})
+        with open(self.path) as f:
+            return json.load(f)
+
+    def test_the_mod_is_added_once_and_nothing_else_changes(self):
+        saved = {"sessionId": "s1", "respawnFlags": ["--model", "opus"], "intent": "x", "bridgeSessionId": "b"}
+        wanted = {**saved, "respawnFlags": ["--model", "opus", "--plugin-dir", mod_bridge.MOD]}
+        self.assertEqual(self.options(saved), wanted)
+        self.assertEqual(self.options(wanted), wanted)
+
+    def test_anything_unexpected_is_left_alone(self):
+        for saved, sid in (({"sessionId": "s1", "respawnFlags": []}, "s2"), ({"sessionId": "s1"}, "s1"),
+                           ({"sessionId": "s1", "respawnFlags": "--model"}, "s1")):
+            self.assertEqual(self.options(saved, sid), saved)
 
 
 class OriginTests(unittest.TestCase):

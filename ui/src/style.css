@@ -810,3 +810,10 @@ button.archgroup { border-top: 1px solid var(--line); }
 .plan-comment { width: 100%; margin: 3px 0 6px 18px; width: calc(100% - 18px); font-size: 13px; }
 .plan-actions { display: flex; gap: 8px; align-items: center; }
 .plan-actions .plan-comment { margin: 0; flex: 1; width: auto; }
+
+.tell-agent { padding-top: 10px; padding-bottom: 12px; }
+.tell-row { display: flex; gap: 8px; align-items: flex-end; }
+.tell-row textarea { flex: 1; resize: none; }
+.tell-waiting { color: var(--mute); font-size: 13px; padding: 0 2px 8px; white-space: pre-wrap; }
+.edit-ask { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.running-row:has(> .running-label + .running-action + .running-time + .agent-stop) { grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr) auto auto; }

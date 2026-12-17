@@ -52,6 +52,8 @@ export type Session = {
   last_human_at: number
   stuck_warm?: boolean
   stick_waiting?: boolean
+  /** sess's mod runs inside this session: single tasks can be stopped, subagents written to, any message edited. */
+  mod?: boolean
   cost: { turn_cold: number; turn_warm: number; cache_read_per_million: number }
   api_cost?: SummaryCost & { current: SummaryCost | null; version: string }
   perm?: string
@@ -146,7 +148,7 @@ export type Activity = {
   turn_ended?: boolean
   in_flight?: boolean
   agents?: Agent[]
-  tasks?: (Timed & { name: string; due?: number })[]
+  tasks?: (Timed & { id?: string; name: string; due?: number })[]
   workflows?: Workflow[]
   background_tasks?: number
 }

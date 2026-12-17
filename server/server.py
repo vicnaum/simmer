@@ -1034,7 +1034,7 @@ def transcript_activity(sid, path):
                     activity["workflows"].append(progress)
             elif task_id not in listed:
                 name = facts["pending_tasks"].get(task_id, "Background task")
-                activity["tasks"].append(dict(name=name, started=started))
+                activity["tasks"].append(dict(id=task_id, name=name, started=started))
         activity["background_tasks"] += len(activity["tasks"]) + len(activity["workflows"])
         now = time.time()
         activity["tasks"].extend(w for w in wakes if w["started"] >= session_start and w["due"] > now)
@@ -1288,6 +1288,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
         last_prompt=(last_h or {}).get("text", "")[:300], last_prompt_at=(last_h or {}).get("last"),
         stuck_warm=bool(stuck and not (stuck.get("waiting") or stuck.get("releasing"))),
         stick_waiting=bool(stuck and stuck.get("waiting")),
+        mod=mod_bridge.connected(cur),
         last_human_at=last_human_prompt(paths[cur]) if stuck else None,
         first_prompt=((min((hist[s] for s in scope if s in hist), key=lambda h: h["first"], default={})
                        .get("first_text") or " ".join((heads[cur].get("first") or "").split())))[:600],
@@ -4329,11 +4330,16 @@ def api_stop(body):
     return actions.stop(job)
 
 
-def stop_edit_prompt(sid, pos, *, wake=False):
+def stop_edit_prompt(sid, pos, *, wake=False, earlier=False):
+    """earlier: going back to any message, which needs the mod. Otherwise only the latest one."""
     path = transcript_of(sid)
     prompt = latest_editable_prompt(path)
+    prompt["latest"] = True
     if (wake or pos is not None) and (type(pos) is not int or pos != prompt["pos"]):
-        raise ValueError("The latest message changed. Refresh the conversation and choose Edit again.")
+        if not earlier or type(pos) is not int:
+            raise ValueError("The latest message changed. Refresh the conversation and choose Edit again.")
+        import rewind
+        prompt = {"pos": pos, "latest": False, **rewind.read_prompt(path, pos)}
     if not prompt.get("text"):
         raise ValueError("the latest message has no text to verify in Claude's Rewind picker")
     return path, prompt
@@ -4343,7 +4349,7 @@ STOP_TURN_RETRY = "Didn't stop yet: retry or open in terminal."
 
 
 def unanswered_prompt(path, candidates):
-    """The one of these messages that is the conversation's last prompt and has no answer yet, or None."""
+    """If one of these messages is the conversation's last prompt and has no answer yet: (the message, its uuid)."""
     last = None
     try:
         with open(path, "rb") as f:
@@ -4358,10 +4364,10 @@ def unanswered_prompt(path, candidates):
                 if record.get("type") == "assistant":
                     last = None
                 elif inp := transcript.human_input(record):
-                    last = inp[0] if not inp[1] else None
+                    last = (inp[0], record.get("uuid")) if not inp[1] else None
     except (OSError, TypeError):
         return None
-    return next((c for c in candidates if last and driver.same_text(last, c)), None)
+    return next(((c, last[1]) for c in candidates if last and driver.same_text(last[0], c)), None)
 
 
 def stop_through_mod(sid, job, path, candidates):
@@ -4374,13 +4380,20 @@ def stop_through_mod(sid, job, path, candidates):
     driver.cancel_typing(job)
     result = {"stopped": True, "sent": "esc"}
     # Like Claude's own Esc: stopped before any answer, the message comes back for editing.
-    if text := unanswered_prompt(path, candidates):
-        try:
-            if mod_bridge.call(sid, "undo", timeout=5, text=text).get("undone"):
-                result["restored"] = text
-        except (mod_bridge.NotSent, mod_bridge.Unanswered):
-            pass
+    if prompt := unanswered_prompt(path, candidates):
+        if rewind_through_mod(sid, prompt[1], unanswered=True):
+            result["restored"] = prompt[0]
     return result
+
+
+def rewind_through_mod(sid, uuid, *, unanswered=False):
+    """Go back to before this message inside the running session. -> True if Claude did it."""
+    try:
+        return bool(mod_bridge.call(sid, "rewind", uuid=uuid, unanswered=unanswered).get("rewound"))
+    except mod_bridge.NotSent:
+        return False
+    except mod_bridge.Unanswered as e:
+        raise ValueError("Claude didn't confirm going back. Refresh the conversation before you retry.") from e
 
 
 def stop_turn(sid, job, path, restore=False):
@@ -4415,7 +4428,7 @@ def api_stop_edit(body):
     if body.get("wake") is not True:
         rec = driver.registry_record(sid)
         if rec and rec.get("kind") == "bg" and rec.get("jobId") and rec.get("status") == "busy":
-            path, prompt = stop_edit_prompt(sid, body.get("pos"))
+            path, prompt = stop_edit_prompt(sid, body.get("pos"), earlier=body.get("earlier") is True)
             interrupt_for_edit(sid, rec, path)
             interrupted = (rec["jobId"], prompt["uuid"])
     return rewind_for_edit(body, interrupted=interrupted)
@@ -4426,7 +4439,11 @@ def rewind_for_edit(body, *, interrupted):
     sid = body["sid"]
     wake = body.get("wake") is True
     stopped = interrupted is not None
-    path, prompt = stop_edit_prompt(sid, body.get("pos"), wake=wake)
+    path, prompt = stop_edit_prompt(sid, body.get("pos"), wake=wake, earlier=body.get("earlier") is True)
+
+    def changed():
+        return prompt["latest"] and latest_editable_prompt(path)["uuid"] != prompt["uuid"]
+
     rec = driver.registry_record(sid)
     if session_dialog(sid):
         raise ValueError("answer the open dialog before editing the message")
@@ -4443,7 +4460,7 @@ def rewind_for_edit(body, *, interrupted):
             if rec.get("status") in ("idle", "shell", "waiting"):
                 break
             time.sleep(0.25)
-        if latest_editable_prompt(path)["uuid"] != prompt["uuid"]:
+        if changed():
             raise ValueError("The latest message changed during resume. Refresh the conversation and choose Edit again.")
     if not rec or rec.get("kind") != "bg" or not rec.get("jobId"):
         raise ValueError("not a running background session")
@@ -4458,7 +4475,7 @@ def rewind_for_edit(body, *, interrupted):
             raise ValueError("The session is busy again. Refresh and retry Edit.")
         interrupt_for_edit(sid, rec, path)
         stopped = True
-        if latest_editable_prompt(path)["uuid"] != prompt["uuid"]:
+        if changed():
             raise ValueError("The latest message changed. Refresh the conversation and choose Edit again.")
     elif rec.get("status") not in ("idle", "shell"):
         raise ValueError(f"the session is {rec.get('status') or 'not ready'}")
@@ -4466,7 +4483,15 @@ def rewind_for_edit(body, *, interrupted):
     options = {"image_count": len(prompt["images"])}
     if wake:
         options["require_idle"] = True
-    result = driver.rewind_last(sid, rec["jobId"], prompt["text"], **options)
+    end = time.monotonic() + (10 if wake else 0)      # a session that just woke up connects within seconds
+    while time.monotonic() < end and not mod_bridge.connected(sid) and mod_bridge.flags():
+        time.sleep(0.1)
+    if rewind_through_mod(sid, prompt["uuid"]):
+        result = {"restored": True, "text": prompt["text"]}
+    elif prompt["latest"]:
+        result = driver.rewind_last(sid, rec["jobId"], prompt["text"], **options)
+    else:
+        raise ValueError("This session can't go back to an earlier message in place. Use a new branch instead.")
     images, missing = [], 0
     for n, index in enumerate(prompt.get("images") or [], 1):
         try:
@@ -4513,10 +4538,43 @@ def terminal_job(sid):
 
 @locked_session
 def api_stop_agent(body):
-    agent, started = body.get("type"), body.get("started")
+    agent, started, ident = body.get("type"), body.get("started"), body.get("id")
+    if ident:
+        try:
+            answer = mod_bridge.call(body["sid"], "stop-task", id=task_id(ident))
+            if answer.get("stopped"):
+                return {"ok": True}
+            raise ValueError(f"Claude didn't stop it: {answer.get('refused') or answer.get('error')}")
+        except mod_bridge.NotSent:
+            if agent is None:
+                raise ValueError("This session can't stop a single command. Close it to stop everything.") from None
+        except mod_bridge.Unanswered as e:
+            raise ValueError("Claude didn't confirm that it stopped.") from e
     if not isinstance(agent, str) or type(started) not in (int, float):
         raise ValueError("which agent?")
     return driver.stop_subagent(body["sid"], terminal_job(body["sid"]), agent, time.time() - started)
+
+
+def task_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value):
+        raise ValueError("which task?")
+    return value
+
+
+def api_tell_agent(body):
+    """Write to one subagent. One that has finished wakes up again."""
+    text = driver.sanitize(body.get("text") or "").strip()
+    if not text:
+        raise ValueError("write a message first")
+    try:
+        answer = mod_bridge.call(body["sid"], "tell-agent", id=task_id(body.get("id")), text=text)
+    except mod_bridge.NotSent as e:
+        raise ValueError("Subagents can be written to once this session has been restarted by sess.") from e
+    except mod_bridge.Unanswered as e:
+        raise ValueError("Claude didn't confirm the message. Check the subagent before you send it again.") from e
+    if not answer.get("sent"):
+        raise ValueError(f"The subagent didn't get it: {answer.get('refused') or answer.get('error')}")
+    return {"ok": True}
 
 
 def api_parent(body):
@@ -4887,6 +4945,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_distill(body))
             if u.path == "/api/stop-agent":
                 return self.send(200, api_stop_agent(body))
+            if u.path == "/api/tell-agent":
+                return self.send(200, api_tell_agent(body))
             if u.path == "/api/screen-answer":
                 return self.send(200, api_screen_answer(body))
             if u.path == "/api/key":

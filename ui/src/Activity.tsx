@@ -71,8 +71,31 @@ function Flow({ w, open }: { w: Workflow; open: Open }) {
     </div>
   )
 }
+function StopTask({ sid, task, tip }: { sid: string; task: object; tip: string }) {
+  const [state, set] = useState<string>()
+  const sent = state === 'stopping' || state === 'stopped'
+  return (
+    <button
+      className="agent-stop"
+      disabled={sent}
+      data-tip={state && !sent ? state : tip}
+      onClick={async () => {
+        set('stopping')
+        try {
+          const r = await post<{ warning?: string }>('stop-agent', { sid, ...task })
+          if (r.warning) notice(sid, r.warning)
+          set('stopped')
+        } catch (e) {
+          set(failure(e))
+          notice(sid, failure(e))
+        }
+      }}
+    >
+      {state === 'stopping' ? 'Stopping…' : state === 'stopped' ? 'Stopped' : 'Stop'}
+    </button>
+  )
+}
 function Worker({ a, open, sid }: { a: Agent; open: Open; sid?: string }) {
-  const [stopping, stop] = useState<string>()
   const label = [a.type, a.description].filter(Boolean).join(' · ')
   const title = [label, a.model, a.updated ? 'Last active ' + fmtTime(a.updated * 1000) : '']
     .filter(Boolean)
@@ -97,23 +120,7 @@ function Worker({ a, open, sid }: { a: Agent; open: Open; sid?: string }) {
       <Elapsed {...a} />
       <Tokens n={a.tokens} />
       {sid && !a.finished && a.started && (
-        <button
-          className="agent-stop"
-          disabled={!!stopping && stopping !== 'failed'}
-          data-tip={stopping && stopping !== 'stopping' ? stopping : 'Stop this subagent the way Claude’s own list does. The rest of the session keeps running.'}
-          onClick={async () => {
-            stop('stopping')
-            try {
-              const r = await post<{ warning?: string }>('stop-agent', { sid, type: a.type, started: a.started })
-              if (r.warning) notice(sid, r.warning)
-              stop('Stop sent')
-            } catch (e) {
-              stop(failure(e))
-            }
-          }}
-        >
-          {stopping === 'stopping' ? 'Stopping…' : stopping === 'Stop sent' ? 'Stopped' : 'Stop'}
-        </button>
+        <StopTask sid={sid} task={{ id: a.id, type: a.type, started: a.started }} tip="Stop this subagent. The rest of the session keeps running." />
       )}
     </div>
   )
@@ -124,8 +131,10 @@ export function Running({
   dialog,
   open,
   sid,
+  mod,
 }: {
   sid?: string
+  mod?: boolean
   a?: Activity
   status: string
   dialog: boolean
@@ -186,7 +195,7 @@ export function Running({
             <Worker key={a.id} a={a} open={open} sid={sid} />
           ))}
           {tasks.map((t, i) => (
-            <div className="running-row" key={i}>
+            <div className="running-row" key={t.id || i}>
               <span className="run-ind">{t.due ? '◷' : spinner}</span>
               <span className="running-label" data-tip={t.due ? 'Wakes ' + fmtTime(t.due * 1000) : t.name}>
                 {t.due ? 'Wakeup · ' : ''}
@@ -194,6 +203,9 @@ export function Running({
               </span>
               <span className="running-action" />
               <Elapsed {...t} />
+              {sid && mod && t.id && !t.due && (
+                <StopTask sid={sid} task={{ id: t.id }} tip="Stop this background command. The rest of the session keeps running." />
+              )}
             </div>
           ))}
         </div>

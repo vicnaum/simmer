@@ -98,6 +98,12 @@ def origin_kind(r):
     return origin.get("kind")
 
 
+def to_subagent(r):
+    """A message the user wrote to a subagent in sess. Claude frames it as the coordinator's."""
+    origin = r.get("origin") or {}
+    return origin.get("kind") == "coordinator" and origin.get("plugin") in SESS_MODS
+
+
 def human_input(r):
     """Untruncated (text, image blocks) for a human turn, including older Claude records."""
     if r.get("type") != "user" or any(r.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary")):
@@ -351,6 +357,8 @@ def rows_from_record(r, pos, *, sidechain=False):
         if origin == "peer" or r.get("turnOrigin") == "peer":
             t = PEER_SUFFIX.sub("", PEER_PREFIX.sub("", text))
             return [{**base, "k": "peer", "text": _cut(t, MAX_TEXT)}]
+        if to_subagent(r):
+            return [{**base, "k": "prompt", "text": _cut(text, MAX_TEXT), "images": [], "source": "typed"}]
         if r.get("isMeta"):
             return []
         if text.startswith("[Request interrupted"):
@@ -386,7 +394,7 @@ def rows_from_record(r, pos, *, sidechain=False):
         a = r["attachment"]
         origin = origin_kind(a)
         text = text_of(a.get("prompt"))
-        if origin == "human" or a.get("humanTurn"):
+        if origin == "human" or a.get("humanTurn") or to_subagent(a):
             return [{**base, "k": "prompt", "text": _cut(PASTE_WRAPPER.sub(r"\2", text), MAX_TEXT), "images": [],
                      "source": "mid-turn"}]
         if origin == "peer":
@@ -1086,6 +1094,10 @@ def _task_notification(r):
         body = text_of(r.get("content"))
     elif kind == "attachment" and (r.get("attachment") or {}).get("type") == "queued_command":
         body = text_of(r["attachment"].get("prompt"))
+    elif (kind == "attachment" and (r.get("attachment") or {}).get("type") == "plugin_note"
+          and r["attachment"].get("plugin") in SESS_MODS):
+        # sess's mod leaves this after stopping a background command: Claude itself records nothing then.
+        body = "\n".join(c for c in r["attachment"].get("heldContent") or [] if isinstance(c, str))
     elif (kind == "user" and (r.get("origin") or {}).get("kind") in ("task-notification", None)
           and r.get("promptSource") not in ("typed", "queued")):
         body = text_of((r.get("message") or {}).get("content"))

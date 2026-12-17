@@ -460,6 +460,7 @@ class WakeEditTest(unittest.TestCase):
         self.resume = self.enterContext(patch.object(server, "resume_claude", return_value={"sid": self.sid, "job": "scratch-job"}))
         self.rewind = self.enterContext(patch.object(server.driver, "rewind_last", return_value={"restored": True, "text": self.prompt["text"]}))
         self.enterContext(patch.object(server.driver, "key"))
+        self.enterContext(patch.object(server.mod_bridge, "flags", return_value=[]))
         self.enterContext(patch.object(transcript, "image", return_value=("image/png", b"image")))
         self.enterContext(patch.object(server.actions, "save_upload", return_value="scratch.png"))
         self.enterContext(patch.object(server.actions.DIALOGS, "bump"))
@@ -477,6 +478,30 @@ class WakeEditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "latest message changed"):
             server.api_stop_edit({**self.body, "pos": 313})
         self.resume.assert_not_called()
+        self.rewind.assert_not_called()
+
+    def through_mod(self, rewound):
+        self.enterContext(patch.object(server.mod_bridge, "connected", return_value=True))
+        return self.enterContext(patch.object(server.mod_bridge, "call", return_value={"rewound": rewound}))
+
+    def test_the_mod_rewinds_without_the_screen(self):
+        call = self.through_mod(True)
+        result = server.api_stop_edit(self.body)
+        self.assertEqual((call.call_args.args, call.call_args.kwargs["uuid"]), ((self.sid, "rewind"), "latest"))
+        self.rewind.assert_not_called()
+        self.assertEqual(result["text"], self.prompt["text"])
+
+    def test_an_earlier_message_only_goes_back_through_the_mod(self):
+        earlier = {"uuid": "earlier", "text": "An earlier prompt", "images": []}
+        body = {**self.body, "pos": 100, "earlier": True}
+        with patch("rewind.read_prompt", return_value=earlier):
+            call = self.through_mod(True)
+            self.assertEqual(server.api_stop_edit(body)["text"], earlier["text"])
+            self.assertEqual(call.call_args.kwargs["uuid"], "earlier")
+            self.registry.side_effect = [None, self.holder]
+            call.return_value = {"rewound": False}
+            with self.assertRaisesRegex(ValueError, "new branch"):
+                server.api_stop_edit(body)
         self.rewind.assert_not_called()
 
     def test_never_rewinds_a_different_session(self):
@@ -1797,7 +1822,7 @@ class TranscriptActivityTest(unittest.TestCase):
         self.launch(3, "active")
         activity = self.activity()
         self.assertEqual(activity["background_tasks"], 1)
-        self.assertEqual(activity["tasks"], [{"name": "Background task", "started": self.proc_start + 3}])
+        self.assertEqual(activity["tasks"], [{"id": "active", "name": "Background task", "started": self.proc_start + 3}])
 
     def test_stop_matches_ids_in_tool_inputs_and_results(self):
         child = self.child("worker", finished=True)

@@ -131,12 +131,15 @@ class _Handler(BaseHTTPRequestHandler):
         end, command = time.monotonic() + POLL, None
         with _changed:
             s = _sessions.setdefault(sid, _Session())
+            if not s.waiting and time.monotonic() - s.seen >= 1:
+                actions.DIALOGS.bump()      # the page shows more buttons now
             s.generation += 1
             mine, s.waiting = s.generation, True
             _changed.notify_all()
             while s.generation == mine and time.monotonic() < end:
                 if self.gone():
                     s.waiting = False
+                    actions.DIALOGS.bump()
                     self.close_connection = True
                     return
                 if s.queue:

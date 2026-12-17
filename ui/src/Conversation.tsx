@@ -1,3 +1,4 @@
+import { TellAgent } from './TellAgent'
 import { Links, Quote } from './Links'
 import { ArchiveDiscussion, DistillLive, useLive } from './Distill'
 import { Menu, href, useClock } from './common'
@@ -256,7 +257,7 @@ function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (
     [c?.distill_history, c?.start, inline?.id, sid, child],
   )
   // Transcript controls depend on eligibility, not traffic counters or pricing.
-  const controls = useMemo(() => s, [s?.sid, s?.key, s?.cli, s?.kind, s?.running, s?.status])
+  const controls = useMemo(() => s, [s?.sid, s?.key, s?.cli, s?.kind, s?.running, s?.status, s?.mod])
   const a = c?.activity
   const picker = useStore((st) => st.picker[sid])
   const delivered = useMemo(() => {
@@ -363,7 +364,7 @@ function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (
         (waiting && delivered ? (
           <DeliveryWait created={delivered} />
         ) : (
-          c && <Running key={a?.turn} a={a} status={s.status} dialog={dialog} open={open} sid={s.kind === 'bg' && s.running ? s.sid : undefined} />
+          c && <Running key={a?.turn} a={a} status={s.status} dialog={dialog} open={open} sid={s.kind === 'bg' && s.running ? s.sid : undefined} mod={s.mod} />
         ))}
       {!rows?.length && (!pending.length || !c) && !c?.error && (
         <div className="empty">{c ? 'No messages yet.' : 'Loading the conversation…'}</div>
@@ -398,6 +399,7 @@ export function Conversation(props: Props) {
   const [child, setChild] = useState<Child>(),
     back = useRef<HTMLAnchorElement>(null),
     restore = useRef<{ top: number; id: string } | null>(null)
+  const writable = !!child && !child.workflow && !!props.s?.running && !!props.s.mod
   useLayoutEffect(() => {
     if (props.searchHit) {
       restore.current = null
@@ -429,7 +431,7 @@ export function Conversation(props: Props) {
             ← Back to session
           </a>
           <strong>{child.label}</strong>
-          <span>{child.type} · read-only</span>
+          <span>{child.type + (writable ? '' : ' · read-only')}</span>
         </div>
       )}
       {!child && <ToolsToggle />}
@@ -446,6 +448,7 @@ export function Conversation(props: Props) {
           }}
         />
       )}
+      {child && writable && <TellAgent key={'tell:' + child.id} sid={props.sid} agent={child.id} />}
       {!child &&
         (props.original ? (
           <div className="dock">

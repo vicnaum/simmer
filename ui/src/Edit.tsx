@@ -67,10 +67,14 @@ export function Edit({
 }) {
   const { sid } = s
   const [failed, setFailed] = useState(false)
+  const [asking, ask] = useState(false)
   const key = 'edit:' + sid
   const busy = useStore((st) => st.busy[key])
   if (blocked || s.cli !== 'claude') return null
-  const same = latest && (!s.running || (s.kind === 'bg' && ['busy', 'idle', 'shell'].includes(s.status)))
+  const ready = !s.running || (s.kind === 'bg' && ['busy', 'idle', 'shell'].includes(s.status))
+  const same = latest && ready
+  // Going back further needs sess's mod. A closed session gets it when it wakes up.
+  const back = !latest && ready && (!s.running || !!s.mod)
   const run = (inPlace: boolean) =>
     perform(sid, key, async () => {
       if (local(sid).some((i) => i.locked)) return
@@ -78,7 +82,7 @@ export function Edit({
         try {
           const r = await post<
             ResponseInfo & { text: string; images?: Attachment[]; missing_images?: number }
-          >('stop-edit', { sid, pos, wake: !s.running })
+          >('stop-edit', { sid, pos, wake: !s.running, earlier: !latest })
           restore(s, r.text || '', r.images || [])
           cut(sid, pos)
           report(sid, r)
@@ -86,14 +90,39 @@ export function Edit({
         } catch (e) {
           setFailed(true)
           throw e
+        } finally {
+          ask(false)
         }
       } else {
+        ask(false)
         const edit = { pos, text: '', images: [] }
         setRewind(sid, edit)
         const result = await post<Rewind>('rewind', { sid, pos })
         if (useStore.getState().rewind[sid] === edit) setRewind(sid, { ...result, pos })
       }
     })
+  const branch = (
+    <button data-tip="Edit this message and continue from here in a new branch" disabled={busy} onClick={() => run(false)}>
+      {asking ? 'In a new branch' : 'Edit and resend from here'}
+    </button>
+  )
+  if (back && !failed)
+    return asking ? (
+      <span className="edit-ask" role="group" aria-label="Edit this message">
+        Everything after this message leaves the conversation.
+        <button autoFocus disabled={busy} onClick={() => run(true)}>
+          {busy ? 'Going back…' : 'Go back here'}
+        </button>
+        {(!s.running || s.status === 'idle') && branch}
+        <button disabled={busy} onClick={() => ask(false)}>
+          Cancel
+        </button>
+      </span>
+    ) : (
+      <button data-tip="Go back to this message and change it" disabled={busy} onClick={() => ask(true)}>
+        Edit
+      </button>
+    )
   return (
     <>
       {same && (
@@ -109,11 +138,7 @@ export function Edit({
           {busy ? 'Editing…' : s.status === 'busy' ? 'Stop & edit' : 'Edit'}
         </button>
       )}
-      {(!same || failed) && (!s.running || s.status === 'idle') && (
-        <button data-tip="Edit this message and continue from here in a new branch" disabled={busy} onClick={() => run(false)}>
-          Edit and resend from here
-        </button>
-      )}
+      {(!same || failed) && (!s.running || s.status === 'idle') && branch}
     </>
   )
 }
