@@ -31,7 +31,10 @@ You need a Mac with Apple silicon, macOS 15 or newer, and [Claude Code](https://
 [Codex](https://developers.openai.com/codex/cli).
 
 Download the disk image from [Releases](https://github.com/vicnaum/simmer/releases), drag Simmer to Applications and
-start it. There are no automatic updates yet: to update, replace the app with a newer one.
+start it.
+
+Simmer looks for a new version once a day and offers to install it. You can also use **Check for Updates…** in the Simmer
+menu, or turn the daily check off there. Versions before 0.3.1 can't do this yet: replace the app by hand once.
 
 If you tried the earlier version called Sess, delete Sess.app. Your settings stay.
 
@@ -52,8 +55,9 @@ whether sessions may start workers. If you have many old sessions, the first sta
 Your `~/.claude/settings.json` is never edited to set Simmer up. Changing the model or effort of a session can save
 Claude's own default there, the same as in the terminal.
 
-Simmer runs only on your Mac. Its server listens on 127.0.0.1 and sends your data nowhere. Claude Code and Codex talk to
-Anthropic and OpenAI as always.
+Simmer runs only on your Mac. Its server listens on 127.0.0.1 and sends your data nowhere. The daily update check asks
+GitHub for the newest version and sends nothing about you or your sessions. Claude Code and Codex talk to Anthropic and
+OpenAI as always.
 
 ## Good to know
 
@@ -66,16 +70,19 @@ Anthropic and OpenAI as always.
 
 ## Build it yourself
 
-You need Xcode's command-line tools, Node.js, [uv](https://docs.astral.sh/uv/) and
-[create-dmg](https://github.com/create-dmg/create-dmg).
+You need Xcode's command-line tools, Node.js, [uv](https://docs.astral.sh/uv/),
+[create-dmg](https://github.com/create-dmg/create-dmg) and an unpacked
+[Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0).
 
 ```sh
 git clone https://github.com/vicnaum/vics-agent-skills ../vics-agent-skills
 uv python install 3.13
 (cd ui && npm ci)
 export SESS_SIGN_IDENTITY="Developer ID Application"     # a certificate in your keychain
-python3 app/package.py --skills ../vics-agent-skills --output build
+python3 app/package.py --skills ../vics-agent-skills --sparkle ../Sparkle-2.11.0 --output build
 ```
+
+Your own build looks for updates of the original Simmer. Pass another address with `--feed`.
 
 `--notarize` also sends the disk image to Apple, with the `notarytool` profile named in `SESS_NOTARY_PROFILE`.
 `--trial` builds a separate "Simmer Trial" that runs next to an installed Simmer.
