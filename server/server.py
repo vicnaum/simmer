@@ -1849,33 +1849,6 @@ def send_and_verify(sid, job, text, images, *, command_only=False, session_only=
         return r, seen
 
 
-def send_through_mod(sid, job, text, images, before_send, allow_busy):
-    """Hand the message to sess's mod inside Claude. -> what driver.send returns, or None to type it instead.
-    Once Claude may have it, it is never typed as well: the transcript then shows whether it arrived."""
-    text = driver.sanitize(text or "")
-    if not mod_bridge.can_send(text, images) or not mod_bridge.connected(sid):
-        return None
-    rec = driver._check_not_waiting(sid, job)
-    # allow_busy has two meanings. Mid-turn only when the user asked for it ("Send now"). When the last turn has ended
-    # and just background work runs, it must start a turn of its own; if the mod says the turn isn't quite over, wait.
-    ended = allow_busy and at_prompt(sid, rec)
-    offset = driver.transcript_end(before_send())
-    r = {"submitted": True, "sent_at": time.time(), "through": "mod"}
-    try:
-        answer = mod_bridge.call(sid, "send", text=text, now=allow_busy and not ended, ended=ended)
-    except mod_bridge.NotSent:
-        return None
-    except mod_bridge.Unanswered:
-        return r, offset, text
-    if answer.get("busy"):
-        raise driver.DriverError("the session is busy", retryable=True)
-    if "drop" in answer:
-        raise driver.DriverError(f"Claude didn't accept the message: {answer['drop']}")
-    if answer.get("queued"):
-        r["claude_queued"] = True
-    return r, offset, text
-
-
 def submit_and_verify(sid, job, text, images, command_only, wait_command_output, allow_busy, move_cwd=None,
                       outbox_ids=()):
     def before_enter():
@@ -1887,15 +1860,14 @@ def submit_and_verify(sid, job, text, images, command_only, wait_command_output,
         return path
 
     sent = outbox.load().get(sid, [])
-    through_mod = send_through_mod(sid, job, text, images, before_enter, allow_busy)
-    r, offset, submitted = through_mod or driver.send(
-        sid, job, text, images, transcript_path=before_enter, allow_busy=allow_busy,
-        known=[i["text"] for i in sent if i.get("text")],
-        replace=any(i.get("replace") for i in sent if i["id"] in outbox_ids),
-        set_aside=lambda draft: outbox.set_aside(sid, draft))
+    # Your messages are typed, not sent through the mod: Claude Code tells the API who started a turn, and only a typed
+    # message counts as the person's (cc_turn_origin=human; a mod's prompt is "system").
+    r, offset, submitted = driver.send(sid, job, text, images, transcript_path=before_enter,
+                                       allow_busy=allow_busy,
+                                       known=[i["text"] for i in sent if i.get("text")],
+                                       replace=any(i.get("replace") for i in sent if i["id"] in outbox_ids),
+                                       set_aside=lambda draft: outbox.set_aside(sid, draft))
     r["after"] = offset[2] if offset else 0
-    if r.pop("claude_queued", False):
-        return r, "queued"
     if move_cwd:
         # /cd may have already relocated the JSONL. The live record drives sess's project grouping.
         deadline = time.monotonic() + 15
@@ -1937,7 +1909,7 @@ def submit_and_verify(sid, job, text, images, command_only, wait_command_output,
     if path:
         seen = driver.delivered(path, offset, submitted, images, timeout=max(0.1, end - time.monotonic()),
                                 command_only=command_only, wait_command_output=wait_command_output,
-                                picker_open=picker_open if command else None, started=r.get("through") == "mod")
+                                picker_open=picker_open if command else None)
     else:
         seen = ""
     return r, seen
@@ -4362,7 +4334,12 @@ def unanswered_prompt(path, candidates):
                 if not isinstance(record, dict) or record.get("isSidechain"):
                     continue
                 if record.get("type") == "assistant":
-                    last = None
+                    # Only thinking so far: there is no answer to lose yet.
+                    content = (record.get("message") or {}).get("content")
+                    if not isinstance(content, list) or any(
+                            b.get("type") == "tool_use" or (b.get("text") or "").strip()
+                            for b in content if isinstance(b, dict)):
+                        last = None
                 elif inp := transcript.human_input(record):
                     last = (inp[0], record.get("uuid")) if not inp[1] else None
     except (OSError, TypeError):
@@ -4370,7 +4347,15 @@ def unanswered_prompt(path, candidates):
     return next(((c, last[1]) for c in candidates if last and driver.same_text(last[0], c)), None)
 
 
-def stop_through_mod(sid, job, path, candidates):
+def prompt_recorded(path, text):
+    """Is this message among the conversation's latest prompts?"""
+    try:
+        return driver.same_text(latest_editable_prompt(path)["text"], text)
+    except (OSError, ValueError):
+        return False
+
+
+def stop_through_mod(sid, job, path, candidates, just_sent=None):
     """Stop at once from inside Claude. -> what driver.interrupt returns, or None to press Esc instead."""
     try:
         if not mod_bridge.call(sid, "stop", timeout=3).get("stopped"):
@@ -4380,7 +4365,13 @@ def stop_through_mod(sid, job, path, candidates):
     driver.cancel_typing(job)
     result = {"stopped": True, "sent": "esc"}
     # Like Claude's own Esc: stopped before any answer, the message comes back for editing.
-    if prompt := unanswered_prompt(path, candidates):
+    prompt = unanswered_prompt(path, candidates)
+    # Stopped in the instant the message landed: Claude may not have written it into the conversation yet.
+    end = time.monotonic() + 1.5
+    while not prompt and just_sent and time.monotonic() < end and not prompt_recorded(path, just_sent):
+        time.sleep(0.05)
+        prompt = unanswered_prompt(path, candidates)
+    if prompt:
         if rewind_through_mod(sid, prompt[1], unanswered=True):
             result["restored"] = prompt[0]
     return result
@@ -4398,12 +4389,14 @@ def rewind_through_mod(sid, uuid, *, unanswered=False):
 
 def stop_turn(sid, job, path, restore=False):
     # An early Esc puts the prompt back into Claude's box: offer the messages sess just sent as candidates
-    candidates = []
+    candidates, just_sent = [], None
     if restore:
         recent = [i for i in outbox.load().get(sid, []) if i.get("text") and i.get("state") != "cancelled"]
         candidates = [i["text"] for i in reversed(recent[-5:])]
+        if recent and time.time() - ((recent[-1].get("receipt") or {}).get("sent_at") or 0) < 10:
+            just_sent = candidates[0]
     try:
-        return stop_through_mod(sid, job, path, candidates) or driver.interrupt(sid, job, path, candidates)
+        return stop_through_mod(sid, job, path, candidates, just_sent) or driver.interrupt(sid, job, path, candidates)
     except (driver.DriverError, OSError) as e:
         raise ValueError(f"{STOP_TURN_RETRY} {e}") from e
     finally:

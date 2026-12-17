@@ -69,7 +69,6 @@ to a unix socket only you can read, gets a command as the answer, and posts the 
 
 | What | Call | Notes |
 |---|---|---|
-| Send | `$.prompt.submit({ text, asUser: true })` | Only for what you wrote yourself. `wait: false` for "Send now". |
 | Stop | `$.turn.abort({ turnId })` | A few milliseconds. Stopped before any answer, the message is taken out again. |
 | Stop a subagent or command | `$.tool.call({ tool: "TaskStop", task_id })` | Claude records nothing for a stopped command, so the mod adds a note. |
 | Write to a subagent | `$.session.send({ to: { agentId }, text })` | A finished one wakes up again. |
@@ -78,8 +77,10 @@ to a unix socket only you can read, gets a command as the answer, and posts the 
 Rules learned:
 
 - Once a command was handed to the mod, never type it as well. The transcript decides whether it arrived.
-- Typing stays the fallback: for images, slash commands, `!`, `#`, and whenever the mod isn't connected.
-- A prompt sent this way is recorded as a plugin's with `asUser: true`. It counts as yours (`transcript.origin_kind`).
+- Your messages are typed into the terminal, not sent through the mod. Claude Code tells the API who started a turn
+  (`cc_turn_origin`), and only a typed message counts as the person's. Versions 0.3.0 and 0.3.1 sent them through the mod;
+  those are recorded as a plugin's with `asUser: true` and still shown as yours (`transcript.origin_kind`).
+- If the mod isn't connected, stopping falls back to Esc.
 - A closed session leaves its request open. The newest connection of a session takes over, and a dead one gets nothing.
 - Options saved with a job are in `~/.claude/jobs/<job>/state.json` (`respawnFlags`). Adding the mod there before waking
   keeps the same session.

@@ -1476,11 +1476,10 @@ def image_sources(record):
 
 
 def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command_only=False,
-              wait_command_output=False, picker_open=None, started=False):
+              wait_command_output=False, picker_open=None):
     """Confirm a matching human prompt appended after the pre-Enter transcript offset.
     -> "delivered" (a human prompt record), "queued" (Claude put it in its own queue: a queue-operation
-    enqueue record; it is delivered at the next tool boundary or turn end) or "" (not seen).
-    started: it began its own turn (sess's mod said so), so passing through Claude's queue means nothing."""
+    enqueue record; it is delivered at the next tool boundary or turn end) or "" (not seen)."""
     # Lines that are image paths were sent as attachments (see send()); count them as images here too.
     text, dropped_images = split_image_lines(text)
     image_paths = list(image_paths) + dropped_images
@@ -1520,7 +1519,7 @@ def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command
                         return "delivered"
                     if command_only:
                         continue
-                    if not started and record.get("type") == "queue-operation" and record.get("operation") == "enqueue":
+                    if record.get("type") == "queue-operation" and record.get("operation") == "enqueue":
                         queued = record.get("content")
                         if isinstance(queued, str):
                             queued = queued.strip()

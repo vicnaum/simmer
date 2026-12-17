@@ -118,37 +118,26 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(mod_bridge.flags(), ["--plugin-dir", mod_bridge.MOD])
 
 
-class RoutingTests(unittest.TestCase):
-    def test_what_claude_only_handles_when_typed_is_typed(self):
-        for text in ("/compact", "!ls", "# note", "ultracode: fix it", "", "  "):
-            self.assertFalse(mod_bridge.can_send(text, []), text)
-        self.assertFalse(mod_bridge.can_send("what is this?", ["/tmp/a.png"]))
-        for text in ("hello", "mail me at a@b.pl", "1/2 of it", "see ~/github/sess", "look at @src/main.py", "it costs $5!\n\nline"):
-            self.assertTrue(mod_bridge.can_send(text, []), text)
-
-    def send(self, outcome, text="hello"):
-        with patch.object(mod_bridge, "connected", return_value=True), \
-                patch.object(driver, "_check_not_waiting", return_value={"status": "idle"}), \
-                patch.object(mod_bridge, "call", side_effect=outcome if isinstance(outcome, type) else None,
-                             return_value=outcome):
-            return server.send_through_mod("s", "j", text, [], lambda: None, False)
-
-    def test_it_is_typed_only_when_the_mod_never_got_it(self):
-        self.assertIsNone(self.send(mod_bridge.NotSent))
-        self.assertTrue(self.send(mod_bridge.Unanswered)[0]["submitted"])
-        self.assertTrue(self.send({"sent": True})[0]["submitted"])
-        self.assertTrue(self.send({"queued": True})[0]["claude_queued"])
-        with self.assertRaises(driver.DriverError) as busy:
-            self.send({"busy": True})
-        self.assertTrue(server.retryable_delivery(busy.exception))
-        with self.assertRaisesRegex(driver.DriverError, "not now"):
-            self.send({"drop": "not now"})
-
+class StopTests(unittest.TestCase):
     def test_stop_presses_esc_when_the_mod_has_no_turn(self):
         for outcome in ({"stopped": False}, None):
             with patch.object(mod_bridge, "call", side_effect=None if outcome else mod_bridge.NotSent,
                               return_value=outcome):
                 self.assertIsNone(server.stop_through_mod("s", "j", None, []))
+
+    def test_a_message_that_is_still_being_recorded_comes_back(self):
+        found = iter((None, None, ("my text", "u1")))
+        with patch.object(mod_bridge, "call", side_effect=[{"stopped": True}, {"rewound": True}]), \
+                patch.object(server, "unanswered_prompt", side_effect=lambda *_: next(found)), \
+                patch.object(server, "prompt_recorded", return_value=False):
+            self.assertEqual(server.stop_through_mod("s", "j", None, ["my text"], "my text")["restored"], "my text")
+
+    def test_an_answered_message_is_not_waited_for(self):
+        with patch.object(mod_bridge, "call", return_value={"stopped": True}), \
+                patch.object(server, "unanswered_prompt", return_value=None) as look, \
+                patch.object(server, "prompt_recorded", return_value=True):
+            self.assertNotIn("restored", server.stop_through_mod("s", "j", None, ["my text"], "my text"))
+            look.assert_called_once()
 
     def test_only_an_unanswered_message_comes_back(self):
         prompt = {"type": "user", "promptSource": "system", "message": {"content": "my text"},
@@ -158,7 +147,10 @@ class RoutingTests(unittest.TestCase):
             f.flush()
             self.assertEqual(server.unanswered_prompt(f.name, ["other", "my text"]), ("my text", "u1"))
             self.assertIsNone(server.unanswered_prompt(f.name, ["other"]))
-            f.write(json.dumps({"type": "assistant", "message": {"content": []}}) + "\n")
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "hm"}]}}) + "\n")
+            f.flush()
+            self.assertEqual(server.unanswered_prompt(f.name, ["my text"]), ("my text", "u1"))
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hi"}]}}) + "\n")
             f.flush()
             self.assertIsNone(server.unanswered_prompt(f.name, ["my text"]))
 

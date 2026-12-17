@@ -8,7 +8,6 @@ from http.server import BaseHTTPRequestHandler
 import itertools
 import json
 import os
-import re
 import select
 import shutil
 import socket
@@ -18,7 +17,6 @@ import threading
 import time
 
 import actions
-import driver
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.join(actions.SESS, "mod")
@@ -207,12 +205,3 @@ def start():
         return None
     threading.Thread(target=server.serve_forever, daemon=True, name="mod-bridge").start()
     return server
-
-
-# Claude handles these only when they are typed: commands, shell mode, notes, the workflow keyword.
-# (An @file isn't expanded here, but Claude reads the file itself.)
-_TYPED_ONLY = re.compile(r"\A\s*[/!#]|\bultracode\b", re.I)
-
-
-def can_send(text, images):
-    return bool(text.strip()) and not images and not _TYPED_ONLY.search(text) and not driver.split_image_lines(text)[1]

@@ -16,16 +16,9 @@ async function post($: any, path: string, body: unknown, timeoutMs: number) {
 
 async function run($: any, c: any): Promise<unknown> {
   switch (c.op) {
-    case 'send': {
-      // Only what the user wrote in sess comes this way, so it is sent as their own words.
-      if (turn && !c.now) return { busy: true }
-      const sent = $.prompt.submit({ text: c.text, asUser: true, ...(c.now || c.ended ? { wait: false } : {}) })
-      // Mid-turn it resolves only when Claude reads it: sess checks the transcript for that.
-      if (c.now && turn) { void sent.catch(() => undefined); return { queued: true } }
-      const r = await sent
-      return r.drop === undefined ? { sent: true } : { drop: r.drop }
-    }
     case 'stop': {
+      // A message that has just landed: Claude says it is busy a moment before the turn starts.
+      for (let i = 0; i < 12 && !turn; i++) await $.clock.sleep(50)
       const id = turn
       if (!id) return { stopped: false }
       await $.turn.abort({ turnId: id })
@@ -38,7 +31,8 @@ async function run($: any, c: any): Promise<unknown> {
       if (turn || 'deny' in rows) return { rewound: false }
       const at = rows.findIndex((r: any) => r.role === 'user' && r.handle === c.uuid)
       if (at < 1) return { rewound: false } // not there, or the first message: one row has to stay
-      if (c.unanswered && rows.slice(at + 1).some((r: any) => r.role === 'assistant')) return { rewound: false }
+      const answered = (r: any) => r.role === 'assistant' && (r.text?.trim() || r.toolUses?.length)
+      if (c.unanswered && rows.slice(at + 1).some(answered)) return { rewound: false }
       const r = await $.session.load({ id, messages: rows.slice(0, at) })
       return { rewound: r.skip === undefined }
     }
