@@ -115,7 +115,6 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
 
   const all = Object.values(data.sessions)
   const needsRows: LayoutSession[] = []
-  const waitingKids = new Map<string, number>()
   const included = new Set<string>()
   const parentOf = (s: LayoutSession) => {
     if (s.role !== 'worker') return
@@ -153,9 +152,8 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
     shown.last = Math.max(shown.last, activity(s))
     if (needsYou(s)) {
       needsRows.push(s)
-      const parent = parentOf(s)
-      if (parent) waitingKids.set(parent.key, (waitingKids.get(parent.key) || 0) + 1)
-      continue
+      // A waiting worker also keeps its place under its lead.
+      if (!parentOf(s)) continue
     }
     if (included.has(s.key)) continue
     included.add(s.key)
@@ -265,7 +263,7 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
   recentProjects.sort(projectSort)
   rest.sort(projectSort)
   for (const p of groups.values()) p.children.sort(projectSort)
-  return { open, recent: recentProjects, rest, restCount, needsRows, kids, waitingKids, familyLive, selectedFamily, parents, homes, searching, filtering }
+  return { open, recent: recentProjects, rest, restCount, needsRows, kids, needsYou, familyLive, selectedFamily, parents, homes, searching, filtering }
 }
 
 export function rank(row: LayoutSession, searching: boolean) {

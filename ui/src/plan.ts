@@ -79,15 +79,14 @@ export function headerStats(data: LayoutInput, parents: Map<string, string | und
 
 export function plan(data: LayoutInput, { prefs, query, expansion, order, selected }: Settings) {
   const view = organize(data, prefs.onlyWorking, query, order, selected)
-  const { searching, filtering, kids, waitingKids, familyLive, selectedFamily, parents, homes } = view
+  const { searching, filtering, kids, needsYou, familyLive, selectedFamily, parents, homes } = view
   const groups: SidebarPlan['groups'] = {}
   const badges = headerStats(data, parents, homes)
   const counts = new Map<string, { size: number; busy: number; need: number }>()
   function family(s: Row) {
     const cached = counts.get(s.key)
     if (cached) return cached
-    const waiting = waitingKids.get(s.key) || 0
-    const info = { size: 1 + waiting, busy: Number(s.status === 'busy'), need: waiting }
+    const info = { size: 1, busy: Number(s.status === 'busy'), need: Number(needsYou(s)) }
     for (const child of kids.get(s.key) || []) {
       const sub = family(child)
       info.size += sub.size
@@ -104,10 +103,10 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
     entries.push({
       branch: s.key,
       kid,
-      waiting: false,
+      waiting: needsYou(s),
       count: size - 1,
       busy: busy - Number(s.status === 'busy'),
-      need,
+      need: need - Number(needsYou(s)),
       open,
       foldable: children.length > 0 && !searching,
     })
@@ -116,9 +115,10 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
         if (selectedFamily.has(child.key)) append(entries, child, true, selectionOnly)
       return
     }
-    const live = children.filter(familyLive)
+    const listed = (child: Row) => needsYou(child) || familyLive(child)
+    const live = children.filter(listed).sort((a, b) => Number(needsYou(b)) - Number(needsYou(a)))
     for (const child of live) append(entries, child, true)
-    const stopped = children.filter((child) => !familyLive(child))
+    const stopped = children.filter((child) => !listed(child))
     if (searching) {
       for (const child of stopped) append(entries, child, true)
     } else if (stopped.length) {

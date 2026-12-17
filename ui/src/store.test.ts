@@ -231,12 +231,13 @@ test('opening a worker list shows running workers first, keeps stopped workers f
   const expanded = plan(data, settings)
   expect(expanded.groups['/project'].top).toMatchObject([
     { branch: 'parent', count: 3, busy: 1, need: 1, open: true, foldable: true },
-    { branch: 'worker', kid: true },
+    { branch: 'waiting', kid: true, waiting: true, need: 0 },
+    { branch: 'worker', kid: true, waiting: false },
     { parent: 'parent', stopped: 1, open: false },
   ])
-  expect(listedRows(expanded)).toEqual(['waiting', 'parent', 'worker'])
+  expect(listedRows(expanded)).toEqual(['waiting', 'parent', 'waiting', 'worker'])
   expect(listedRows(plan(data, { ...settings, expansion: { ...settings.expansion, stopped: { parent: true } } })))
-    .toEqual(['waiting', 'parent', 'worker', 'stopped'])
+    .toEqual(['waiting', 'parent', 'waiting', 'worker', 'stopped'])
 })
 
 function stoppedSessions(data: Snapshot) {
