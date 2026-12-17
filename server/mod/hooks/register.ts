@@ -1,4 +1,4 @@
-// Runs inside Claude Code. Asks sess over a local socket what to do and answers. See docs/mod-bridge.md.
+// Runs inside Claude Code. Asks Simmer over a local socket what to do and answers. See docs/claude.md.
 import type { Register } from 'claude-code'
 
 const SOCKET = '__SESS_SOCKET__'
@@ -48,7 +48,7 @@ async function run($: any, c: any): Promise<unknown> {
       if (r.result?.task_type !== 'local_agent') {
         // Claude records the end of a stopped subagent, but not of a stopped command: without this note it
         // would go on believing that the command runs.
-        const note = `<task-notification>\n<task-id>${c.id}</task-id>\n<status>killed</status>\n<summary>The user stopped the background command "${r.result?.command ?? c.id}" in the sess app</summary>\n</task-notification>`
+        const note = `<task-notification>\n<task-id>${c.id}</task-id>\n<status>killed</status>\n<summary>The user stopped the background command "${r.result?.command ?? c.id}" in Simmer</summary>\n</task-notification>`
         await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: note }] } }).catch(() => undefined)
       }
       return { stopped: true }

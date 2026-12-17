@@ -61,3 +61,25 @@ The implementation is `driver.py`, `hooks/sess_hook.py` and `actions.py`.
 ### Menus opened by slash commands
 
 `/help` (and other pickers) put the registry into `status: waiting, waitingFor: "dialog open"`. No hook fires for them, so sess can't answer them. The send guard then refuses further prompts, and the UI offers **Press Esc**, which closes the menu. Note: `/effort` and `/model` sent from sess save your per-model defaults, exactly as when typed.
+
+## The mod inside Claude Code
+
+Simmer starts Claude with `--plugin-dir ~/.claude/sess/mod`. That mod (`server/mod/hooks/register.ts`) keeps one request open
+to a unix socket only you can read, gets a command as the answer, and posts the result back (`server/mod_bridge.py`).
+
+| What | Call | Notes |
+|---|---|---|
+| Send | `$.prompt.submit({ text, asUser: true })` | Only for what you wrote yourself. `wait: false` for "Send now". |
+| Stop | `$.turn.abort({ turnId })` | A few milliseconds. Stopped before any answer, the message is taken out again. |
+| Stop a subagent or command | `$.tool.call({ tool: "TaskStop", task_id })` | Claude records nothing for a stopped command, so the mod adds a note. |
+| Write to a subagent | `$.session.send({ to: { agentId }, text })` | A finished one wakes up again. |
+| Go back to a message | `$.session.load({ id, messages })` | At least one row has to stay. |
+
+Rules learned:
+
+- Once a command was handed to the mod, never type it as well. The transcript decides whether it arrived.
+- Typing stays the fallback: for images, slash commands, `!`, `#`, and whenever the mod isn't connected.
+- A prompt sent this way is recorded as a plugin's with `asUser: true`. It counts as yours (`transcript.origin_kind`).
+- A closed session leaves its request open. The newest connection of a session takes over, and a dead one gets nothing.
+- Options saved with a job are in `~/.claude/jobs/<job>/state.json` (`respawnFlags`). Adding the mod there before waking
+  keeps the same session.

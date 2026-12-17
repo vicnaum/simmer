@@ -12,6 +12,7 @@ A free Mac app for Claude Code and Codex.</p>
   other. You see every worker under the session that started it.
 - **Everything in one place.** All projects and sessions with their state, context size and cost. Whatever needs you is at
   the top, and search finds anything that was ever said.
+- **Every subagent within reach.** See what each one is doing, write to it, or stop just that one.
 - **Slim down long conversations.** Cut out old tool output, or plan with the agent what to keep, and go on in a smaller
   copy. The original stays untouched.
 - **The hot pot keeps your cache warm.** 🍲 After an hour without a message, Claude Code has to read a long conversation
@@ -43,6 +44,10 @@ whether sessions may start workers. If you have many old sessions, the first sta
 - Its own data in `~/.claude/sess`.
 - If you allow workers: the `agent-chat` command in `~/.local/bin` and three skills for Claude and Codex. Anything you
   already have under the same name stays as it is.
+
+- A small mod (a Claude Code plugin) for the Claude sessions it starts or wakes. Through it, Simmer sends your messages
+  and stops a turn at once, instead of typing into Claude's screen. The mod only talks to Simmer on your Mac. To wake a
+  closed background session with it, Simmer adds the mod to the options Claude saved for that session.
 
 Your `~/.claude/settings.json` is never edited to set Simmer up. Changing the model or effort of a session can save
 Claude's own default there, the same as in the terminal.
@@ -97,7 +102,8 @@ In `server/`:
 | File | What |
 |---|---|
 | `server.py` | Local web server, list of sessions, API |
-| `driver.py` | Types prompts into a background session's terminal, with its safety checks |
+| `mod/`, `mod_bridge.py` | The mod inside Claude Code and the connection to it: send, stop, subagents, going back |
+| `driver.py` | The fallback: types prompts into a background session's terminal, with its safety checks |
 | `actions.py`, `hooks/` | Permission cards, background jobs, waking and stopping |
 | `transcript.py`, `search_index.py` | Reading and searching conversations |
 | `codex_bridge.py`, `codexws.py` | Codex threads through its app server |

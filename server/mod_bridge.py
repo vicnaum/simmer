@@ -1,4 +1,4 @@
-"""Talks to sess's mod inside Claude Code (mod/, docs/mod-bridge.md) over a unix socket only this user can open.
+"""Talks to sess's mod inside Claude Code (mod/, docs/claude.md) over a unix socket only this user can open.
 
 The mod keeps one request open per session (/next) and gets commands as its answer. Its result comes back on /done.
 NotSent means the command never reached Claude, so typing into the terminal is still safe. Unanswered means it was

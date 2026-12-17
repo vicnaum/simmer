@@ -4569,7 +4569,7 @@ def api_tell_agent(body):
     try:
         answer = mod_bridge.call(body["sid"], "tell-agent", id=task_id(body.get("id")), text=text)
     except mod_bridge.NotSent as e:
-        raise ValueError("Subagents can be written to once this session has been restarted by sess.") from e
+        raise ValueError("Subagents can be written to once this session has been closed and woken up by Simmer.") from e
     except mod_bridge.Unanswered as e:
         raise ValueError("Claude didn't confirm the message. Check the subagent before you send it again.") from e
     if not answer.get("sent"):

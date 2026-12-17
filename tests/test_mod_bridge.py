@@ -210,7 +210,7 @@ class StopNoteTests(unittest.TestCase):
     """Recorded by Claude Code 2.1.351 after the mod stopped a background command."""
     note = {"type": "attachment", "attachment": {"type": "plugin_note", "plugin": "sess", "content": [], "heldContent": [
         "<task-notification>\n<task-id>bjt80alx9</task-id>\n<status>killed</status>\n<summary>The user stopped the "
-        'background command "sleep 200" in the sess app</summary>\n</task-notification>']}}
+        'background command "sleep 200" in Simmer</summary>\n</task-notification>']}}
 
     def test_a_stopped_command_counts_as_ended(self):
         self.assertEqual(transcript._task_notification(self.note), ("bjt80alx9", None))
