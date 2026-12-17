@@ -45,8 +45,45 @@ class DriverReadinessTests(unittest.TestCase):
 
         terminal.pump = pump
         terminal.view = lambda: terminal.current
+        terminal.unfold = lambda: False
 
         self.assertTrue(terminal.wait_ready())
+
+    @unittest.skipUnless(driver.pyte, "needs pyte")
+    def test_a_scrolled_box_makes_the_window_taller_once(self):
+        terminal = object.__new__(driver.Attached)
+        terminal.closed, terminal.fd = False, 0
+        terminal.process = SimpleNamespace(send_signal=lambda _sig: None)
+        terminal.screen = driver.TerminalScreen(80, 24)
+        stream = driver.pyte.Stream(terminal.screen)
+        stream.feed("\u2500\u2500\u2500 \u2191 232 more " + "\u2500" * 40 + "\r\n  last line")
+        self.assertIsNone(terminal.view()[0])
+        with patch.object(driver.fcntl, "ioctl") as ioctl:
+            self.assertTrue(terminal.unfold())
+            ioctl.assert_called_once()
+        self.assertGreaterEqual(terminal.screen.lines, 24 + 232)
+        terminal.screen.reset()
+        self.assertFalse(terminal.unfold())
+
+    def test_a_message_claude_shortened_is_still_recognised(self):
+        lines = [f"line {i} of a long message" for i in range(60)]
+        text = "\n".join(lines)
+        shown = [*lines[:10], "line[...Truncated text #2 +40 lines...]" + lines[49], *lines[50:]]
+        box = driver.Composer(tuple(shown), (2, len(shown) - 1), False)
+        self.assertTrue(driver._shortened(box, text))
+        self.assertTrue(driver._is_ours(box, [text]))
+        self.assertFalse(driver._shortened(box, text + " and more"))
+        self.assertFalse(driver._shortened(driver.Composer(("short",), (7, 0), False), text))
+
+    def test_paste_pieces_stay_small_and_separate(self):
+        text = "\n".join(["a line", ""] * 100) + "\n" + "x" * 1300
+        pieces = list(driver._paste_chunks(text))
+        self.assertEqual("".join(pieces), text)
+        self.assertTrue(all(len(p) <= 512 and p.count("\n") <= 1 for p in pieces))
+        terminal, written = object.__new__(driver.Attached), []
+        terminal.write = written.append
+        terminal.paste("one\n", "two")
+        self.assertEqual(written, [b"\x1b[200~one\n\x1b[201~\x1b[200~two\x1b[201~"])
 
 
 class SendRecoveryTests(unittest.TestCase):

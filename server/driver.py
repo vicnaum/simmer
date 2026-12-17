@@ -328,6 +328,10 @@ class _Terminal:
         os.close(self.fd)
 
 
+SCROLLED_BOX = re.compile(r"^\u2500+ [\u2191\u2193] (\d+) more \u2500")
+MAX_ROWS = 5000
+
+
 class Attached(_Terminal):
     """Render a `claude attach` PTY and detach on close."""
 
@@ -359,8 +363,22 @@ class Attached(_Terminal):
         dialog = any(DIALOG_FOOTER.search(self.screen.row(i)) for i in range(footer_start, screen.lines))
         return composer, dialog
 
-    def paste(self, text):
-        self.write(b"\x1b[200~" + text.encode() + b"\x1b[201~")
+    def paste(self, *pieces):
+        """Each piece is a paste of its own: Claude collapses a large one into a "[Pasted text]" mark."""
+        self.write(b"".join(b"\x1b[200~" + p.encode() + b"\x1b[201~" for p in pieces))
+
+    def unfold(self):
+        """A box taller than the window scrolls ("─── ↑ 232 more ───") and can't be read. Make the window
+        taller so all of it shows. -> True if it was resized."""
+        hidden = sum(int(m.group(1)) for i in range(self.screen.lines)
+                     if (m := SCROLLED_BOX.match(self.screen.row(i))))
+        if not hidden or self.screen.lines >= MAX_ROWS:
+            return False
+        rows = min(MAX_ROWS, self.screen.lines + 2 * hidden + 15)   # the box gets at most half of the window
+        self.screen.resize(lines=rows)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, self.screen.columns, 0, 0))
+        self.process.send_signal(signal.SIGWINCH)
+        return True
 
     def interruptible(self):
         # Claude renders this hint below the composer, even while the caret isn't in it.
@@ -370,8 +388,13 @@ class Attached(_Terminal):
         return any(re.search(r"\besc to interrupt\b", row, re.I) for row in rows[bottom + 1:])
 
     def wait_ready(self, secs=15):
+        grown = False
+
         def ready():
+            nonlocal grown
             composer, dialog = self.view()
+            if composer is None and not dialog and not grown:
+                grown = self.unfold()
             return composer is not None or dialog
 
         end = time.monotonic() + secs
@@ -450,10 +473,17 @@ def _erase_typed(attached, session_id, job, count):
     """Backspace over text sess itself typed. Unlike Esc this never interrupts a running turn,
     and extra backspaces on an empty box do nothing."""
     try:
-        for start in range(0, count + 8, 256):
-            attached.write(b"\x7f" * min(256, count + 8 - start))
+        for start in range(0, count + 8, 4096):
+            attached.write(b"\x7f" * min(4096, count + 8 - start))
             attached.pump(0.15)
-        attached.pump(0.3)
+
+        def empty():
+            composer, dialog = attached.view()
+            return dialog or (composer is not None and composer.maybe_empty())
+
+        # Claude redraws a long text many times while it shrinks.
+        attached.pump(2 + count / 500, empty)
+        attached.pump(0.15)
         composer, dialog = attached.view()
         return composer is not None and not dialog and _empty_composer(attached, composer)
     except Exception:
@@ -492,13 +522,24 @@ def _comparable(text):
     return "".join(IMAGE_TOKEN.sub("", unicodedata.normalize("NFC", text)).split())
 
 
+TRUNCATED = re.compile(r"\[\.\.\.Truncatedtext#\d+\+\d+lines\.\.\.\]")
+
+
+def _shortened(composer, text):
+    """Claude puts a message over 10,000 characters back with its middle cut out. Is this that message?"""
+    parts = TRUNCATED.split(_comparable(composer.text()))
+    whole = _comparable(text)
+    return (len(parts) == 2 and min(map(len, parts)) >= 100 and sum(map(len, parts)) < len(whole)
+            and whole.startswith(parts[0]) and whole.endswith(parts[1]))
+
+
 def _is_ours(composer, known):
     """Leftover attachment marks, or (the start of) a message sess sent."""
     text = composer.text()
     plain = _comparable(text)
     if not plain:
         return bool(text.strip())
-    return len(plain) >= 4 and any(_comparable(k).startswith(plain) for k in known if k)
+    return len(plain) >= 4 and any(_comparable(k).startswith(plain) or _shortened(composer, k) for k in known if k)
 
 
 def _take_over_box(attached, session_id, job, composer, known, replace, set_aside):
@@ -538,6 +579,9 @@ def _clear_composer(attached, session_id, job, typed_len=None):
         return _empty_composer(attached, _check_composer(attached, session_id, job, allow_busy=False))
     except Exception:
         return False
+
+
+PASTE_BATCH = 40
 
 
 def _paste_chunks(text):
@@ -617,12 +661,12 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
         def check():
             return _check_composer(a, session_id, job, allow_busy)
 
-        def paste(payload, verify, error):
+        def paste(payload, verify, error, pieces=()):
             nonlocal typed, typed_len
             check()
             typed = True
             typed_len += len(payload)
-            a.paste(payload)
+            a.paste(*(pieces or (payload,)))
 
             def rendered():
                 composer, dialog = a.view()
@@ -630,7 +674,7 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
                     return dialog
                 return verify(composer)
 
-            a.pump(3, rendered)
+            a.pump(3 + len(payload) / 1000, rendered)
             composer = check()
             if not (verified := verify(composer)):
                 raise DriverError(error)
@@ -650,10 +694,15 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
                 expected = paste(p, lambda composer: composer.image_prefix(expected, i),
                                  f"the image {os.path.basename(p)} wasn't accepted")
             lead = " " if text and image_paths else ""
-            for chunk in _paste_chunks(lead + text):
+            # Claude redraws the whole window after each check, so checking every line made a 200-line message
+            # take half a minute. Check after each batch instead; all of the text is checked before Enter.
+            pieces = list(_paste_chunks(lead + text))
+            for start in range(0, len(pieces), PASTE_BATCH):
+                batch = pieces[start:start + PASTE_BATCH]
+                chunk = "".join(batch)
                 expected += chunk
                 paste(chunk, lambda composer: composer.matches(expected),
-                      "couldn't verify the full text in the input box")
+                      "couldn't verify the full text in the input box", batch)
             offset = transcript_end(transcript_path()) if transcript_path else None
             a.pump(0.05)
             if not check().matches(expected):
@@ -776,10 +825,15 @@ def _interrupt(session_id, job, path, state):
         # exactly a message sess sent, take it out (backspaces) and hand it back to the user's box in sess.
         if result["stopped"] and state.restore_candidates:
             a.pump(0.6)
+            if a.unfold():
+                a.pump(3, lambda: a.view()[0] is not None)
+                a.pump(0.3)
             composer, dialog = a.view()
             if composer is not None and not dialog and not composer.is_suggestion():
                 for text in state.restore_candidates:
-                    if text and composer.matches(text) and _erase_typed(a, session_id, job, len(text)):
+                    if text and (composer.matches(text) or _shortened(composer, text)) and (
+                            (len(text) > 1000 and _clear_composer(a, session_id, job))
+                            or _erase_typed(a, session_id, job, len(text))):
                         result["restored"] = text
                         break
         return result
