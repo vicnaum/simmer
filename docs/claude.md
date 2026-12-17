@@ -69,6 +69,7 @@ to a unix socket only you can read, gets a command as the answer, and posts the 
 
 | What | Call | Notes |
 |---|---|---|
+| Your message | `$.prompt.fill({ text })`, then Enter in the terminal | Read back first: Enter only if the box holds exactly your text. |
 | Stop | `$.turn.abort({ turnId })` | A few milliseconds. Stopped before any answer, the message is taken out again. |
 | Stop a subagent or command | `$.tool.call({ tool: "TaskStop", task_id })` | Claude records nothing for a stopped command, so the mod adds a note. |
 | Write to a subagent | `$.session.send({ to: { agentId }, text })` | A finished one wakes up again. |
@@ -77,8 +78,12 @@ to a unix socket only you can read, gets a command as the answer, and posts the 
 Rules learned:
 
 - Once a command was handed to the mod, never type it as well. The transcript decides whether it arrived.
-- Your messages are typed into the terminal, not sent through the mod. Claude Code tells the API who started a turn
-  (`cc_turn_origin`), and only a typed message counts as the person's. Versions 0.3.0 and 0.3.1 sent them through the mod;
+- Claude Code tells the API who started a turn (`cc_turn_origin`). A message entered in its box counts as the person's,
+  one submitted with `$.prompt.submit` as the system's, even if a hook leaves its origin out. So Enter is pressed in the
+  terminal. Images, `/`, `!` and `#` are typed.
+- After Enter, never try a second way unless the text is still in the box and not in the transcript.
+- Over 10,000 characters Claude can show a message shortened (`[...Truncated text...]`). It still sends all of it.
+- The mod reports whether a turn runs. The transcript can't: a taken-back message looks like an open turn. Versions 0.3.0 and 0.3.1 sent them through the mod;
   those are recorded as a plugin's with `asUser: true` and still shown as yours (`transcript.origin_kind`).
 - If the mod isn't connected, stopping falls back to Esc.
 - A closed session leaves its request open. The newest connection of a session takes over, and a dead one gets nothing.

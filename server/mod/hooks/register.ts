@@ -4,6 +4,9 @@ import type { Register } from 'claude-code'
 const SOCKET = '__SESS_SOCKET__'
 let turn: string | undefined // the main conversation's running turn
 let polling = false
+let known = false // whether `turn` can be trusted: not right after this file was reloaded in the middle of a turn
+let changes = 0
+const load = Math.random()
 
 async function post($: any, path: string, body: unknown, timeoutMs: number) {
   const r = await $.http.fetch('http://sess' + path, {
@@ -14,8 +17,23 @@ async function post($: any, path: string, body: unknown, timeoutMs: number) {
   return JSON.parse(r.text)
 }
 
+const state = () => ({ running: known ? turn !== undefined : null, load, changes })
+
+async function tell($: any) {
+  changes++
+  await post($, '/turn', { sid: await $.session.id(), ...state() }, 5_000).catch(() => undefined)
+}
+
 async function run($: any, c: any): Promise<unknown> {
   switch (c.op) {
+    // Your message goes into Claude's own input box and sess presses Enter there: submitted by the mod itself,
+    // Claude Code would report the turn to the API as the system's, not yours.
+    case 'box':
+      return $.prompt.read()
+    case 'fill': {
+      const r = await $.prompt.fill({ text: c.text })
+      return { filled: r.isFilled, text: (await $.prompt.read()).text }
+    }
     case 'stop': {
       // A message that has just landed: Claude says it is busy a moment before the turn starts.
       for (let i = 0; i < 12 && !turn; i++) await $.clock.sleep(50)
@@ -58,7 +76,7 @@ async function run($: any, c: any): Promise<unknown> {
 async function poll($: any) {
   for (;;) {
     try {
-      const c = await post($, '/next', { sid: await $.session.id() }, 60_000)
+      const c = await post($, '/next', { sid: await $.session.id(), ...state() }, 60_000)
       if (c.replaced) break
       if (c.n === undefined) continue
       void run($, c)
@@ -75,6 +93,7 @@ async function poll($: any) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    if (!known && (await $.session.info()).state?.status === 'idle') known = true
     if (!polling) {
       polling = true
       $.clock.after(1, () => void poll($))
@@ -82,11 +101,19 @@ export const register: Register = on => {
     return started
   })
   on('turn.start', ($, e, next) => {
-    if (e.agentId === undefined) turn = e.turnId
+    if (e.agentId === undefined) {
+      turn = e.turnId
+      known = true
+      void tell($)
+    }
     return next(e)
   })
   on('turn.complete', ($, e, next) => {
-    if (e.turnId === turn) turn = undefined
+    if (e.turnId === turn) {
+      turn = undefined
+      known = true
+      void tell($)
+    }
     return next(e)
   })
 }

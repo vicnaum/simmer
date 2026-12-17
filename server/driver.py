@@ -525,9 +525,9 @@ def _comparable(text):
 TRUNCATED = re.compile(r"\[\.\.\.Truncatedtext#\d+\+\d+lines\.\.\.\]")
 
 
-def _shortened(composer, text):
+def _shortened(shown, text):
     """Claude puts a message over 10,000 characters back with its middle cut out. Is this that message?"""
-    parts = TRUNCATED.split(_comparable(composer.text()))
+    parts = TRUNCATED.split(_comparable(shown if isinstance(shown, str) else shown.text()))
     whole = _comparable(text)
     return (len(parts) == 2 and min(map(len, parts)) >= 100 and sum(map(len, parts)) < len(whole)
             and whole.startswith(parts[0]) and whole.endswith(parts[1]))
@@ -549,8 +549,7 @@ def _take_over_box(attached, session_id, job, composer, known, replace, set_asid
     ours = _is_ours(composer, known)
     collapsed = "[Pasted text" in text      # the box shows only a marker, so the real text can't be kept
     if not ours and not replace and (collapsed or _other_viewers(attached, job)):
-        shown = " ".join(text.split())
-        raise DriverError(f"Claude's input box has text: \u201c{shown[:160]}{'…' if len(shown) > 160 else ''}\u201d")
+        raise draft_error(text)
     if not ours and set_aside:
         set_aside(text)
     # Only as many Downs as there are rows below the caret: one more would open the prompt history.
@@ -560,6 +559,48 @@ def _take_over_box(attached, session_id, job, composer, known, replace, set_asid
     attached.pump(0.15)
     if not _erase_typed(attached, session_id, job, sum(len(row) + 1 for row in composer.lines)):
         raise DriverError("Claude's input box has text that couldn't be cleared: open the session in a terminal")
+
+
+def foreign_draft(draft, known):
+    """Text in Claude's input box that is neither an attachment mark nor (the start of) a message sess sent."""
+    plain = _comparable(draft)
+    return len(plain) > 0 and not any(_comparable(k).startswith(plain) for k in known if k)
+
+
+def box_holds(shown, text):
+    """Is this exactly the message? Over 10,000 characters Claude may show it with its middle cut out; it keeps and
+    sends all of it."""
+    return shown == text or _shortened(shown, text)
+
+
+def draft_error(draft):
+    shown = " ".join(draft.split())
+    return DriverError(f"Claude's input box has text: \u201c{shown[:160]}{'…' if len(shown) > 160 else ''}\u201d")
+
+
+def press_enter(session_id, job, allow_busy, ready):
+    """Submit what is in Claude's input box. ready(viewers): the last check, with the connection open, that the box holds
+    exactly the message; it returns the transcript position. -> (that, when Enter was pressed)"""
+    with _terminal_action(job) as action:
+        _check_not_waiting(session_id, job)
+        a = Attached(job)
+        a.action = action
+        try:
+            if not a.pump(10, lambda: a.view()[0] is not None or a.view()[1] or a.unfold()):
+                raise DriverError("the session terminal is not ready yet", retryable=True)
+            if a.view()[0] is None:
+                a.pump(3, lambda: a.view()[0] is not None or a.view()[1])
+            _check_composer(a, session_id, job, allow_busy)
+            position = ready(lambda: _other_viewers(a, job))
+            _check_composer(a, session_id, job, allow_busy)
+            a.write(b"\r")
+            sent_at = time.time()
+            a.action = None
+            a.pump(3, lambda: a.view()[1] or (a.view()[0] is not None and a.view()[0].maybe_empty()))
+            return position, sent_at
+        finally:
+            a.action = None
+            threading.Thread(target=a.close, daemon=True).start()      # detaching takes two seconds
 
 
 def _clear_composer(attached, session_id, job, typed_len=None):

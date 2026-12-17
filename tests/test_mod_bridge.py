@@ -118,6 +118,123 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(mod_bridge.flags(), ["--plugin-dir", mod_bridge.MOD])
 
 
+class BoxTests(unittest.TestCase):
+    """Your message goes into Claude's input box through the mod, then Enter. It must never be sent twice."""
+
+    def setUp(self):
+        self.box, self.entered, self.aside, self.viewers = "", [], [], False
+        self.after_enter = lambda: ""           # what the box holds once Enter was pressed
+        self.enterContext(patch.object(mod_bridge, "connected", return_value=True))
+        self.enterContext(patch.object(mod_bridge, "call", side_effect=self.call))
+        self.enterContext(patch.object(driver, "press_enter", side_effect=self.press))
+        self.enterContext(patch.object(server, "transcript_of", return_value="t.jsonl"))
+        self.delivered = self.enterContext(patch.object(driver, "delivered", return_value=""))
+
+    def call(self, _sid, op, *, timeout=None, text=None):
+        if op == "fill":
+            self.box = text[:12000]
+            return {"filled": True, "text": self.box}
+        if self.entered:
+            self.box = self.after_enter()
+        return {"text": self.box}
+
+    def press(self, _sid, _job, _busy, ready):
+        position = ready(lambda: self.viewers)
+        self.entered.append(self.box)
+        return position, 5.0
+
+    def send(self, text, images=(), known=()):
+        return server.send_through_box("s", "j", text, list(images), lambda: None, False, known=known, replace=False,
+                                       set_aside=self.aside.append)
+
+    def test_the_whole_message_is_entered_once(self):
+        text = "Zażółć 👩‍💻\n\tindented\n\n/usr/bin and @me"
+        self.assertEqual(self.send(text)[2], text + " ")
+        self.assertEqual(self.entered, [text + " "])
+
+    def test_what_only_works_typed_is_typed(self):
+        for text in ("/compact", "!ls", "# note", "  "):
+            self.assertIsNone(self.send(text))
+        self.assertIsNone(self.send("look", ["/tmp/a.png"]))
+        self.assertEqual(self.entered, [])
+
+    def test_a_message_the_box_cuts_short_is_typed_and_the_box_emptied(self):
+        self.assertIsNone(self.send("x" * 20000))
+        self.assertEqual((self.entered, self.box), ([], ""))
+
+    def test_a_long_message_claude_shows_shortened_is_still_the_whole_message(self):
+        lines = [f"line {i} of a long message" for i in range(900)]
+        text = "\n".join(lines)
+        shown = "\n".join([*lines[:20], "[...Truncated text #2 +860 lines...]", *lines[-20:]])
+        self.assertTrue(driver.box_holds(shown, text))
+        self.assertFalse(driver.box_holds(shown, text.replace("line 899", "line 898")))
+        self.assertFalse(driver.box_holds(text[:-1], text))
+
+    def test_losing_the_mod_after_enter_never_sends_it_again(self):
+        def gone():
+            raise mod_bridge.NotSent
+        self.after_enter = gone
+        self.assertTrue(self.send("hello")[0]["submitted"])
+        self.assertEqual(self.entered, ["hello"])
+
+    def test_still_in_the_box_is_typed_unless_the_transcript_has_it(self):
+        self.after_enter = lambda: "hello"
+        self.assertIsNone(self.send("hello"))
+        self.entered.clear()
+        self.delivered.return_value = "delivered"
+        self.assertTrue(self.send("hello")[0]["submitted"])
+
+    def test_someone_elses_draft_is_kept(self):
+        self.box = "half a thought"
+        self.viewers = True
+        with self.assertRaisesRegex(driver.DriverError, "half a thought"):
+            self.send("hello")
+        self.assertEqual((self.box, self.entered), ("half a thought", []))
+        self.viewers = False
+        self.assertTrue(self.send("hello")[0]["submitted"])
+        self.assertEqual(self.aside, ["half a thought"])
+
+    def test_a_leftover_of_our_own_is_replaced_silently(self):
+        self.box, self.viewers = "an earlier mess", True
+        self.assertTrue(self.send("hello", known=["an earlier message"])[0]["submitted"])
+        self.assertEqual(self.aside, [])
+
+    def test_an_open_question_stops_it_before_enter(self):
+        with patch.object(driver, "press_enter", side_effect=driver.DriverError("a dialog is open in the session")):
+            self.assertRaisesRegex(driver.DriverError, "dialog", self.send, "hello")
+
+
+class TurnStateTests(unittest.TestCase):
+    def setUp(self):
+        mod_bridge._sessions.clear()
+        self.session = mod_bridge._sessions.setdefault("s", mod_bridge._Session())
+        self.session.waiting = True
+
+    def note(self, running, changes, load=1):
+        return mod_bridge._note_turn(self.session, {"running": running, "changes": changes, "load": load})
+
+    def test_a_taken_back_message_is_not_a_running_turn(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "s.jsonl")
+            with open(path, "w") as f:
+                f.write(json.dumps({"type": "user", "message": {"content": "taken back"}}) + "\n")
+            self.assertFalse(server.main_turn_ended(path))      # all the transcript can say
+            self.note(False, 1)
+            self.assertTrue(server.main_turn_ended(path))
+            self.note(True, 2)
+            self.assertFalse(server.main_turn_ended(path))
+
+    def test_late_reports_and_unknown_states(self):
+        self.assertTrue(self.note(True, 2))
+        self.assertFalse(self.note(False, 1))                   # sent earlier, arrived later
+        self.assertTrue(mod_bridge.turn_running("s"))
+        self.note(None, 0, load=2)                              # reloaded in the middle of a turn
+        self.assertIsNone(mod_bridge.turn_running("s"))
+        self.session.waiting = False                            # closed
+        self.note(True, 1, load=2)
+        self.assertIsNone(mod_bridge.turn_running("s"))
+
+
 class StopTests(unittest.TestCase):
     def test_stop_presses_esc_when_the_mod_has_no_turn(self):
         for outcome in ({"stopped": False}, None):

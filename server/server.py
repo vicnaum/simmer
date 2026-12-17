@@ -846,7 +846,8 @@ def scan(path, proc_start, warnings=None):
 def request_running(rec, facts):
     """An Esc before Claude answers leaves a request without a reply in the transcript, which looks like one still
     running. Claude itself says idle then, and that is what counts."""
-    return bool(rec and facts["in_flight"] and rec.get("status") != "idle")
+    return bool(rec and facts["in_flight"] and rec.get("status") != "idle"
+                and mod_bridge.turn_running(rec.get("sessionId")) is not False)
 
 
 def last_human_prompt(path):
@@ -1499,13 +1500,7 @@ def at_prompt(sid, rec):
         return False
     if rec.get("status") == "idle":
         return True
-    if rec.get("status") not in ("busy", "shell") or SKILLS is None or not hasattr(SKILLS, "turn_ended"):
-        return False
-    path = transcript_of(sid)
-    try:
-        return bool(path and SKILLS.turn_ended(path))
-    except (OSError, ValueError):
-        return False
+    return rec.get("status") in ("busy", "shell") and main_turn_ended(transcript_of(sid))
 
 
 def queue_message(sid, text, images, files, iid):
@@ -1849,6 +1844,60 @@ def send_and_verify(sid, job, text, images, *, command_only=False, session_only=
         return r, seen
 
 
+def send_through_box(sid, job, text, images, before_enter, allow_busy, *, known, replace, set_aside):
+    """The mod puts the whole message into Claude's input box at once and reads it back; then Enter is pressed there.
+    Claude Code tells the API who started a turn (cc_turn_origin). Entered like this it is the person, which is true;
+    submitted by the mod it would be "system". -> what driver.send returns, or None: type it instead."""
+    text, dropped = driver.split_image_lines(driver.sanitize(text or ""))
+    if images or dropped or not text.strip() or text.lstrip()[0] in "/!#" or not mod_bridge.connected(sid):
+        return None         # images, commands, shell mode and notes only work typed
+    if re.search(r"(?:^|\s)@\S+\Z", text):
+        text += " "         # otherwise Enter picks Claude's file suggestion instead of sending
+    filled = False
+
+    def box():
+        return mod_bridge.call(sid, "box", timeout=5).get("text") or ""
+
+    def empty_box():
+        try:
+            mod_bridge.call(sid, "fill", timeout=5, text="")
+        except (mod_bridge.NotSent, mod_bridge.Unanswered):
+            pass                # typing recognises a leftover of this message and removes it
+
+    def ready(viewers):
+        nonlocal filled
+        draft = box()
+        if driver.foreign_draft(draft, (text, *known)):
+            if not replace and viewers():
+                raise driver.draft_error(draft)
+            set_aside(draft)
+        filled = True
+        answer = mod_bridge.call(sid, "fill", timeout=5, text=text)
+        if not answer.get("filled") or not driver.box_holds(answer.get("text") or "", text):
+            raise mod_bridge.NotSent("Claude's input box didn't take the whole message")
+        return driver.transcript_end(before_enter())
+
+    try:
+        offset, sent_at = driver.press_enter(sid, job, allow_busy, ready)
+    except (mod_bridge.NotSent, mod_bridge.Unanswered, driver.DriverError) as e:      # Enter was not pressed
+        if filled:
+            empty_box()
+        if filled and isinstance(e, driver.ActionInterrupted):
+            raise driver.DriverError("Stop turn interrupted this send before Enter.", typed=True) from e
+        if isinstance(e, driver.DriverError):
+            raise
+        return None
+    # From here on it may have been sent. Only Claude's own word that the text is still in the box, with nothing in the
+    # transcript, allows a second attempt (Enter can pick a suggestion instead of sending).
+    try:
+        if driver.box_holds(box(), text) and not driver.delivered(transcript_of(sid), offset, text, [], timeout=1):
+            empty_box()
+            return None
+    except (mod_bridge.NotSent, mod_bridge.Unanswered):
+        pass
+    return {"submitted": True, "sent_at": sent_at, "through": "box"}, offset, text
+
+
 def submit_and_verify(sid, job, text, images, command_only, wait_command_output, allow_busy, move_cwd=None,
                       outbox_ids=()):
     def before_enter():
@@ -1860,13 +1909,11 @@ def submit_and_verify(sid, job, text, images, command_only, wait_command_output,
         return path
 
     sent = outbox.load().get(sid, [])
-    # Your messages are typed, not sent through the mod: Claude Code tells the API who started a turn, and only a typed
-    # message counts as the person's (cc_turn_origin=human; a mod's prompt is "system").
-    r, offset, submitted = driver.send(sid, job, text, images, transcript_path=before_enter,
-                                       allow_busy=allow_busy,
-                                       known=[i["text"] for i in sent if i.get("text")],
-                                       replace=any(i.get("replace") for i in sent if i["id"] in outbox_ids),
-                                       set_aside=lambda draft: outbox.set_aside(sid, draft))
+    how = dict(known=[i["text"] for i in sent if i.get("text")],
+               replace=any(i.get("replace") for i in sent if i["id"] in outbox_ids),
+               set_aside=lambda draft: outbox.set_aside(sid, draft))
+    r, offset, submitted = (send_through_box(sid, job, text, images, before_enter, allow_busy, **how)
+                            or driver.send(sid, job, text, images, transcript_path=before_enter, allow_busy=allow_busy, **how))
     r["after"] = offset[2] if offset else 0
     if move_cwd:
         # /cd may have already relocated the JSONL. The live record drives sess's project grouping.
@@ -4128,6 +4175,9 @@ def cache_warm_until(facts, now, hold=None):
 
 
 def main_turn_ended(path):
+    running = mod_bridge.turn_running(os.path.splitext(os.path.basename(path))[0]) if path else None
+    if running is not None:
+        return not running
     if path and SKILLS is not None and hasattr(SKILLS, "turn_ended"):
         try:
             return bool(SKILLS.turn_ended(path))

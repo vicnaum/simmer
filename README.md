@@ -48,9 +48,9 @@ whether sessions may start workers. If you have many old sessions, the first sta
 - If you allow workers: the `agent-chat` command in `~/.local/bin` and three skills for Claude and Codex. Anything you
   already have under the same name stays as it is.
 
-- A small mod (a Claude Code plugin) for the Claude sessions it starts or wakes. Through it, Simmer stops a turn,
-  a subagent or a command at once, writes to subagents, and goes back to earlier messages. Your own messages are typed into
-  Claude's terminal, as if you were sitting there. The mod only talks to Simmer on your Mac. To wake a
+- A small mod (a Claude Code plugin) for the Claude sessions it starts or wakes. Through it, Simmer puts your
+  messages into Claude's input box and presses Enter there, stops a turn, a subagent or a command at once, writes to
+  subagents, and goes back to earlier messages. The mod only talks to Simmer on your Mac. To wake a
   closed background session with it, Simmer adds the mod to the options Claude saved for that session.
 
 Your `~/.claude/settings.json` is never edited to set Simmer up. Changing the model or effort of a session can save
@@ -110,8 +110,8 @@ In `server/`:
 | File | What |
 |---|---|
 | `server.py` | Local web server, list of sessions, API |
-| `mod/`, `mod_bridge.py` | The mod inside Claude Code and the connection to it: stop, subagents, going back |
-| `driver.py` | Types prompts into a background session's terminal, with its safety checks |
+| `mod/`, `mod_bridge.py` | The mod inside Claude Code and the connection to it: input box, stop, subagents, going back |
+| `driver.py` | Presses Enter in a background session's terminal, and types what the mod can't send, with its safety checks |
 | `actions.py`, `hooks/` | Permission cards, background jobs, waking and stopping |
 | `transcript.py`, `search_index.py` | Reading and searching conversations |
 | `codex_bridge.py`, `codexws.py` | Codex threads through its app server |

@@ -43,6 +43,7 @@ class _Session:
     def __init__(self):
         self.generation, self.waiting, self.seen = 0, False, 0.0
         self.queue = deque()
+        self.running, self.version = None, (None, -1)      # is a turn running? None: the mod can't tell
 
 
 _changed = threading.Condition()
@@ -55,6 +56,23 @@ def connected(sid):
     with _changed:
         s = _sessions.get(sid)
         return bool(s and (s.waiting or time.monotonic() - s.seen < 1))
+
+
+def turn_running(sid):
+    """Claude's own word on whether the main conversation is in a turn, or None. The transcript can't always tell:
+    a stopped or taken-back message looks like a turn that is still open."""
+    with _changed:
+        s = _sessions.get(sid)
+        return s.running if s and (s.waiting or time.monotonic() - s.seen < 1) else None
+
+
+def _note_turn(s, body):
+    version = body.get("load"), body.get("changes", 0)
+    if version[0] == s.version[0] and version[1] < s.version[1]:
+        return False        # an older report that arrived late
+    running = body.get("running") if isinstance(body.get("running"), bool) else None
+    changed, s.running, s.version = running != s.running, running, version
+    return changed
 
 
 def call(sid, op, *, timeout=10, **body):
@@ -114,7 +132,13 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
             if self.path == "/next":
-                self.next_command(str(body["sid"]))
+                self.next_command(str(body["sid"]), body)
+            elif self.path == "/turn":
+                with _changed:
+                    changed = _note_turn(_sessions.setdefault(str(body["sid"]), _Session()), body)
+                if changed:
+                    actions.DIALOGS.bump()
+                self.reply({})
             elif self.path == "/done":
                 if command := _open.get(body.get("n")):
                     command.value = body.get("value")
@@ -125,12 +149,13 @@ class _Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, KeyError, TypeError):
             self.close_connection = True
 
-    def next_command(self, sid):
+    def next_command(self, sid, body):
         end, command = time.monotonic() + POLL, None
         with _changed:
             s = _sessions.setdefault(sid, _Session())
             if not s.waiting and time.monotonic() - s.seen >= 1:
                 actions.DIALOGS.bump()      # the page shows more buttons now
+            _note_turn(s, body)
             s.generation += 1
             mine, s.waiting = s.generation, True
             _changed.notify_all()
