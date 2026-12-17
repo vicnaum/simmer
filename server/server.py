@@ -4907,6 +4907,16 @@ class Handler(BaseHTTPRequestHandler):
                 if result is None:
                     return self.send(404, {"error": "no transcript"})
                 return self.send(200, result)
+            if u.path == "/api/text":
+                path = transcript_of(sid)
+                if agent:
+                    path = subagent_transcript(path, agent, workflow)
+                if not path or not os.path.isfile(path) or not q.get("pos", "").isdigit():
+                    return self.send(404, {"error": "no such message"})
+                try:
+                    return self.send(200, {"texts": transcript.texts(path, int(q["pos"]))})
+                except (OSError, ValueError, IndexError):
+                    return self.send(404, {"error": "no such message"})
             if u.path == "/api/image":
                 path = transcript_of(sid)
                 if agent:

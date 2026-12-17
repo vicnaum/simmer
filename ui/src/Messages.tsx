@@ -1,3 +1,4 @@
+import { get } from './stream'
 import { Edit } from './Edit'
 import { FileChip } from './Outgoing'
 import { type Item, enqueue } from './delivery'
@@ -21,6 +22,48 @@ function image(query: string, im: ImageRef, index: number) {
       data-act="zoom"
       loading={im.j == null ? 'eager' : 'lazy'}
     />
+  )
+}
+const CUT = /\n… \[[\d,]+ more characters\]$/
+
+/** The whole answer as Markdown. A long one reaches the page cut short: the rest comes from the conversation file. */
+async function fullText(text: string, pos: number, query: string) {
+  const cut = text.match(CUT)
+  if (!cut || new URLSearchParams(query).get('sid')?.startsWith('codex:')) return text
+  const head = text.slice(0, cut.index)
+  const { texts } = await get<{ texts: string[] }>('/api/text?' + query + '&pos=' + pos)
+  const whole = texts.find((t) => t.startsWith(head))
+  if (!whole) throw new Error('This answer is no longer in the conversation file.')
+  return whole
+}
+function CopyReply({ text, pos, query }: { text: string; pos: number; query: string }) {
+  const [state, setState] = useState('')
+  async function copy() {
+    setState('Copying…')
+    try {
+      const markdown = fullText(text, pos, query)
+      // Safari's engine only allows writing while the click lasts: hand it the text as a promise.
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write)
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'text/plain': markdown.then((t) => new Blob([t], { type: 'text/plain' })) }),
+        ])
+      else await navigator.clipboard.writeText(await markdown)
+      setState('Copied')
+    } catch (e) {
+      setState('Copy failed: ' + (e instanceof Error ? e.message : String(e)))
+    }
+    setTimeout(() => setState(''), 1500)
+  }
+  return (
+    <button
+      type="button"
+      className={'copy-reply' + (state === 'Copied' ? ' done' : '')}
+      disabled={state === 'Copying…'}
+      data-tip={state.startsWith('Copy failed') ? state : 'Copy this answer as Markdown'}
+      onClick={copy}
+    >
+      {state === 'Copied' ? 'Copied' : 'Copy'}
+    </button>
   )
 }
 function SentFiles({ input, query }: { input: string; query: string }) {
@@ -159,11 +202,12 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
       )
     case 'text':
       return (
-        <div
-          {...attr}
-          className={'msg md' + (final ? ' final' : '')}
-          dangerouslySetInnerHTML={{ __html: md(r.text) }}
-        />
+        <div {...attr} className={'msg md' + (final ? ' final' : '')}>
+          <div className="copy-wrap">
+            <CopyReply text={r.text} pos={r.pos} query={query} />
+          </div>
+          <div dangerouslySetInnerHTML={{ __html: md(r.text) }} />
+        </div>
       )
     case 'peer': {
       const t = r.text || ''

@@ -1243,6 +1243,16 @@ def workflow_agent_tokens(path, revision):
     return task_log(path, child=True).tokens
 
 
+def texts(path, pos):
+    """The complete text blocks of the record at byte offset pos: rows carry at most MAX_TEXT characters."""
+    with open(path, "rb") as f:
+        f.seek(pos)
+        record = json.loads(f.readline())
+    content = (record.get("message") or {}).get("content")
+    return [b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text"] if isinstance(
+        content, list) else [content] if isinstance(content, str) else []
+
+
 def image(path, pos, i, j=None):
     """-> (media_type, bytes) of the i-th content block (an image) of the record at byte offset pos;
     with j, the j-th block inside the i-th block (an image a tool returned, e.g. Read of a screenshot)"""

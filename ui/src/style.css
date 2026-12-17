@@ -817,3 +817,9 @@ button.archgroup { border-top: 1px solid var(--line); }
 .tell-waiting { color: var(--mute); font-size: 13px; padding: 0 2px 8px; white-space: pre-wrap; }
 .edit-ask { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
 .running-row:has(> .running-label + .running-action + .running-time + .agent-stop) { grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr) auto auto; }
+
+/* Copy on an answer: stays at the top of the view while any part of a long answer is on screen. */
+.copy-wrap { position: sticky; top: 32px;   /* below the Tools switch */
+  height: 0; z-index: 1; display: flex; justify-content: flex-end; align-items: flex-start; }
+.copy-reply { font-size: 11px; padding: 2px 8px; margin-right: -4px; opacity: 0; }
+.msg.md:hover .copy-reply, .copy-reply:focus-visible, .copy-reply.done { opacity: 1; }
