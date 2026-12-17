@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import Sparkle
 import WebKit
 
 /// The name from Info.plist, so a second build ("Simmer Trial") names its window and menus correctly.
@@ -84,13 +85,16 @@ final class SimmerWebView: WKWebView {
 }
 
 @MainActor
-final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
+final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate {
     private let webView: SimmerWebView
     private var window: NSWindow!
     private var lastSessionURL: URL
     private var showingOffline = false
     private var retry: DispatchWorkItem?
     private var failures = 0
+    /// Asks GitHub once a day for a newer version (SUFeedURL). A build without that address never asks.
+    private let updater = Bundle.main.infoDictionary?["SUFeedURL"] == nil ? nil
+        : SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
 
     init(homeURL: URL = URL(string: "http://127.0.0.1:8787/")!) {
         webView = SimmerWebView(homeURL: homeURL)
@@ -119,6 +123,7 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         startService()
         watchService()
         loadSession()
+        updater?.startUpdater()
         // TODO: Show notifications and a Dock badge when sessions need attention.
     }
 
@@ -297,6 +302,17 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         loadSession()
     }
 
+    @objc private func toggleDailyCheck(_ sender: NSMenuItem) {
+        updater?.updater.automaticallyChecksForUpdates.toggle()
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleDailyCheck(_:)) {
+            item.state = updater?.updater.automaticallyChecksForUpdates == true ? .on : .off
+        }
+        return true
+    }
+
     private func installMenus() {
         let main = NSMenu()
         func addMenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
@@ -314,8 +330,17 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
             return item
         }
 
-        _ = addMenu(appName, [
-            item("About \(appName)", "orderFrontStandardAboutPanel:"),
+        var updates: [NSMenuItem] = []
+        if let updater {
+            let check = NSMenuItem(title: "Check for Updates…",
+                                   action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
+            check.target = updater
+            let daily = NSMenuItem(title: "Check for Updates Automatically", action: nil, keyEquivalent: "")
+            daily.target = self
+            daily.action = #selector(toggleDailyCheck(_:))
+            updates = [check, daily]
+        }
+        _ = addMenu(appName, [item("About \(appName)", "orderFrontStandardAboutPanel:")] + updates + [
             .separator(),
             item("Hide \(appName)", "hide:", "h"),
             item("Hide Others", "hideOtherApplications:", "h", modifiers: [.command, .option]),

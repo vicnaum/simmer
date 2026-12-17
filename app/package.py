@@ -2,7 +2,10 @@
 """Build the self-contained Simmer.app: interface, server, Python, skills and the background helper. Then sign it,
 pack it into a disk image and have Apple notarize it.
 
-  app/package.py --skills <vics-agent-skills checkout> [--trial] [--notarize]
+  app/package.py --skills <vics-agent-skills checkout> --sparkle <unpacked Sparkle> [--trial] [--notarize]
+
+--notes <release notes.md> also writes appcast.xml, the signed list that installed apps read to find this version.
+Attach it to the GitHub release together with the disk image.
 
 --trial builds "Simmer Trial" with its own identifier, service, port and state, to run next to an installed Simmer."""
 import argparse
@@ -15,6 +18,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 IDENTITY = os.environ.get("SESS_SIGN_IDENTITY", "Developer ID Application")     # a name or SHA-1 in your keychain
+REPOSITORY = "https://github.com/vicnaum/simmer"
+FEED = REPOSITORY + "/releases/latest/download/appcast.xml"
 NOTARY_PROFILE = os.environ.get("SESS_NOTARY_PROFILE", "simmer")     # from `xcrun notarytool store-credentials`
 PYTHON = "3.13"
 SKILLS = ("sess", "agent-chat", "session-stripper")
@@ -69,7 +74,7 @@ def build(app, args, commit, skills_commit):
     info = plistlib.loads((ROOT / "app/Info.plist").read_bytes())
     info.update(CFBundleShortVersionString=args.version, CFBundleVersion=output("git", "-C", ROOT, "rev-list", "--count", commit),
                 LSMinimumSystemVersion="15.0",      # agent-chat needs jq, part of macOS since 15
-                SessService=service, SessCommit=commit, SessSkillsCommit=skills_commit,
+                SessService=service, SessCommit=commit, SessSkillsCommit=skills_commit, SUFeedURL=args.feed,
                 NSAppleEventsUsageDescription="Simmer opens sessions in your terminal and finds the ones already there.")
     agent = {"Label": service, "BundleProgram": "Contents/MacOS/simmer-agent", "RunAtLoad": True,
              # It ends normally only when a checkout already runs sess: then it must stay off.
@@ -88,8 +93,16 @@ def build(app, args, commit, skills_commit):
     resources.mkdir()
     shutil.copyfile(ROOT / "app/Simmer.icns", resources / "Simmer.icns")
     for swift, name in ((("Main.swift", "Simmer.swift"), "Simmer"), (("agent/main.swift",), "simmer-agent")):
-        run("/usr/bin/swiftc", "-O", "-target", "arm64-apple-macosx15.0", *(ROOT / "app" / s for s in swift),
+        sparkle = ("-F", args.sparkle, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker",
+                   "@executable_path/../Frameworks") if name == "Simmer" else ()
+        run("/usr/bin/swiftc", "-O", "-target", "arm64-apple-macosx15.0", *sparkle, *(ROOT / "app" / s for s in swift),
             "-o", contents / "MacOS" / name)
+    framework = contents / "Frameworks/Sparkle.framework"
+    shutil.copytree(args.sparkle / "Sparkle.framework", framework, symlinks=True)
+    for unused in ("XPCServices", "Headers", "PrivateHeaders", "Modules"):      # XPC is for sandboxed apps only
+        (framework / unused).unlink(missing_ok=True)
+        shutil.rmtree(framework / "Versions/B" / unused, ignore_errors=True)
+    shutil.copyfile(args.sparkle / "LICENSE", resources / "Sparkle-LICENSE.txt")
 
     copy_python(resources / "python")
     copy_git(ROOT, commit, "server", resources)
@@ -134,6 +147,9 @@ def sign(app, entitlements):
     flags = ["--force", "--timestamp", "--options", "runtime", "--sign", IDENTITY]
     inner = [p for p in (app / "Contents/Resources").rglob("*") if p.is_file() and not p.is_symlink() and is_program(p)]
     run("/usr/bin/codesign", *flags, *inner, capture_output=True)
+    framework = app / "Contents/Frameworks/Sparkle.framework"
+    for part in ("Versions/B/Autoupdate", "Versions/B/Updater.app", ""):
+        run("/usr/bin/codesign", *flags, framework / part, capture_output=True)
     run("/usr/bin/codesign", *flags, "--entitlements", entitlements, app / "Contents/MacOS/simmer-agent", capture_output=True)
     run("/usr/bin/codesign", *flags, "--entitlements", entitlements, app, capture_output=True)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
@@ -167,10 +183,24 @@ def notarize(path):
     run("xcrun", "stapler", "staple", path)
 
 
+def appcast(dmg, args):
+    """Signed with the update key in the keychain. Installed apps refuse a list or an update signed with another one."""
+    with tempfile.TemporaryDirectory() as folder:
+        shutil.copyfile(dmg, Path(folder) / dmg.name)
+        shutil.copyfile(args.notes, Path(folder) / (dmg.stem + ".md"))
+        run(args.sparkle / "bin/generate_appcast", "--account", "simmer", "--embed-release-notes", "--link", REPOSITORY,
+            "--download-url-prefix", args.download_prefix or f"{REPOSITORY}/releases/download/v{args.version}/", folder)
+        shutil.copyfile(Path(folder) / "appcast.xml", args.output / "appcast.xml")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--skills", type=Path, required=True)
     parser.add_argument("--skills-commit", default="HEAD")
+    parser.add_argument("--sparkle", type=Path, required=True, help="the unpacked Sparkle release (see README)")
+    parser.add_argument("--notes", type=Path, help="release notes in Markdown: also write appcast.xml")
+    parser.add_argument("--feed", default=FEED, help="where this build looks for updates")
+    parser.add_argument("--download-prefix", help="where appcast.xml says the disk image is (default: the GitHub release)")
     parser.add_argument("--version", default="0.1.0")
     parser.add_argument("--trial", action="store_true")
     parser.add_argument("--notarize", action="store_true")
@@ -192,6 +222,8 @@ def main():
     run("/usr/bin/codesign", "--timestamp", "--sign", IDENTITY, dmg)
     if args.notarize:
         notarize(dmg)
+    if args.notes:
+        appcast(dmg, args)      # after stapling, which changes the file
     size = os.path.getsize(dmg) / 1e6
     print(f"{dmg} ({size:.0f} MB), simmer {commit[:7]}, skills {skills_commit[:7]}")
 
