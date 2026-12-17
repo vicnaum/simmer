@@ -19,7 +19,7 @@ async function run($: any, c: any): Promise<unknown> {
     case 'send': {
       // Only what the user wrote in sess comes this way, so it is sent as their own words.
       if (turn && !c.now) return { busy: true }
-      const sent = $.prompt.submit({ text: c.text, asUser: true, ...(c.now ? { wait: false } : {}) })
+      const sent = $.prompt.submit({ text: c.text, asUser: true, ...(c.now || c.ended ? { wait: false } : {}) })
       // Mid-turn it resolves only when Claude reads it: sess checks the transcript for that.
       if (c.now && turn) { void sent.catch(() => undefined); return { queued: true } }
       const r = await sent

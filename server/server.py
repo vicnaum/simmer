@@ -1854,11 +1854,14 @@ def send_through_mod(sid, job, text, images, before_send, allow_busy):
     text = driver.sanitize(text or "")
     if not mod_bridge.can_send(text, images) or not mod_bridge.connected(sid):
         return None
-    driver._check_not_waiting(sid, job)
+    rec = driver._check_not_waiting(sid, job)
+    # allow_busy has two meanings. Mid-turn only when the user asked for it ("Send now"). When the last turn has ended
+    # and just background work runs, it must start a turn of its own; if the mod says the turn isn't quite over, wait.
+    ended = allow_busy and at_prompt(sid, rec)
     offset = driver.transcript_end(before_send())
     r = {"submitted": True, "sent_at": time.time(), "through": "mod"}
     try:
-        answer = mod_bridge.call(sid, "send", text=text, now=allow_busy)
+        answer = mod_bridge.call(sid, "send", text=text, now=allow_busy and not ended, ended=ended)
     except mod_bridge.NotSent:
         return None
     except mod_bridge.Unanswered:

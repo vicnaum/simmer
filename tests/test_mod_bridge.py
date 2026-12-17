@@ -122,7 +122,7 @@ class RoutingTests(unittest.TestCase):
 
     def send(self, outcome, text="hello"):
         with patch.object(mod_bridge, "connected", return_value=True), \
-                patch.object(driver, "_check_not_waiting"), \
+                patch.object(driver, "_check_not_waiting", return_value={"status": "idle"}), \
                 patch.object(mod_bridge, "call", side_effect=outcome if isinstance(outcome, type) else None,
                              return_value=outcome):
             return server.send_through_mod("s", "j", text, [], lambda: None, False)
