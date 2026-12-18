@@ -2100,6 +2100,32 @@ class RewoundTranscriptTest(unittest.TestCase):
                     before = page["start"]
             self.assertEqual(pages, full["rows"])
 
+    def test_message_claude_names_as_taken_back_is_hidden_even_after_bookkeeping_records(self):
+        # Claude 2.1.352, Esc right after sending: the rewind leaf is the previous answer, and its stop-hook and
+        # turn-duration records lie between that answer and the taken-back message.
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, "taken-back.jsonl")
+            self.append(path, [
+                self.user("u1", None, "good morning"),
+                self.assistant("a1", "u1", "morning news"),
+                {"type": "system", "subtype": "stop_hook_summary", "uuid": "s1", "parentUuid": "a1"},
+                {"type": "system", "subtype": "turn_duration", "uuid": "s2", "parentUuid": "s1"},
+                self.user("u2", "s2", "any news on PGO optimization"),
+                {"type": "attachment", "uuid": "at1", "parentUuid": "u2", "attachment": {}},
+                {"type": "last-prompt", "lastPrompt": "any news on PGO optimization", "leafUuid": "at1"},
+            ])
+            before = transcript.read_window(path, limit=50)
+            self.assertEqual([r.get("text") for r in before["rows"] if r["k"] in ("prompt", "text")],
+                             ["good morning", "morning news", "any news on PGO optimization"])
+            self.append(path, [{"type": "last-prompt", "lastPrompt": "any news on PGO optimization", "leafUuid": "a1",
+                                "explicit": True, "rewound": True, "cutUuid": "u2"}])
+            update = transcript.read_window(path, after=before["end"], limit=50)
+            self.assertTrue(update["replace"])
+            self.assertEqual([r.get("text") for r in update["rows"] if r["k"] in ("prompt", "text")],
+                             ["good morning", "morning news"])
+            self.assertEqual([r.get("text") for r in transcript.read_window(path, limit=50)["rows"]
+                              if r["k"] in ("prompt", "text")], ["good morning", "morning news"])
+
     def test_new_rewind_signature_forces_poll_to_replace_old_branch(self):
         with tempfile.TemporaryDirectory() as temp:
             path = os.path.join(temp, "rewound.jsonl")

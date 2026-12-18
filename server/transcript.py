@@ -480,6 +480,7 @@ def _build_active_chain(path, key, leaf_override=None):
     dev, ino, size, mtime_ns = key
     parents = {}
     prompts = set()
+    cuts = set()            # messages Claude names as taken back (Esc before an answer, a rewind)
     leaf = None
     with open(path, "rb") as f:
         st = os.fstat(f.fileno())
@@ -498,6 +499,8 @@ def _build_active_chain(path, key, leaf_override=None):
                     prompts.add(uuid)
             if record.get("type") == "last-prompt" and isinstance(record.get("leafUuid"), str):
                 leaf, prompt_idx = record["leafUuid"], idx
+                if record.get("rewound") is True and isinstance(record.get("cutUuid"), str):
+                    cuts.add(record["cutUuid"])
     leaf = leaf_override or _choose_leaf(last_uuid, last_idx, leaf, prompt_idx, parents)
     if leaf not in parents:
         return None, leaf
@@ -527,6 +530,22 @@ def _build_active_chain(path, key, leaf_override=None):
         for n in path_up:
             verdict[n] = is_dead
     dropped = {n for n, d in verdict.items() if d}
+    # Claude names the message it took back. Its rewind leaf can be the previous answer, with its own bookkeeping
+    # (stop hook, turn duration) between that answer and the message: that branch doesn't start with a prompt,
+    # so the test above keeps it. The named message and everything after it are gone all the same.
+    for start in parents if cuts - active else ():
+        if start in active or start in dropped:
+            continue
+        path_up, node = [], start
+        while isinstance(node, str) and node in parents and node not in active and node not in dropped:
+            path_up.append(node)
+            if node in cuts:
+                dropped.update(path_up)
+                break
+            node = parents[node]
+        else:
+            if isinstance(node, str) and node in dropped:
+                dropped.update(path_up)
 
     dead = set()
     owner = None
