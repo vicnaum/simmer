@@ -7,6 +7,7 @@ import { Settings } from './Settings'
 import { Dialogs } from './Dialogs'
 import { PlanCard } from './PlanCard'
 import { Composer, SendButtons } from './Composer'
+import { EditBar } from './EditMode'
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from './store'
@@ -210,6 +211,7 @@ export function Dock({ s }: { s?: Session }) {
         ))}
         {s && setup && !live && <DistillSetup s={s} />}
         {s && live && <DistillLive key={live.id} s={s} live={live} place="dock" />}
+        {s && <EditBar s={s} />}
         {s && !live && !starting && <Composer s={s} />}
         {s ? (
           <div className="dock-section" id="dock-trailing">

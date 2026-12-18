@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache, wraps
 import glob
+import hashlib
 import hmac
 import inspect
 from itertools import islice
@@ -4560,6 +4561,157 @@ def api_codex_release(body):
     return {"ok": True, "released": BRIDGE.close(tid)}   # archive+unarchive: the only way the daemon unloads
 
 
+EDITS = os.path.join(actions.SESS, "edits")      # the conversation as it was before an edit, for Undo
+
+
+def _edit_backups(sid):
+    folder = os.path.join(EDITS, re.sub(r"[^A-Za-z0-9_.-]", "_", sid))
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def _rewrite_in_place(path, data, first, expected_size):
+    """Write the changed tail into the same file: the running Claude keeps appending to it."""
+    with open(path, "r+b") as f:
+        if os.fstat(f.fileno()).st_size != expected_size:
+            raise ValueError("the conversation went on meanwhile: nothing was changed. Try again")
+        f.seek(first)
+        f.write(data[first:])
+        f.truncate()
+    transcript.forget(path)
+
+
+def _ready_for_edit(sid):
+    """-> the running background record, or None when the session is closed. Raises when it can't be edited now."""
+    if not sid or sid.startswith("codex:"):
+        raise ValueError("editing messages works for Claude sessions")
+    if any(i.get("state") in ("queued", "sending", "handed", "unconfirmed") and not i.get("finished_at")
+           for i in outbox.load().get(sid, [])):
+        raise ValueError("a message is still on its way: wait until it arrives, then edit")
+    rec = driver.registry_record(sid)
+    if not rec:
+        return None
+    if rec.get("kind") != "bg" or not rec.get("jobId"):
+        raise ValueError("a session in a terminal can't be edited: move it to the background first")
+    if session_dialog(sid) or rec.get("status") == "waiting":
+        raise ValueError("answer the open question first")
+    if rec.get("status") != "idle" or mod_bridge.turn_running(sid):
+        raise ValueError("Claude is still working: edit once it's idle")
+    if scan(transcript_of(sid), rec.get("_proc_start") or 0).get("pending"):
+        raise ValueError("something still runs in the background: edit once it has finished")
+    return rec
+
+
+def _apply_file(sid, path, rec, data, first, expected_size):
+    """Write it and make Claude use it: reload through the mod, or close and wake, or nothing for a closed one."""
+    if rec and mod_bridge.connected(sid):
+        _rewrite_in_place(path, data, first, expected_size)
+        try:
+            answer = mod_bridge.call(sid, "reload", timeout=20)
+        except (mod_bridge.NotSent, mod_bridge.Unanswered) as e:
+            answer = {"skip": str(e) or "no answer"}
+        if not answer.get("reloaded"):
+            raise ValueError("Claude didn't take the edited conversation: " + (answer.get("skip") or "no answer"))
+        return "reloaded"
+    if rec:
+        actions.stop(rec["jobId"])
+        end = time.monotonic() + 30
+        while driver.registry_record(sid) and time.monotonic() < end:
+            time.sleep(0.25)
+        _rewrite_in_place(path, data, first, expected_size)
+        launch = resume_claude(sid, path, scan(path, 0), same_session=True)
+        if launch["sid"] != sid:
+            raise ValueError("Claude started a copy instead of the same session: nothing was changed")
+        return "woken"
+    _rewrite_in_place(path, data, first, expected_size)
+    return "closed"
+
+
+@locked_session
+def api_edit_messages(body):
+    """Correct earlier messages in place, keeping everything after them. The cache stays valid up to the first one."""
+    sid, edits = body.get("sid", ""), body.get("edits")
+    if not isinstance(edits, list) or not edits or not all(
+            isinstance(e, dict) and type(e.get("pos")) is int and isinstance(e.get("old"), str)
+            and isinstance(e.get("new"), str) and e["new"].strip() for e in edits):
+        raise ValueError("nothing to change")
+    rec = _ready_for_edit(sid)
+    path = transcript_of(sid)
+    with open(path, "rb") as f:
+        original = f.read()
+    data, first = transcript.edited(original, [(e["pos"], e["old"], e["new"]) for e in edits])
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = os.path.join(_edit_backups(sid), stamp + ".jsonl")
+    with open(backup, "wb") as f:
+        f.write(original)
+    for old in sorted(glob.glob(os.path.join(_edit_backups(sid), "*.jsonl")))[:-5]:
+        os.unlink(old)
+    try:
+        how = _apply_file(sid, path, rec, data, first, len(original))
+    except Exception:
+        try:
+            with open(path, "rb") as f:
+                now = f.read()
+            if now[:len(data)] == data:     # still ours: put the original back
+                _rewrite_in_place(path, original + now[len(data):], 0, len(now))
+        finally:
+            raise
+    actions.atomic_json(backup[:-6] + ".json", {"size": len(data), "first": first, "count": len(edits),
+                                               "sha": hashlib.sha256(data).hexdigest()})
+    _live_cache["at"] = 0
+    actions.DIALOGS.bump()
+    return {"edited": len(edits), "how": how, "undo": stamp}
+
+
+@locked_session
+def api_edit_undo(body):
+    sid, stamp = body.get("sid", ""), body.get("undo", "")
+    if not re.fullmatch(r"\d{8}-\d{6}", stamp or ""):
+        raise ValueError("nothing to undo")
+    backup = os.path.join(_edit_backups(sid), stamp + ".jsonl")
+    try:
+        with open(backup[:-6] + ".json") as f:
+            meta = json.load(f)
+        with open(backup, "rb") as f:
+            original = f.read()
+    except (OSError, ValueError):
+        raise ValueError("that edit can't be undone any more") from None
+    rec = _ready_for_edit(sid)
+    path = transcript_of(sid)
+    with open(path, "rb") as f:
+        now = f.read()
+    size = meta["size"]
+    # Reloading appends Claude's own bookkeeping (title, mode): keep that. A new message means it went on.
+    tail = [json.loads(line) for line in now[size:].splitlines() if line.strip()]
+    if (len(now) < size or hashlib.sha256(now[:size]).hexdigest() != meta.get("sha")
+            or any(r.get("type") in ("user", "assistant") for r in tail)):
+        raise ValueError("the conversation went on since the edit: undoing it now would lose that")
+    how = _apply_file(sid, path, rec, original + now[size:], min(meta["first"], len(original)), len(now))
+    os.unlink(backup[:-6] + ".json")
+    _live_cache["at"] = 0
+    actions.DIALOGS.bump()
+    return {"undone": True, "how": how}
+
+
+def api_edit_price(sid, pos):
+    """What applying edits from this message on costs: the part up to Claude's last saved cache point before it
+    is read from the cache, the rest written again; nothing but the system prompt when that point is out of reach."""
+    path = transcript_of(sid)
+    if not path:
+        raise ValueError("no transcript for that session")
+    rec = driver.registry_record(sid)
+    f = scan(path, (rec or {}).get("_proc_start") or 0)
+    point, before, at = transcript.cache_point(path, pos)
+    steps = transcript.steps_after(path, point) if point is not None else 0
+    reach = point is not None and steps <= 18     # the cache looks back about 20 steps for that point
+    pin, prd = SKILLS.prices(f["model"]) if SKILLS else (0, 0)
+    total = f["ctx"]
+    before = min(before, total) if reach else 0
+    return {"tokens": total, "before": before, "after": total - before, "at": at, "steps": steps, "reach": reach,
+            "warm": round(((total - before) * pin * 2 + before * prd) / 1e6, 4),
+            "cold": round(total * pin * 2 / 1e6, 4)}
+
+
 def api_key(body):
     sid = body.get("sid", "")
     if body.get("key") != "esc":
@@ -4907,6 +5059,10 @@ class Handler(BaseHTTPRequestHandler):
                 if result is None:
                     return self.send(404, {"error": "no transcript"})
                 return self.send(200, result)
+            if u.path == "/api/edit-price":
+                if not q.get("pos", "").isdigit():
+                    return self.send(400, {"error": "no message"})
+                return self.send(200, api_edit_price(sid, int(q["pos"])))
             if u.path == "/api/text":
                 path = transcript_of(sid)
                 if agent:
@@ -5004,6 +5160,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_screen_answer(body))
             if u.path == "/api/key":
                 return self.send(200, api_key(body))
+            if u.path == "/api/edit-messages":
+                return self.send(200, api_edit_messages(body))
+            if u.path == "/api/edit-undo":
+                return self.send(200, api_edit_undo(body))
             if u.path == "/api/resume":
                 return self.send(200, api_resume(body))
             if u.path == "/api/trust-workspace":

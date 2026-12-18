@@ -2199,3 +2199,38 @@ class ChosenParentTests(unittest.TestCase):
         rows = self.rows()
         server.link_relations(rows, {"a": {"parent": "lead", "role": "session"}}, {}, {})
         self.assertEqual((rows[1]["role"], rows[1]["parent"]), ("session", "lead"))
+
+
+class EditMessagesTest(unittest.TestCase):
+    def test_edits_change_only_that_text_and_keep_every_other_byte(self):
+        lines = [
+            {"type": "user", "uuid": "u1", "message": {"role": "user", "content": "my mother is Anna"}},
+            {"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "", "signature": "sig"},
+                {"type": "text", "text": "Your grandma Anna, ż"}], "usage": {"input_tokens": 2,
+                "cache_read_input_tokens": 900, "cache_creation_input_tokens": 100}}},
+            {"type": "user", "uuid": "u2", "message": {"role": "user", "content": "ok"}},
+        ]
+        data = ("\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in lines) + "\n").encode()
+        pos = data.index(b'{"type":"assistant"')
+        new, first = transcript.edited(data, [(pos, "Your grandma Anna, ż", "Your mom Anna, ż")])
+        self.assertEqual(first, pos)
+        self.assertEqual(new, data.replace("grandma".encode(), b"mom"))
+        self.assertIn(b'"signature":"sig"', new)
+        with self.assertRaisesRegex(ValueError, "changed since"):
+            transcript.edited(data, [(pos, "something else", "x")])
+        with self.assertRaisesRegex(ValueError, "moved"):
+            transcript.edited(data, [(pos + 3, "Your grandma Anna, ż", "x")])
+        more = data + (json.dumps({"type": "assistant", "uuid": "a2", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "noted"}], "usage": {"input_tokens": 1, "cache_read_input_tokens": 1500,
+            "cache_creation_input_tokens": 9}}}, separators=(",", ":")) + "\n").encode()
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, "c.jsonl")
+            with open(path, "wb") as f:
+                f.write(more)
+            # Claude saves cache points after prompts and tool results; the first prompt gets none of its own.
+            self.assertEqual(transcript.cache_point(path, pos)[:2], (None, 0))
+            second = more.index(b'{"type":"user","uuid":"u2"')
+            answer = more.index(b'{"type":"assistant","uuid":"a2"')
+            self.assertEqual(transcript.cache_point(path, answer)[:2], (second, 1510))
+            self.assertEqual(transcript.cache_point(path, second)[:2], (None, 0))      # before it: the first prompt

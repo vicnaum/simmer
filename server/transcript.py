@@ -706,6 +706,8 @@ def read_window(path, before=None, after=None, limit=250, *, sidechain=False, th
     with open(path, "rb") as f:
         st = os.fstat(f.fileno())
         generation = f"{st.st_dev}:{st.st_ino}:{getattr(st, 'st_birthtime', 0)}"
+        if _rewrites.get(path):
+            generation += f":edit-{_rewrites[path]}"
         chain = _active_chain(path, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
         dead = chain.dead if chain else frozenset()
         if chain:
@@ -1270,6 +1272,123 @@ def texts(path, pos):
     content = (record.get("message") or {}).get("content")
     return [b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text"] if isinstance(
         content, list) else [content] if isinstance(content, str) else []
+
+
+_rewrites = {}       # path -> how often sess rewrote it in place: open pages reload the whole conversation
+
+
+def forget(path):
+    """The file was rewritten, not appended to: drop what was read from it incrementally."""
+    _rewrites[path] = _rewrites.get(path, 0) + 1
+    with _active_chains_lock:
+        _active_chains.pop(path, None)
+    with _task_logs_lock:
+        for cache_id in [c for c in _task_logs if path in (c if isinstance(c, tuple) else (c,))]:
+            _task_logs.pop(cache_id, None)
+
+
+def edited(data, edits):
+    """The file's bytes with these texts replaced: [(pos, old, new)], pos a record's byte offset as rows give it,
+    old the whole current text of one of its text parts (a prompt, or a text block of an answer). Only that text
+    changes; every other byte stays. -> (new bytes, offset of the first change). Raises ValueError when a record
+    isn't there or no longer says `old`."""
+    out, cursor, first = [], 0, None
+    for pos, old, new in sorted(edits, key=lambda e: e[0]):
+        if pos < cursor or pos >= len(data) or (pos and data[pos - 1:pos] != b"\n"):
+            raise ValueError("a message moved: refresh the conversation and edit again")
+        end = data.find(b"\n", pos)
+        end = len(data) if end < 0 else end
+        record = json.loads(data[pos:end])
+        message = record.get("message") or {}
+        content = message.get("content")
+        if record.get("type") not in ("user", "assistant") or record.get("isSidechain"):
+            raise ValueError("only your messages and Claude's answers can be edited")
+        if isinstance(content, str) and content == old:
+            message["content"] = new
+        else:
+            block = next((b for b in content if isinstance(b, dict) and b.get("type") == "text"
+                          and b.get("text") == old), None) if isinstance(content, list) else None
+            if block is None:
+                raise ValueError("a message changed since you opened it: refresh the conversation and edit again")
+            block["text"] = new
+        out += [data[cursor:pos], json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()]
+        cursor = end
+        first = pos if first is None else first
+    out.append(data[cursor:])
+    return b"".join(out), first
+
+
+def cache_point(path, pos):
+    """Where the cache can still be read up to, for an edit at the record at pos: Claude saves a point at the end
+    of each request it sends, that is after a prompt or a tool result. The first prompt of a conversation gets
+    none of its own (only the system prompt before it). -> (offset of that record or None, tokens up to it,
+    when it was written)."""
+    point = None
+    users = 0
+    with open(path, "rb") as f:
+        offset = 0
+        for line in f:
+            here, offset = offset, offset + len(line)
+            if here >= pos:
+                break
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if record.get("type") != "user" or record.get("isSidechain") or record.get("isMeta"):
+                continue
+            content = (record.get("message") or {}).get("content")
+            if human_input(record) or (isinstance(content, list) and any(
+                    isinstance(b, dict) and b.get("type") == "tool_result" for b in content)):
+                users += 1
+                point = here
+        if point is None or users < 2 and human_input_at(path, point):
+            return None, 0, None
+        f.seek(point)
+        when = None
+        for line in f:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            when = when or record.get("timestamp")
+            usage = (record.get("message") or {}).get("usage")
+            if record.get("type") == "assistant" and not record.get("isSidechain") and usage:
+                return point, sum(usage.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens",
+                                                              "cache_creation_input_tokens")), when
+    return None, 0, None
+
+
+def human_input_at(path, pos):
+    with open(path, "rb") as f:
+        f.seek(pos)
+        try:
+            return bool(human_input(json.loads(f.readline())))
+        except ValueError:
+            return False
+
+
+def steps_after(path, pos):
+    """About how many of the API's cache positions lie from the record at pos to the end. The cache looks back at
+    most 20 of them for an earlier saved point; runs of tool calls, and of tool results, count as one."""
+    steps, last = 0, None
+    with open(path, "rb") as f:
+        f.seek(pos)
+        for line in f:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if record.get("isSidechain") or record.get("type") not in ("user", "assistant", "attachment"):
+                continue
+            content = (record.get("message") or {}).get("content")
+            blocks = content if isinstance(content, list) else [content]
+            for block in blocks:
+                kind = block.get("type") if isinstance(block, dict) else "text"
+                if kind in ("tool_use", "tool_result") and kind == last:
+                    continue
+                steps, last = steps + 1, kind
+    return steps
 
 
 def image(path, pos, i, j=None):

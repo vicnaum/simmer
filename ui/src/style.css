@@ -823,3 +823,18 @@ button.archgroup { border-top: 1px solid var(--line); }
   height: 0; z-index: 1; display: flex; justify-content: flex-end; align-items: flex-start; }
 .copy-reply { font-size: 11px; padding: 2px 8px; margin-right: -4px; opacity: 0; }
 .msg.md:hover .copy-reply, .copy-reply:focus-visible, .copy-reply.done { opacity: 1; }
+
+/* Edit mode: correct earlier messages, keep everything after them. Yellow like Smart distill: a different mode. */
+.edit-bar { background: var(--hl); border: 1px solid var(--hl-line); border-radius: 12px; padding: 9px 13px; margin-bottom: 10px;
+  display: grid; gap: 6px; font-size: 13px; }
+.edit-bar .edit-price { color: var(--mute); }
+.edit-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.editable { border-left: 3px solid var(--hl-line); padding-left: 8px; margin-left: -11px; }
+.editable.changed { border-left-color: var(--warm); background: var(--hl); border-radius: 0 8px 8px 0; }
+.edit-row-actions { display: flex; gap: 6px; align-items: baseline; justify-content: flex-end; margin: 2px 0 8px; font-size: 12px; }
+.edit-row-actions button { font-size: 11px; padding: 1px 8px; }
+.edit-tag { color: var(--side-warm-text); font-size: 11px; }
+.edit-error { color: var(--bad); font-size: 12px; }
+.edit-box { display: grid; gap: 6px; margin: 6px 0 10px; }
+.edit-box textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; line-height: 1.45; padding: 8px 10px;
+  border: 1px solid var(--hl-line); border-radius: 8px; background: var(--bg); color: inherit; resize: vertical; }

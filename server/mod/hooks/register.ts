@@ -54,6 +54,13 @@ async function run($: any, c: any): Promise<unknown> {
       const r = await $.session.load({ id, messages: rows.slice(0, at) })
       return { rewound: r.skip === undefined }
     }
+    case 'reload': {
+      // The conversation file was edited (an earlier message corrected): bind the running session to it again.
+      // A running Claude keeps the conversation in memory and never sees a change to its file otherwise.
+      if (turn) return { reloaded: false, skip: 'a turn is running' }
+      const r = await $.session.load({ id: await $.session.id() })
+      return { reloaded: r.skip === undefined, skip: r.skip }
+    }
     case 'stop-task': {
       const r = await $.tool.call({ tool: 'TaskStop', task_id: c.id }) // a subagent or a background command
       if (r.deny !== undefined || r.isError) return { refused: r.deny ?? r.text }

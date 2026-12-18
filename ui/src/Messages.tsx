@@ -1,4 +1,5 @@
 import { get } from './stream'
+import { Editable } from './EditMode'
 import { Edit } from './Edit'
 import { FileChip } from './Outgoing'
 import { type Item, enqueue } from './delivery'
@@ -65,6 +66,12 @@ function CopyReply({ text, pos, query }: { text: string; pos: number; query: str
       {state === 'Copied' ? 'Copied' : 'Copy'}
     </button>
   )
+}
+/** The session whose own messages these are: subagents' conversations can't be edited. */
+function editable(query: string) {
+  const q = new URLSearchParams(query)
+  const sid = q.get('sid')
+  return sid && !sid.startsWith('codex:') && !q.get('agent') ? sid : undefined
 }
 function SentFiles({ input, query }: { input: string; query: string }) {
   const token = useStore((s) => s.token)
@@ -177,14 +184,14 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
     }
     case 'prompt':
       const files = item?.attachments.filter((a) => a.kind === 'file') || []
-      return (
+      const prompt = (text: string, changed: boolean) => (
         <div {...attr} className="msg prompt">
           <div className="bubble">
             <div
               style={{ display: 'contents' }}
               dangerouslySetInnerHTML={{
                 __html: renderPromptText(
-                  files.length ? item!.text : r.text.replace(/\[Image #\d+\]\s*/g, ''),
+                  files.length && !changed ? item!.text : text.replace(/\[Image #\d+\]\s*/g, ''),
                 ),
               }}
             />
@@ -200,15 +207,26 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
           </div>
         </div>
       )
-    case 'text':
-      return (
+      return editable(query) ? (
+        <Editable sid={editable(query)!} pos={r.pos} kind="prompt" text={r.text} query={query} show={prompt} />
+      ) : (
+        prompt(r.text, false)
+      )
+    case 'text': {
+      const answer = (text: string) => (
         <div {...attr} className={'msg md' + (final ? ' final' : '')}>
           <div className="copy-wrap">
-            <CopyReply text={r.text} pos={r.pos} query={query} />
+            <CopyReply text={text} pos={r.pos} query={query} />
           </div>
-          <div dangerouslySetInnerHTML={{ __html: md(r.text) }} />
+          <div dangerouslySetInnerHTML={{ __html: md(text) }} />
         </div>
       )
+      return editable(query) ? (
+        <Editable sid={editable(query)!} pos={r.pos} kind="text" text={r.text} query={query} show={answer} />
+      ) : (
+        answer(r.text)
+      )
+    }
     case 'peer': {
       const t = r.text || ''
       const from = (t.match(/from="([^"]+)"/) || t.match(/\]\s*([a-z0-9][a-z0-9_-]*)\s*(?:→ you)?:/) || [])[1]
