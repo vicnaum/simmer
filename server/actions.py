@@ -561,6 +561,12 @@ def write_hooks_settings():
     }}
     for event, entry in chat_hooks().items():
         settings["hooks"].setdefault(event, []).append(entry)
+    import mod_bridge
+
+    # Every session Simmer starts loads this file, also when Claude's own service restarts it with the options it
+    # saved (after a Claude update). --plugin-dir doesn't survive that; this setting does, so the mod stays.
+    if os.path.isfile(os.path.join(mod_bridge.HERE, "mod", "hooks", "register.ts")):
+        settings["env"] = {"CLAUDE_CODE_PLUGIN_DIRS": mod_bridge.MOD}
     os.makedirs(SESS, exist_ok=True)
     atomic_json(HOOKS_SETTINGS, settings, indent=1)
 

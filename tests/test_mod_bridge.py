@@ -424,3 +424,16 @@ class OriginTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettingsFileTests(unittest.TestCase):
+    def test_sess_settings_file_loads_the_mod_so_it_survives_claude_restarting_a_session(self):
+        import actions
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(actions, "SESS", temp), patch.object(actions, "HOOKS_SETTINGS", os.path.join(temp, "h.json")), \
+                patch.object(mod_bridge, "MOD", os.path.join(temp, "mod")):
+            actions.write_hooks_settings()
+            with open(actions.HOOKS_SETTINGS) as f:
+                settings = json.load(f)
+        self.assertEqual(settings["env"], {"CLAUDE_CODE_PLUGIN_DIRS": os.path.join(temp, "mod")})
+        self.assertIn("PermissionRequest", settings["hooks"])

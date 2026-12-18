@@ -52,6 +52,8 @@ whether sessions may start workers. If you have many old sessions, the first sta
   messages into Claude's input box and presses Enter there, stops a turn, a subagent or a command at once, writes to
   subagents, and goes back to earlier messages. The mod only talks to Simmer on your Mac. To wake a
   closed background session with it, Simmer adds the mod to the options Claude saved for that session.
+  Simmer's own settings file, which every session it starts uses, also names the mod, so a session keeps it
+  when Claude restarts it on its own, for example after an update.
 
 Your `~/.claude/settings.json` is never edited to set Simmer up. Changing the model or effort of a session can save
 Claude's own default there, the same as in the terminal.
