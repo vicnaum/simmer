@@ -280,7 +280,7 @@ export function Quote({ sid }: { sid: string }) {
           .closest('.msg.prompt .bubble,.msg.md,.tools .tool,.tool-detail pre,.command-output')
           ?.closest('.conv')
     }
-    function selection(e?: Event) {
+    function selection() {
       const sel = document.getSelection()
       if (
         !sel?.rangeCount ||
@@ -294,13 +294,13 @@ export function Quote({ sid }: { sid: string }) {
       }
       const text = sel.toString()
       if (!text.trim()) return
+      // Never on the right-click itself: that keeps the browser's own menu (Copy, Copy Link, Look Up).
+      // A right-click on a Mac also selects the word under the pointer, so the button shows above it as usual.
       const rect = sel.getRangeAt(0).getBoundingClientRect()
-      const context = e instanceof MouseEvent && e.type === 'contextmenu'
-      if (context) e.preventDefault()
       set({
         text,
-        x: Math.max(4, Math.min(innerWidth - 88, context ? e.clientX : rect.right - 36)),
-        y: Math.max(4, Math.min(innerHeight - 36, context ? e.clientY : rect.top - 32)),
+        x: Math.max(4, Math.min(innerWidth - 88, rect.right - 36)),
+        y: Math.max(4, Math.min(innerHeight - 36, rect.top - 32)),
       })
     }
     const hide = () => set(undefined)
