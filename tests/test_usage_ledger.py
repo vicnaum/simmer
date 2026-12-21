@@ -64,6 +64,21 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual([(r.id, r.tokens.input) for r in data.requests],
                          [("a", 777), ("b", 10), ("c", 0), ("d", 3)])
 
+    def test_same_output_does_not_swap_receipts(self):
+        normal = {"input_tokens": 2, "cache_read_input_tokens": 456, "output_tokens": 123}
+        cold = {"input_tokens": 8888, "output_tokens": 123}
+        append(self.path, assistant(10, "a", usage=normal), assistant(14, "b", usage=cold),
+               assistant(19, "c", usage=cold))
+        self.load()
+        with Ledger(self.claude, self.codex, self.sess) as ledger:
+            for ts, read in ((10.01, 999), (10.02, 456), (14.1, 567), (19.1, 678)):
+                ledger.conn.execute("""INSERT INTO api_requests
+                    (receipt,ts,session_id,entrypoint,model,body_bytes,response_usage)
+                    VALUES (?,?,'main','cli','claude-opus-5-5',1,?)""",
+                    (str(ts), ts, json.dumps(dict(normal, cache_read_input_tokens=read))))
+            data = ledger.read(0, 70)
+        self.assertEqual([r.tokens.cache_read for r in data.requests], [456, 567, 678])
+
     def test_api_receipts_correct_cached_costs_and_unknown_placeholder_input(self):
         placeholder = {"input_tokens": 143775, "cache_read_input_tokens": 0,
                        "cache_creation_input_tokens": 0, "output_tokens": 8}

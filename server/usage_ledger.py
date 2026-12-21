@@ -671,18 +671,23 @@ def _correct_claude(candidates, api):
             elif t.input:
                 repeated[t.input] += 1
             key = session.split("/", 1)[0], model, side, t.output
-            near = [(abs(ts - r.ts), ts, tokens) for ts, tokens in api.get(key, ())
+            # Parallel agents can finish milliseconds apart. Prefer full
+            # usage agreement. For serial calls, distinguish a single
+            # immediate response from others several seconds away.
+            near = [(ts, tokens) for ts, tokens in api.get(key, ())
                     if abs(ts - r.ts) <= (2 if side else 15)]
-            near.sort(key=lambda item: item[0])
-            if near and (len(near) == 1 or near[0][0] < near[1][0]):
-                distance, ts, tokens = near[0]
-                matches[key, ts].append((distance, i, tokens))
+            exact = [item for item in near if item[1] == t]
+            immediate = [item for item in near if not side and abs(item[0] - r.ts) <= 1]
+            choices = exact or immediate or near
+            if len(choices) == 1:
+                ts, tokens = choices[0]
+                matches[key, ts].append((tokens == t, i, tokens))
         resolved = set()
         for options in matches.values():
-            options.sort(key=lambda item: item[0])
-            if len(options) > 1 and options[0][0] == options[1][0]:
+            preferred = [option for option in options if option[0]] or options
+            if len(preferred) != 1:
                 continue
-            _, i, tokens = options[0]
+            _, i, tokens = preferred[0]
             obs = group[i]
             obs.request = replace(obs.request, tokens=tokens)
             obs.has_usage = True
