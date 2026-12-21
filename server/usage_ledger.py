@@ -651,7 +651,18 @@ def _api_usage(conn, sessions):
     return result
 
 
-def _correct_claude(candidates, api):
+def _single_agent_files(conn):
+    # Agent receipts only identify the parent. A second agent transcript
+    # makes nonexact attribution unsafe, even outside the report window.
+    agents = {}
+    for (name,) in conn.execute("SELECT path FROM files WHERE provider != 'codex' AND path LIKE '%/subagents/%'"):
+        parent, _, side = _claude_location(Path(name))
+        if side:
+            agents[parent] = None if parent in agents else name
+    return set(agents.values()) - {None}
+
+
+def _correct_claude(candidates, api, single_agent):
     # Match after merging streamed chunks, before aggregating turns or costs.
     # Output counts survive the placeholder bug. Response logging sometimes
     # trails the last chunk by several seconds. Reject ambiguous matches.
@@ -678,7 +689,7 @@ def _correct_claude(candidates, api):
                     if abs(ts - r.ts) <= (2 if side else 15)]
             exact = [item for item in near if item[1] == t]
             immediate = [item for item in near if not side and abs(item[0] - r.ts) <= 1]
-            choices = exact or immediate or near
+            choices = exact if side and not single_agent else exact or immediate or near
             if len(choices) == 1:
                 ts, tokens = choices[0]
                 matches[key, ts].append((tokens == t, i, tokens))
@@ -827,6 +838,7 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
             path = Path(name)
             claude_synthetic.add(path.parent.parent.name if "subagents" in path.parts else path.stem)
     api = _api_usage(conn, (_claude_location(Path(name))[0] for _, name, kind in paths if kind != "codex"))
+    single_agents = _single_agent_files(conn) if provider != "codex" else set()
     canonical = {}
     for file_id, name, file_provider in paths:
         path = Path(name)
@@ -834,7 +846,7 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
             "SELECT pos,ts,kind,data FROM events WHERE file_id=? ORDER BY pos", (file_id,))]
         candidates = (_claude_file if file_provider == "claude" else _codex_file)(path, rows)
         if file_provider == "claude":
-            _correct_claude(candidates, api)
+            _correct_claude(candidates, api, name in single_agents)
             synthetic = claude_synthetic
             parent = path.parent.parent.name if "subagents" in path.parts else path.stem
         else:
@@ -998,13 +1010,14 @@ def combine_costs(parts):
                        max(p.last for p in parts), add_tokens(p.tokens for p in parts))
 
 
-_COST_CACHE_VERSION = 3
+_COST_CACHE_VERSION = 4
 _COST_TOKEN_COLUMNS = ", ".join(key + " INTEGER" for key in _TOKEN_FIELDS)
 _COST_TABLES = {"cost_source", "cost_files", "cost_candidates", "cost_totals"}
 _COST_SCHEMA = f"""
     BEGIN IMMEDIATE;
     CREATE TABLE cost_source (identity TEXT NOT NULL);
-    CREATE TABLE cost_files (id INTEGER PRIMARY KEY, path TEXT, provider TEXT, signature TEXT, offset INTEGER, receipt INTEGER);
+    CREATE TABLE cost_files (id INTEGER PRIMARY KEY, path TEXT, provider TEXT, signature TEXT, offset INTEGER,
+                             receipt INTEGER, single_agent INTEGER);
     CREATE TABLE cost_candidates (
         provider TEXT NOT NULL, id TEXT NOT NULL, file_id INTEGER NOT NULL, session TEXT NOT NULL,
         project TEXT NOT NULL, model TEXT NOT NULL, ts REAL, rank INTEGER, tools INTEGER, {_COST_TOKEN_COLUMNS},
@@ -1041,9 +1054,11 @@ class SessionCostReader:
             return {row[0]: row[1:] for row in conn.execute("SELECT * FROM cost_files")}
         # Receipts are append-only and may arrive after the transcript was
         # cached. Invalidate just that session, including its agent files.
+        single_agents = _single_agent_files(conn)
         receipts = dict(conn.execute("SELECT session_id,MAX(rowid) FROM api_requests GROUP BY session_id"))
         return {fid: (path, provider, signature, offset,
-                      receipts.get(_claude_location(Path(path))[0]) if provider != "codex" else None)
+                      receipts.get(_claude_location(Path(path))[0]) if provider != "codex" else None,
+                      path in single_agents)
                 for fid, path, provider, signature, offset in
                 conn.execute("SELECT id,path,provider,signature,offset FROM files")}
 
@@ -1128,7 +1143,7 @@ class SessionCostReader:
         changes = {file_id for file_id in previous.keys() | latest.keys() if previous.get(file_id) != latest.get(file_id)}
         params = ", ".join("?" for _ in range(9 + len(_TOKEN_FIELDS)))
         api = _api_usage(source, (_claude_location(Path(latest[fid][0]))[0] for fid in changes
-                                  if fid in latest and latest[fid][-1] is not None))
+                                  if fid in latest and latest[fid][4] is not None))
         for file_id in sorted(changes):
             if file_id in previous:
                 cache.execute("INSERT OR IGNORE INTO changed_requests SELECT provider,id FROM cost_candidates WHERE file_id=?", (file_id,))
@@ -1146,16 +1161,16 @@ class SessionCostReader:
                 """, (file_id, *version[:4])).fetchall()
                 if not events:
                     raise sqlite3.OperationalError("Usage ledger file changed during cost refresh")
-                path, provider, _, _, _ = version
+                path, provider, _, _, _, single_agent = version
                 parser = _claude_file if provider == "claude" else _codex_file
                 rows = [(pos, ts, kind, json.loads(data)) for pos, ts, kind, data in events if pos is not None]
                 candidates = parser(Path(path), rows)
                 if provider != "codex":
-                    _correct_claude(candidates, api)
+                    _correct_claude(candidates, api, single_agent)
                 cache.executemany(f"INSERT INTO cost_candidates VALUES ({params})",
                                   (self.candidate(file_id, o) for o in candidates))
                 cache.execute("INSERT OR IGNORE INTO changed_requests SELECT provider,id FROM cost_candidates WHERE file_id=?", (file_id,))
-                cache.execute("INSERT INTO cost_files VALUES (?,?,?,?,?,?)", (file_id, *version))
+                cache.execute("INSERT INTO cost_files VALUES (?,?,?,?,?,?,?)", (file_id, *version))
 
     @staticmethod
     def candidate(file_id, obs):

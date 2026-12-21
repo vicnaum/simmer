@@ -79,6 +79,28 @@ class FixtureTests(unittest.TestCase):
             data = ledger.read(0, 70)
         self.assertEqual([r.tokens.cache_read for r in data.requests], [456, 567, 678])
 
+    def test_parallel_agents_cannot_share_one_receipt(self):
+        children = self.project / "main" / "subagents"
+        children.mkdir(parents=True)
+        a = {"input_tokens": 2, "cache_read_input_tokens": 9999, "output_tokens": 8}
+        b = dict(a, input_tokens=4, cache_read_input_tokens=1234)
+        append(children / "agent-b.jsonl", assistant(10, "b", usage=b, isSidechain=True))
+        with Ledger(self.claude, self.codex, self.sess) as ledger:
+            ledger.refresh()
+            ledger.conn.execute("""INSERT INTO api_requests
+                (receipt,ts,session_id,query_source,entrypoint,model,body_bytes,response_usage)
+                VALUES ('raw',10,'main','agent:builtin:general-purpose','cli','claude-opus-5-5',1,?)""",
+                (json.dumps(a),))
+            reader = usage_ledger.SessionCostReader(ledger.db)
+            self.assertEqual(reader.read()["main/agent-b"][1].tokens.cache_read, 9999)
+            append(children / "agent-a.jsonl", assistant(10, "a", usage=a, isSidechain=True))
+            ledger.refresh()
+            data = ledger.read(0, 20)
+        self.assertEqual(summarize(data, 0, 20)["usage"][0]["tokens"]["cache_read"], 11233)
+        costs = reader.read()
+        self.assertEqual(costs["main/agent-a"][1].tokens.cache_read, 9999)
+        self.assertEqual(costs["main/agent-b"][1].tokens.cache_read, 1234)
+
     def test_api_receipts_correct_cached_costs_and_unknown_placeholder_input(self):
         placeholder = {"input_tokens": 143775, "cache_read_input_tokens": 0,
                        "cache_creation_input_tokens": 0, "output_tokens": 8}
