@@ -139,6 +139,7 @@ class Request:
     request_count: int = 1
     tool_ids: frozenset = frozenset()
     synthetic: bool = False
+    unknown_input: bool = False
 
 
 @dataclass(frozen=True)
@@ -272,6 +273,8 @@ def _claude_event(row, pos, ts):
                            "effort": row.get("perTurnEffort") or row.get("effort"), "tools": tools,
                            "usage": list(vars(claude_tokens(usage)).values()), "stop": message.get("stop_reason"),
                            "side": bool(row.get("isSidechain")), "has_usage": bool(usage),
+                           "zero_cache": usage.get("cache_read_input_tokens") == 0
+                                         and usage.get("cache_creation_input_tokens") == 0,
                            "copy": object_of(row.get("forkedFrom")).get("sessionId")}
     return None
 
@@ -573,6 +576,7 @@ class _ObservedRequest:
     turn: _TurnState | None
     original: bool
     has_usage: bool
+    zero_cache: bool = False
 
     @property
     def rank(self):
@@ -590,6 +594,7 @@ def _merge_stream(previous, new):
     tokens = replace(tokens, cache_unsplit=max(0, writes - tokens.cache_5m - tokens.cache_1h))
     previous.request = replace(a, ts=max(a.ts, b.ts), tokens=tokens, tool_ids=a.tool_ids | b.tool_ids)
     previous.has_usage |= new.has_usage
+    previous.zero_cache |= new.zero_cache
 
 
 def _turn_totals(state, requests):
@@ -610,11 +615,93 @@ def _turn_totals(state, requests):
                 tokens)
 
 
+def _claude_location(path):
+    # Both direct agents and subagents/workflows/<run>/agent-*.jsonl
+    # belong to the SID immediately above the subagents directory.
+    for directory in path.parents:
+        if directory.name == "subagents":
+            return directory.parent.name, directory.parent.parent.name, True
+        if directory.name == "projects":
+            break
+    return path.stem, path.parent.name, False
+
+
+def _api_usage(conn, sessions):
+    # Receipts contain no message id. Keep background summaries and titles
+    # out of the match pool, and separate agents from the main conversation.
+    result = defaultdict(list)
+    sessions = sorted(set(sessions))
+    for start in range(0, len(sessions), 500):
+        batch = sessions[start:start + 500]
+        marks = ",".join("?" for _ in batch)
+        for sid, ts, model, source, raw in conn.execute(f"""
+                SELECT session_id,ts,model,query_source,response_usage FROM api_requests
+                WHERE session_id IN ({marks}) AND response_usage IS NOT NULL""", batch):
+            side = (source or "").startswith("agent:")
+            if not side and source not in (None, "", "repl_main_thread", "sdk"):
+                continue
+            try:
+                usage = object_of(json.loads(raw))
+            except (TypeError, ValueError):
+                continue
+            if count(usage.get("input_tokens")) is None or count(usage.get("output_tokens")) is None:
+                continue
+            tokens = claude_tokens(usage)
+            result[sid, model, side, tokens.output].append((ts, tokens))
+    return result
+
+
+def _correct_claude(candidates, api):
+    # Match after merging streamed chunks, before aggregating turns or costs.
+    # Output counts survive the placeholder bug. Response logging sometimes
+    # trails the last chunk by several seconds. Reject ambiguous matches.
+    groups = defaultdict(list)
+    for obs in candidates:
+        r = obs.request
+        groups[r.session_id, r.subagent, r.model].append(obs)
+    for (session, side, model), group in groups.items():
+        repeated = Counter()
+        cached = set()
+        matches = defaultdict(list)
+        for i, obs in enumerate(group):
+            r = obs.request
+            t = r.tokens
+            if t.cache_read or t.cache_5m or t.cache_1h or t.cache_unsplit:
+                cached.add(i)
+            elif t.input:
+                repeated[t.input] += 1
+            key = session.split("/", 1)[0], model, side, t.output
+            near = [(abs(ts - r.ts), ts, tokens) for ts, tokens in api.get(key, ())
+                    if abs(ts - r.ts) <= (2 if side else 15)]
+            near.sort(key=lambda item: item[0])
+            if near and (len(near) == 1 or near[0][0] < near[1][0]):
+                distance, ts, tokens = near[0]
+                matches[key, ts].append((distance, i, tokens))
+        resolved = set()
+        for options in matches.values():
+            options.sort(key=lambda item: item[0])
+            if len(options) > 1 and options[0][0] == options[1][0]:
+                continue
+            _, i, tokens = options[0]
+            obs = group[i]
+            obs.request = replace(obs.request, tokens=tokens)
+            obs.has_usage = True
+            resolved.add(i)
+            if tokens.cache_read or tokens.cache_5m or tokens.cache_1h or tokens.cache_unsplit:
+                cached.add(i)
+        for i, obs in enumerate(group):
+            t = obs.request.tokens
+            # Older events lost the distinction between absent cache fields
+            # and explicit zeros. Only infer it for context-sized inputs.
+            if i in resolved or i in cached or not t.input or (not obs.zero_cache and t.input < 4096):
+                continue
+            if repeated[t.input] > 1 or i - 1 in cached or i + 1 in cached:
+                obs.request = replace(obs.request, tokens=replace(t, input=0), unknown_input=True)
+
+
 def _claude_file(path, events):
-    side_file = "subagents" in path.parts
-    parent = path.parent.parent.name if side_file else path.stem
+    parent, project, side_file = _claude_location(path)
     side_session = f"{parent}/{path.stem}" if side_file else parent
-    project = path.parent.parent.parent.name if side_file else path.parent.name
     states = {}
     found = {}
     for pos, ts, kind, event in events:
@@ -638,7 +725,7 @@ def _claude_file(path, events):
                               state.source if state else "", side, event.get("effort"),
                               tool_ids=frozenset(event["tools"]))
             obs = _ObservedRequest(request, state, not event.get("copy") and
-                                   (side_file or session == path.stem), event["has_usage"])
+                                   (side_file or session == path.stem), event["has_usage"], event.get("zero_cache", False))
             if ident in found:
                 _merge_stream(found[ident], obs)
             else:
@@ -734,6 +821,7 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
                                        WHERE e.kind='synthetic'"""):
             path = Path(name)
             claude_synthetic.add(path.parent.parent.name if "subagents" in path.parts else path.stem)
+    api = _api_usage(conn, (_claude_location(Path(name))[0] for _, name, kind in paths if kind != "codex"))
     canonical = {}
     for file_id, name, file_provider in paths:
         path = Path(name)
@@ -741,6 +829,7 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
             "SELECT pos,ts,kind,data FROM events WHERE file_id=? ORDER BY pos", (file_id,))]
         candidates = (_claude_file if file_provider == "claude" else _codex_file)(path, rows)
         if file_provider == "claude":
+            _correct_claude(candidates, api)
             synthetic = claude_synthetic
             parent = path.parent.parent.name if "subagents" in path.parts else path.stem
         else:
@@ -873,6 +962,7 @@ def _summarize_period(requests, provider, rates):
                 for sid, group in ranked(groups)[:15]]
 
     return {"unit": unit, "amount": overall if total.requests else 0, "requests": total.requests,
+            "unknown_input_requests": sum(r.unknown_input for r in requests if not r.synthetic),
             "cost_usd": total.cost_usd, "unpriced_requests": total.unpriced_requests,
             "projects": [{"project": project, **figures(group),
                           "sessions": session_rows(project_sessions[project], project)}
@@ -903,13 +993,13 @@ def combine_costs(parts):
                        max(p.last for p in parts), add_tokens(p.tokens for p in parts))
 
 
-_COST_CACHE_VERSION = 1
+_COST_CACHE_VERSION = 3
 _COST_TOKEN_COLUMNS = ", ".join(key + " INTEGER" for key in _TOKEN_FIELDS)
 _COST_TABLES = {"cost_source", "cost_files", "cost_candidates", "cost_totals"}
 _COST_SCHEMA = f"""
     BEGIN IMMEDIATE;
     CREATE TABLE cost_source (identity TEXT NOT NULL);
-    CREATE TABLE cost_files (id INTEGER PRIMARY KEY, path TEXT, provider TEXT, signature TEXT, offset INTEGER);
+    CREATE TABLE cost_files (id INTEGER PRIMARY KEY, path TEXT, provider TEXT, signature TEXT, offset INTEGER, receipt INTEGER);
     CREATE TABLE cost_candidates (
         provider TEXT NOT NULL, id TEXT NOT NULL, file_id INTEGER NOT NULL, session TEXT NOT NULL,
         project TEXT NOT NULL, model TEXT NOT NULL, ts REAL, rank INTEGER, tools INTEGER, {_COST_TOKEN_COLUMNS},
@@ -942,9 +1032,15 @@ class SessionCostReader:
     def file_versions(conn, *, cached=False):
         # offset is the collector's last processed position. A replacement can rewind it or keep the
         # same length, so compare the transcript signature as well.
-        table = "cost_files" if cached else "files"
-        return {fid: (path, provider, signature, offset) for fid, path, provider, signature, offset in
-                conn.execute(f"SELECT id,path,provider,signature,offset FROM {table}")}
+        if cached:
+            return {row[0]: row[1:] for row in conn.execute("SELECT * FROM cost_files")}
+        # Receipts are append-only and may arrive after the transcript was
+        # cached. Invalidate just that session, including its agent files.
+        receipts = dict(conn.execute("SELECT session_id,MAX(rowid) FROM api_requests GROUP BY session_id"))
+        return {fid: (path, provider, signature, offset,
+                      receipts.get(_claude_location(Path(path))[0]) if provider != "codex" else None)
+                for fid, path, provider, signature, offset in
+                conn.execute("SELECT id,path,provider,signature,offset FROM files")}
 
     def ledger_identity(self):
         st = self.path.stat()
@@ -1026,6 +1122,8 @@ class SessionCostReader:
     def sync_files(self, source, cache, previous, latest):
         changes = {file_id for file_id in previous.keys() | latest.keys() if previous.get(file_id) != latest.get(file_id)}
         params = ", ".join("?" for _ in range(9 + len(_TOKEN_FIELDS)))
+        api = _api_usage(source, (_claude_location(Path(latest[fid][0]))[0] for fid in changes
+                                  if fid in latest and latest[fid][-1] is not None))
         for file_id in sorted(changes):
             if file_id in previous:
                 cache.execute("INSERT OR IGNORE INTO changed_requests SELECT provider,id FROM cost_candidates WHERE file_id=?", (file_id,))
@@ -1040,17 +1138,19 @@ class SessionCostReader:
                     SELECT e.pos,e.ts,e.kind,e.data FROM files f LEFT JOIN events e ON e.file_id=f.id
                     WHERE f.id=? AND f.path=? AND f.provider=? AND f.signature IS ? AND f.offset IS ?
                     ORDER BY e.pos
-                """, (file_id, *version)).fetchall()
+                """, (file_id, *version[:4])).fetchall()
                 if not events:
                     raise sqlite3.OperationalError("Usage ledger file changed during cost refresh")
-                path, provider, _, _ = version
+                path, provider, _, _, _ = version
                 parser = _claude_file if provider == "claude" else _codex_file
                 rows = [(pos, ts, kind, json.loads(data)) for pos, ts, kind, data in events if pos is not None]
                 candidates = parser(Path(path), rows)
+                if provider != "codex":
+                    _correct_claude(candidates, api)
                 cache.executemany(f"INSERT INTO cost_candidates VALUES ({params})",
                                   (self.candidate(file_id, o) for o in candidates))
                 cache.execute("INSERT OR IGNORE INTO changed_requests SELECT provider,id FROM cost_candidates WHERE file_id=?", (file_id,))
-                cache.execute("INSERT INTO cost_files VALUES (?,?,?,?,?)", (file_id, *version))
+                cache.execute("INSERT INTO cost_files VALUES (?,?,?,?,?,?)", (file_id, *version))
 
     @staticmethod
     def candidate(file_id, obs):
@@ -1278,6 +1378,7 @@ def _usage_rows(requests, turns, cost_of):
                      "tokens": {**vars(tokens), "total": tokens.total},
                      "cost_usd": math.fsum(costs) if costs else None,
                      "unpriced_requests": len(group) - len(costs), "requests": sum(r.request_count for r in group),
+                     "unknown_input_requests": sum(r.unknown_input for r in group),
                      "thinking_requests": sum(r.tokens.thinking is not None for r in group), "turns": n,
                      "requests_per_turn": sum(t.requests for t in completed) / n if n else None,
                      "tokens_per_turn": sum(t.tokens.total for t in completed) / n if n else None,
@@ -1336,6 +1437,7 @@ CREATE TABLE IF NOT EXISTS api_requests (
   tools TEXT, tools_sha256 TEXT, tool_count INTEGER, message_count INTEGER,
   body_bytes INTEGER, response_usage TEXT
 );
+CREATE INDEX IF NOT EXISTS api_request_sessions ON api_requests(session_id);
 CREATE INDEX IF NOT EXISTS api_request_times ON api_requests(ts);
 CREATE TABLE IF NOT EXISTS api_body_files (
   name TEXT, signature TEXT, PRIMARY KEY (name, signature)

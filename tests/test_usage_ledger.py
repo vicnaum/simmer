@@ -55,6 +55,48 @@ class FixtureTests(unittest.TestCase):
             stats = ledger.refresh()
             return ledger.read(since, until), stats
 
+    def test_uncached_neighbor_and_distinct_requests_only(self):
+        cold = {"input_tokens": 777, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+        append(self.path, assistant(10, "a", usage=cold), assistant(11, "a", usage=cold),
+               assistant(12, "b"), assistant(13, "c", usage=dict(cold, input_tokens=800)),
+               assistant(14, "d", usage={"input_tokens": 3, "cache_read_input_tokens": 1000}))
+        data, _ = self.load()
+        self.assertEqual([(r.id, r.tokens.input) for r in data.requests],
+                         [("a", 777), ("b", 10), ("c", 0), ("d", 3)])
+
+    def test_api_receipts_correct_cached_costs_and_unknown_placeholder_input(self):
+        placeholder = {"input_tokens": 143775, "cache_read_input_tokens": 0,
+                       "cache_creation_input_tokens": 0, "output_tokens": 8}
+        normal = {"input_tokens": 4, "cache_read_input_tokens": 500, "output_tokens": 9}
+        append(self.path, prompt(9), assistant(10, "a", usage=normal),
+               assistant(11, "b", usage=placeholder), assistant(12, "b", usage=placeholder),
+               assistant(38, "c", usage=placeholder), assistant(60, "d", usage=placeholder))
+        data, _ = self.load()
+        self.assertEqual(sum(r.unknown_input for r in data.requests), 3)
+        reader = usage_ledger.SessionCostReader(self.sess / "usage" / "ledger.sqlite3")
+        self.assertEqual(reader.read()["main"][1].tokens.input, 4)
+        with Ledger(self.claude, self.codex, self.sess) as ledger:
+            def receipt(name, ts, usage, sid="main", source="repl_main_thread"):
+                ledger.conn.execute("""INSERT INTO api_requests
+                    (receipt,ts,session_id,query_source,entrypoint,model,body_bytes,response_usage)
+                    VALUES (?,?,?,?,'cli','claude-opus-5-5',1,?)""",
+                    (name, ts, sid, source, json.dumps(usage)))
+            receipt("normal", 10, dict(normal, input_tokens=2))
+            receipt("raw", 12.5, dict(normal, output_tokens=8, cache_creation_input_tokens=20))
+            receipt("other", 38, placeholder, sid="different")
+            receipt("summary", 38, placeholder, source="agent_summary")
+            receipt("invalid", 38, {})
+            receipt("real-cold", 60, placeholder)
+            ledger.conn.execute("INSERT INTO meters VALUES ('claude','weekly','account',65,50,604800)")
+            data = ledger.read(0, 70)
+            report = ledger.read_period("claude", now=70, rates={"claude-opus-5-5": TokenCounts(input=1e6)})
+        self.assertEqual(report["unknown_input_requests"], 1)
+        self.assertEqual(report["projects"][0]["amount"], 143781)
+        self.assertEqual(summarize(data, 0, 70)["usage"][0]["unknown_input_requests"], 1)
+        expected = TokenCounts(input=143781, cache_read=1000, cache_unsplit=20, output=33)
+        self.assertEqual(data.turns[0].tokens, expected)
+        self.assertEqual(reader.read()["main"][1].tokens, expected)
+
     def test_sidebar_costs_deduplicate_forks_and_price_token_types(self):
         append(self.path, prompt(10), assistant(11, "copied", usage={"output_tokens": 1}),
                assistant(12, "copied", usage={"input_tokens": 1_000_000, "output_tokens": 100_000,

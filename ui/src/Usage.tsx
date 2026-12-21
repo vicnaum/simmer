@@ -17,6 +17,7 @@ type Report = {
   as_of: number
   cost_usd?: number
   unpriced_requests: number
+  unknown_input_requests?: number
   projects: Project[]
   sessions: Entry[]
 }
@@ -231,6 +232,7 @@ function Details({
       <p className="usage-observed">
         Meter sample {date(r.measured)} · Ledger checked {date(r.as_of)}
         {r.cost_usd != null && !isUsd ? ' · ' + dollars(r.cost_usd) + ' for priced requests' : ''}
+        {r.unknown_input_requests ? ' · ' + r.unknown_input_requests + ' requests with unknown input (output only)' : ''}
         {isUsd && r.unpriced_requests ? ' · ' + r.unpriced_requests + ' requests without prices' : ''}
       </p>
       {status}
