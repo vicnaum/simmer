@@ -59,6 +59,9 @@ def _print_report(report):
     print(f"Usage from {_instant(report['since'])} up to {_instant(report['until'])}")
     print("\nObserved usage by entrypoint and model")
     _usage_table(report["usage"])
+    unknown = sum(row["unknown_input_requests"] for row in report["usage"])
+    if unknown:
+        print(f"Input unknown for {unknown:,} Claude requests with placeholder usage. Only output counted.")
     print("\nSynthetic scratch-measure sessions")
     _usage_table(report["synthetic"])
     print("\n* Thinking is a subset of output and is summed where recorded. "

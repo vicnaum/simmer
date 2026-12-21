@@ -12,6 +12,7 @@ import actions
 
 PATH = os.path.join(actions.SESS, "plan-value.json")
 MONTHLY = {"pro": 20, "max_5x": 100, "max_20x": 200}   # US dollars, by planTier (or subscriptionType for Pro)
+LEDGER_VERSION = 2       # Receipt-corrected usage. Discard older saved ratios.
 MIN_USED = 20           # below this, whole-percent meter steps make the ratio too rough
 LOGIN_TTL = 86400
 RETRY = 300             # after a failure, e.g. while the first usage scan still holds the ledger
@@ -34,7 +35,7 @@ def measure(period, week):
     if not period or not week or period["used_pct"] < MIN_USED or not period["amount"]:
         return None
     return {"ratio": round(period["amount"] / (period["used_pct"] / 100 * week), 2), "week": round(week, 2),
-            "resets": period["resets"]}
+            "resets": period["resets"], "ledger_version": LEDGER_VERSION}
 
 
 class PlanValue:
@@ -45,7 +46,8 @@ class PlanValue:
         try:
             with open(self.path) as f:
                 saved = json.load(f)
-            self.value = saved if {"ratio", "week", "resets"} <= saved.keys() else None
+            valid = saved.get("ledger_version") == LEDGER_VERSION and {"ratio", "week", "resets"} <= saved.keys()
+            self.value = saved if valid else None
         except (OSError, ValueError, AttributeError):
             self.value = None
 

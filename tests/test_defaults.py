@@ -49,6 +49,12 @@ class PlanValueTest(unittest.TestCase):
         value.next = time.time() + 60
         return value.get()
 
+    def test_pre_reconciliation_ratio_is_invalidated(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "plan.json"
+        path.write_text(json.dumps({"ratio": 69, "week": 46, "resets": 5}))
+        value = plan_value.PlanValue(Mock(), path=path)
+        self.assertIsNone(value.value)
+
     def test_ratio_of_a_full_week(self):
         self.assertEqual(self.value(), {"ratio": 69.02, "week": 46.0})
 
