@@ -3151,6 +3151,7 @@ def api_rewind(body):
     if (rec and rec.get("status") != "idle") or session_dialog(sid):
         raise ValueError("wait until the source session is idle and any dialog is answered")
     fork = rewind.fork(path, pos, body["uuid"], verify=api.verify)
+    actions.remember_permission(fork, actions.session_permission(sid))
     actions.DIALOGS.bump()
     return {"fork": fork}
 
