@@ -4,7 +4,8 @@ import { post, perform, notice, report, type ResponseInfo } from './actions'
 import { drain } from './delivery'
 import type { Session } from './types'
 export const claudeModels = [
-  ['claude-opus-5-5', 'Opus'],
+  ['claude-opus-5-6', 'Opus 5.6'],
+  ['claude-opus-5-5', 'Opus 5.5'],
   ['claude-fable-5-2', 'Fable'],
   ['claude-sonnet-5-5', 'Sonnet'],
   ['claude-haiku-5-5', 'Haiku'],
