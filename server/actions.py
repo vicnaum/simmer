@@ -511,6 +511,7 @@ def jobs(fresh=False):
         else:
             _jobs.update(at=time.time(), by_sid={r["sessionId"]: r for r in recs
                                                if r.get("kind") == "background" and r.get("sessionId")})
+            reconcile_permissions(CLAUDE_HOME, _jobs["by_sid"])
     return _jobs["by_sid"]
 
 
@@ -595,6 +596,39 @@ def chat_hooks():
             for event, matcher in matchers.items()}
 
 
+def pending_permission_key(home, job):
+    return f"pending:{Path(home).resolve()}:{job}"
+
+
+def reconcile_permissions(home, rows):
+    """Late New launches must match both the daemon inventory and its on-disk job."""
+    path = os.path.join(SESS, "claude-permissions.json")
+    if not os.path.exists(path):
+        return
+    with open(path) as stream:
+        pending = {key for key in json.load(stream) if key.startswith("pending:")}
+    if not pending:
+        return
+    for sid, row in rows.items():
+        job = row.get("id")
+        key = pending_permission_key(home, job)
+        if key not in pending or not isinstance(job, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
+            continue
+        state = Path(home) / "jobs" / job / "state.json"
+        if state.resolve() != Path(home).resolve() / "jobs" / job / "state.json":
+            continue
+        try:
+            saved = json.loads(state.read_text())
+            if saved.get("sessionId") != sid or saved.get("id", job) != job:
+                continue
+            mode = permission_flags(saved.get("respawnFlags"))[0]
+        except (OSError, ValueError):
+            continue
+        with edit_json(path, {}) as choices:
+            if key in choices and choices[key] == mode:
+                choices.setdefault(sid, choices.pop(key))
+
+
 def session_permission(sid):
     """Only explicit session choices survive a wake. Transcript modes can come from an old lead."""
     try:
@@ -621,6 +655,7 @@ def prepare_permission(sid, job):
     path, saved = restart_state(job, sid)
     if saved.get("state") in ("starting", "working", "queued") or driver.registry_record(sid):
         raise ValueError("Claude is starting or running")
+    reconcile_permissions(CLAUDE_HOME, {sid: {"id": job}})
     flags = saved["respawnFlags"]
     updated = permission_flags(flags, session_permission(sid))[1]
     if flags != updated:
@@ -855,6 +890,8 @@ def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, c
         if sid:
             remember_permission(sid, perm_mode)
             _remember_launch(sid, job, cwd)
+        else:
+            remember_permission(pending_permission_key(CLAUDE_HOME, job), perm_mode)
         result = {"ok": True, "job": job, "sid": sid, "output": out[:300]}
         if folder is not None:
             result.update(created_folder=cwd, trust_status=notice)
