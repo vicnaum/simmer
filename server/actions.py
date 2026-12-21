@@ -1,4 +1,5 @@
 """Simmer actions: the hook channel (dialogs waiting for the user), background jobs, resume / stop, uploads."""
+from pathlib import Path
 import fcntl
 import hashlib
 import json
@@ -594,6 +595,89 @@ def chat_hooks():
             for event, matcher in matchers.items()}
 
 
+def session_permission(sid):
+    """Only explicit session choices survive a wake. Transcript modes can come from an old lead."""
+    try:
+        with open(os.path.join(SESS, "claude-permissions.json")) as stream:
+            mode = json.load(stream).get(sid)
+    except FileNotFoundError:
+        mode = None
+    if mode is not None:
+        if mode not in RESTART_MODES:
+            raise ValueError("Invalid saved Claude permission mode")
+        return mode
+    import defaults
+    return defaults.load()["new_session_permission"]
+
+
+def remember_permission(sid, mode):
+    if mode in RESTART_MODES:
+        with edit_json(os.path.join(SESS, "claude-permissions.json"), {}) as choices:
+            choices[sid] = mode
+
+
+def prepare_permission(sid, job):
+    """Only rewrite the stopped job. Extra CLI options on a bare resume can create another SID."""
+    path, saved = restart_state(job, sid)
+    if saved.get("state") in ("starting", "working", "queued") or driver.registry_record(sid):
+        raise ValueError("Claude is starting or running")
+    flags = saved["respawnFlags"]
+    updated = permission_flags(flags, session_permission(sid))[1]
+    if flags != updated:
+        if restart_state(job, sid)[1] != saved:
+            raise ValueError("Claude job changed before wake")
+        atomic_json(path, {**saved, "respawnFlags": updated})
+
+
+RESTART_MODES = ("bypassPermissions", "auto", "acceptEdits", "plan", "default")
+
+
+def permission_flags(flags, mode=None):
+    """Return the saved mode and replace only its option, before any positional arguments."""
+    if not isinstance(flags, list) or not all(isinstance(arg, str) for arg in flags):
+        raise ValueError("Invalid Claude job flags")
+    options, current = [], None
+    i = 0
+    while i < len(flags) and flags[i] != "--":
+        arg = flags[i]
+        i += 1
+        if arg == "--dangerously-skip-permissions":
+            current = "bypassPermissions"
+        elif arg in ("--permission-mode", "--permission-prompts"):
+            if i == len(flags) or flags[i].startswith("-"):
+                raise ValueError("Missing permission mode in saved Claude job")
+            if arg == "--permission-mode":
+                current = flags[i]
+            i += 1
+        elif arg.startswith("--permission-prompts="):
+            continue
+        elif arg.startswith("--permission-mode="):
+            current = arg.split("=", 1)[1]
+        else:
+            options.append(arg)
+    if mode is not None:
+        if mode not in RESTART_MODES:
+            raise ValueError("Choose a supported permission mode")
+        options += ["--dangerously-skip-permissions"] if mode == "bypassPermissions" else ["--permission-mode", mode]
+    return current, options + flags[i:]
+
+
+def restart_state(job, sid):
+    if not isinstance(job, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
+        raise ValueError("Missing Claude background job")
+    path = Path(CLAUDE_HOME) / "jobs" / job / "state.json"
+    if path.resolve() != Path(CLAUDE_HOME).resolve() / "jobs" / job / "state.json":
+        raise ValueError("Unexpected Claude job location")
+    try:
+        saved = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError("Could not read the saved Claude background job") from error
+    if not isinstance(saved, dict) or saved.get("sessionId") != sid:
+        raise ValueError("The saved job no longer matches this session")
+    permission_flags(saved.get("respawnFlags"))
+    return path, saved
+
+
 def _launch_flags(perm_mode, name, model):
     import mod_bridge
 
@@ -769,6 +853,7 @@ def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, c
                 break
             time.sleep(0.5)
         if sid:
+            remember_permission(sid, perm_mode)
             _remember_launch(sid, job, cwd)
         result = {"ok": True, "job": job, "sid": sid, "output": out[:300]}
         if folder is not None:
@@ -845,6 +930,7 @@ def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False):
         actual = _verified_launch(job)
         if actual == sid:
             raise ValueError("Claude returned the original session instead of a separate distiller.")
+        remember_permission(actual, perm_mode)
         _remember_launch(actual, job, os.path.realpath(cwd), distiller=True)
     except Exception:
         # A reported job is ours. Never stop the source's live job.
@@ -887,12 +973,13 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
     reuse = existing and (same_session or not name or name[:80] == existing.get("name"))
     if existing:
         _wait_for_end(existing.get("id"))
+        prepare_permission(sid, existing["id"])
         _add_mod(existing)
     cmd = ["claude", "--bg", "--resume", sid]
     if existing and not reuse:
         cmd += _named_job_flags(existing, name)
     elif not existing:
-        cmd += _launch_flags(perm_mode, None if same_session else name, model)
+        cmd += _launch_flags(session_permission(sid), None if same_session else name, model)
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
     out = (r.stdout + r.stderr).strip()
     job = _job_of(out)
@@ -913,6 +1000,8 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
         except (ValueError, OSError, subprocess.SubprocessError) as e:
             raise ValueError(f"The session is already running, and its extra copy {job} could not be closed: {e}") from e
         raise ValueError("the session is already running")
+    if actual != sid:
+        remember_permission(actual, session_permission(sid))
     hooks = not existing or sid in launched()
     if hooks and (not reuse or actual != sid):
         _remember_launch(actual, job, os.path.realpath(cwd))

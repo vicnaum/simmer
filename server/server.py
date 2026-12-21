@@ -2542,7 +2542,7 @@ def distill_begin(sid, path, source, facts, branch, root, body, *, snapshot=None
         if mode != "session":
             name = f"{title[:70]} · distill"
             launched = with_workspace_retry(cwd, lambda: actions.launch_distiller(
-                sid, cwd, head_facts(path).get("perm"), name,
+                sid, cwd, actions.session_permission(sid), name,
                 # The price quoted for reading from disk is Sonnet's, so Sonnet reads.
                 slim.DISTILL_SONNET if mode == "fresh" else facts["model"], opening, fresh=mode == "fresh"),
                 owned=head_facts(path).get("cwd") == cwd)
@@ -2832,6 +2832,7 @@ def distill_publish(work, plan):
     if not fork.is_file():
         raise ValueError("The verified Smart distill fork is missing.")
     published = fork.stem
+    actions.remember_permission(published, actions.session_permission(sid))
     skills_api.require().STORE.link_continuation(sid, published)
     move_keepalive(sid, published)
     retained = slim.size_map(fork)["turns"]
@@ -3034,6 +3035,7 @@ def slim_into_fork(sid, mode, keep):
     if driver.registry_record(sid):
         raise ValueError("the source session is still running")
     fork, _ = slim.slim(path, mode, int(keep or 10))
+    actions.remember_permission(fork, actions.session_permission(sid))
     PATHS.pop(fork, None)
     move_keepalive(sid, fork)
     return fork
@@ -3237,6 +3239,7 @@ def open_fork(source, fork, *, task, name, cwd, start, model=None):
     path = transcript_of(fork)
     if not path:
         raise ValueError("the copy was not written")
+    actions.remember_permission(fork, actions.session_permission(source))
     skills_api.require().STORE.mark_fork(fork, source, name)
     if os.path.dirname(path) != os.path.join(CC, "projects", claude_project_folder(cwd)):
         move_closed_session(fork, path, cwd)
@@ -3459,6 +3462,9 @@ def api_open_terminal(body, days):
         cli, verb, target = "codex", "resume", sid.removeprefix("codex:")
     elif row["cli"] == "claude" and isinstance(job, str) and re.fullmatch(r"[0-9a-f]{8}", job):
         cli, verb, target = "claude", "attach", job
+        if row.get("running") is False:
+            with actions.session_lock(sid):
+                actions.prepare_permission(sid, job)
     else:
         raise ValueError("This Claude session has no background job to attach to.")
 
