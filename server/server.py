@@ -983,6 +983,8 @@ def transcript_activity(sid, path):
         status = "waiting"
     activity = dict(status=status, in_flight=False, agents=[], tasks=[], workflows=[], background_tasks=0,
                     plan=review_plan(sid), todos=claude_todos(sid))
+    if activity["plan"] and path:
+        activity["plan"]["started"] = plan_started_at(path) >= activity["plan"]["born"] - 1
     key = stat_key(path) if path else None
     if not key:
         return activity
@@ -4884,8 +4886,46 @@ def review_plan(sid):
                 text = f.read(65536)
         except OSError:
             continue
-        return {"text": text, "mtime": st.st_mtime, "path": path}
+        born = getattr(st, "st_birthtime", st.st_mtime)
+        return {"text": text, "mtime": st.st_mtime, "born": born, "path": path}
     return None
+
+
+_plan_starts = {}       # transcript path -> (bytes read, inode, newest "Start the plan" time)
+
+
+def plan_started_at(path):
+    """Newest time "Start the plan" was sent in this transcript (terminal sidebar or sess), read incrementally:
+    Claude keeps editing the plan file after Start, so the file's own time can't tell a started plan apart."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return 0
+    done, inode, newest = _plan_starts.get(path, (0, None, 0))
+    if inode != st.st_ino or st.st_size < done:
+        done, newest = 0, 0
+    if st.st_size > done:
+        with open(path, "rb") as f:
+            f.seek(done)
+            chunk = f.read(st.st_size - done)
+        end = chunk.rfind(b"\n") + 1
+        for line in chunk[:end].splitlines():
+            if b"Start the plan" not in line:
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            content = (r.get("message") or {}).get("content")
+            if r.get("type") == "user" and isinstance(content, str) and content.strip() == "Start the plan":
+                stamp = r.get("timestamp")
+                try:
+                    newest = max(newest, datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp())
+                except (AttributeError, ValueError):
+                    pass
+        done += end
+    _plan_starts[path] = (done, st.st_ino, newest)
+    return newest
 
 
 def event_conversation(sid, after):

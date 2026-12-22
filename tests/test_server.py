@@ -2268,3 +2268,20 @@ class ClaudeTodosTests(unittest.TestCase):
         self.assertEqual([t["id"] for t in todos], ["2", "10"])
         self.assertEqual(todos[0]["activeForm"], "doing 2")
         self.assertEqual(server.claude_todos("nope"), [])
+
+
+class PlanStartedTests(unittest.TestCase):
+    def test_finds_start_and_reads_only_new_lines_afterwards(self):
+        import json as _json, tempfile, server
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.jsonl")
+            row = lambda text, ts: _json.dumps({"type": "user", "timestamp": ts, "message": {"content": text}}) + "\n"
+            with open(path, "w") as f:
+                f.write(row("On the plan: x", "2026-12-22T13:00:00Z"))
+            self.assertEqual(server.plan_started_at(path), 0)
+            with open(path, "a") as f:
+                f.write(row("Start the plan", "2026-12-22T13:58:48Z"))
+            self.assertAlmostEqual(server.plan_started_at(path), 1797947928.0, places=0)
+            with open(path, "a") as f:
+                f.write(row("Start the plan please", "2026-12-22T15:00:00Z"))   # not the exact message
+            self.assertAlmostEqual(server.plan_started_at(path), 1797947928.0, places=0)

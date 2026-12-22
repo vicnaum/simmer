@@ -52,6 +52,7 @@ type State = {
   newFolder?: string
   rename?: string
   slim: string
+  planShown: Record<string, number>
   picker: Record<string, boolean>
   answered: Record<string, string>
   known: Record<string, Session>
@@ -86,6 +87,7 @@ type State = {
 export const useStore = create<State>(() => ({
   known: {},
   slim: '',
+  planShown: {},
   picker: {},
   answered: {},
   layoutApplied: 0,

@@ -116,6 +116,7 @@ export function Context() {
   const parent = useStore((st) => s?.parent ? st.data?.sessions[s.parent] : undefined)
   const configuring = useStore((st) => s && st.busy['config:' + s.sid])
   const sending = useStore((st) => !!s && !!st.local[s.sid]?.some((item) => item.locked))
+  const plan = useStore((st) => (s ? st.conversations[s.sid]?.activity?.plan : undefined))
   const busy = useStore((st) => s ? st.busy['life:' + s.key] ||
     st.busy['archive:' + s.key] || st.busy['archive-check:' + s.key] : false)
   const ref = useRef<HTMLDivElement>(null)
@@ -239,6 +240,11 @@ export function Context() {
               open(s)
               useStore.setState({ slim: s.sid })
             }, '', false, 'Make a smaller fork and resume it in the background')}
+          {plan &&
+            action('Show plan', () => {
+              open(s)
+              useStore.setState((st) => ({ planShown: { ...st.planShown, [s.sid]: plan.born ?? plan.mtime } }))
+            }, '', false, "Show the plan Claude wrote for review, also after it was started or hidden")}
           {action('Open in terminal', () => terminal(s), '', !command(s),
             command(s) ? 'Open this conversation in a separate terminal window' : 'This Claude session has no background job to attach to')}
           {command(s) && copy('Copy command', command(s), command(s))}

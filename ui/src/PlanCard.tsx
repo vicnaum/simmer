@@ -8,7 +8,7 @@ import type { Session } from './types'
 // Claude Code's plan for review (/plan): it writes plan-for-review.md and shows it in a terminal sidebar with
 // Start and comments. Start sends "Start the plan"; a comment sends "On the plan: …" (in the terminal the line is
 // attached out of sight, so from here the line goes into the message itself).
-export type ReviewPlan = { text: string; mtime: number; path: string }
+export type ReviewPlan = { text: string; mtime: number; path: string; born?: number; started?: boolean }
 type Line = { kind: 'title' | 'head' | 'item' | 'text'; text: string }
 const HIDDEN = 'sess.plan-hidden'
 const MAX_AGE = 3 * 86400
@@ -36,10 +36,14 @@ export function PlanCard({ s }: { s: Session }) {
     !!plan && !!st.conversations[s.sid]?.rows.some((r) => r.k === 'prompt' && r.text.trim() === 'Start the plan' && seconds(r.ts) >= plan.mtime - 1),
   )
   const [hidden, setHidden] = useState(() => load<Record<string, number>>(HIDDEN, {})[s.sid])
+  const shown = useStore((st) => !!plan && st.planShown[s.sid] === (plan.born ?? plan.mtime))
   const [active, setActive] = useState<number | null>(null)
   const [comment, setComment] = useState('')
   const [general, setGeneral] = useState('')
-  if (!plan || started || hidden === plan.mtime || now() - plan.mtime > MAX_AGE) return null
+  // A plan counts by when it was written (born): Claude keeps editing the file after Start.
+  const id = plan ? (plan.born ?? plan.mtime) : 0
+  if (!plan || (!shown && (started || plan.started || hidden === id || hidden === plan.mtime || now() - plan.mtime > MAX_AGE)))
+    return null
   const rows = lines(plan.text)
   const send = (text: string) => enqueue(s, text)
   const lineComment = (i: number) => {
@@ -49,8 +53,9 @@ export function PlanCard({ s }: { s: Session }) {
     setActive(null)
   }
   const hide = () => {
-    save(HIDDEN, { ...load<Record<string, number>>(HIDDEN, {}), [s.sid]: plan.mtime })
-    setHidden(plan.mtime)
+    save(HIDDEN, { ...load<Record<string, number>>(HIDDEN, {}), [s.sid]: id })
+    setHidden(id)
+    useStore.setState((st) => ({ planShown: { ...st.planShown, [s.sid]: 0 } }))
   }
   return (
     <div className="card plan-card">
@@ -103,7 +108,7 @@ export function PlanCard({ s }: { s: Session }) {
             setGeneral('')
           }}
         />
-        <button data-tip="Hide this plan here until Claude changes it. The terminal keeps its own sidebar." onClick={hide}>
+        <button data-tip="Hide this plan. Show it again from the … menu. The terminal keeps its own sidebar." onClick={hide}>
           Hide
         </button>
       </div>
