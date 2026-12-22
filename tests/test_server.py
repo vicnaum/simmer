@@ -2234,3 +2234,37 @@ class EditMessagesTest(unittest.TestCase):
             answer = more.index(b'{"type":"assistant","uuid":"a2"')
             self.assertEqual(transcript.cache_point(path, answer)[:2], (second, 1510))
             self.assertEqual(transcript.cache_point(path, second)[:2], (None, 0))      # before it: the first prompt
+
+
+class ReviewPlanLocationTests(unittest.TestCase):
+    def test_reads_the_plan_from_the_claude_config_drafts_folder(self):
+        import tempfile, server
+        from unittest.mock import patch
+        sid = "12345678-1234-1234-1234-123456789abc"
+        with tempfile.TemporaryDirectory() as home:
+            drafts = os.path.join(home, "plans", sid + "-drafts")
+            os.makedirs(drafts)
+            with open(os.path.join(drafts, "plan-for-review.md"), "w") as f:
+                f.write("# Plan\n- step one\n")
+            with patch.object(server.actions, "CLAUDE_HOME", home):
+                plan = server.review_plan(sid)
+        self.assertEqual(plan["text"], "# Plan\n- step one\n")
+        self.assertIsNone(server.review_plan("not-a-session-id"))
+
+
+class ClaudeTodosTests(unittest.TestCase):
+    def test_reads_the_task_files_in_id_order_and_skips_deleted(self):
+        import json as _json, tempfile, server
+        from unittest.mock import patch
+        sid = "12345678-1234-1234-1234-123456789abc"
+        with tempfile.TemporaryDirectory() as home:
+            folder = os.path.join(home, "tasks", sid)
+            os.makedirs(folder)
+            for i, status in ((10, "pending"), (2, "in_progress"), (3, "deleted")):
+                with open(os.path.join(folder, f"{i}.json"), "w") as f:
+                    _json.dump({"id": str(i), "subject": f"task {i}", "activeForm": f"doing {i}", "status": status}, f)
+            with patch.object(server.actions, "CLAUDE_HOME", home):
+                todos = server.claude_todos(sid)
+        self.assertEqual([t["id"] for t in todos], ["2", "10"])
+        self.assertEqual(todos[0]["activeForm"], "doing 2")
+        self.assertEqual(server.claude_todos("nope"), [])

@@ -141,8 +141,10 @@ export type Workflow = Timed & {
   total: number
   phases: { name: string; finished: number; total: number }[]
 }
+export type Todo = { id?: string; subject: string; activeForm?: string; status?: string }
 export type Activity = {
   plan?: import('./PlanCard').ReviewPlan | null
+  todos?: Todo[]
   status?: string
   turn?: number
   turn_ended?: boolean

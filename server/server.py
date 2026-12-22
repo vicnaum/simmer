@@ -956,6 +956,25 @@ def workflow_activity(parent, run_id, name, started):
                 finished=sum(a["finished"] for a in rows), total=len(rows), phases=list(phases.values()), agents=rows)
 
 
+def claude_todos(sid):
+    """Claude's own task list (TaskCreate / TaskUpdate), as the terminal shows it above the prompt:
+    one JSON file per task in <config>/tasks/<sid>/. Empty when the session has none."""
+    if not sid or not re.fullmatch(r"[0-9a-f-]{36}", sid):
+        return []
+    folders = {os.path.realpath(os.path.join(actions.CLAUDE_HOME, "tasks", sid))}
+    todos = []
+    for folder in folders:
+        for path in glob.glob(os.path.join(folder, "*.json")):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    task = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(task, dict) and task.get("subject") and task.get("status") != "deleted":
+                todos.append({k: task.get(k) for k in ("id", "subject", "activeForm", "status")})
+    return sorted(todos, key=lambda t: int(t["id"]) if str(t.get("id", "")).isdigit() else 1 << 30)
+
+
 def transcript_activity(sid, path):
     """Activity belongs to the exact selected transcript, including on a fork."""
     rec = next((r for r in live() if r["sessionId"] == sid), None)
@@ -963,7 +982,7 @@ def transcript_activity(sid, path):
     if session_dialog(sid):
         status = "waiting"
     activity = dict(status=status, in_flight=False, agents=[], tasks=[], workflows=[], background_tasks=0,
-                    plan=review_plan(sid))
+                    plan=review_plan(sid), todos=claude_todos(sid))
     key = stat_key(path) if path else None
     if not key:
         return activity
@@ -4853,7 +4872,12 @@ def review_plan(sid):
     session's scratchpad), so sess can show it with Start and comments. None when there is none."""
     if not sid or sid.startswith("codex:") or not re.fullmatch(r"[0-9a-f-]{36}", sid):
         return None
-    for path in glob.glob(f"/private/tmp/claude-{os.getuid()}/*/{sid}/scratchpad/plan-for-review.md"):
+    # Claude Code 2.1.355 keeps it in <config>/plans/<sid>-drafts/; older versions in the temporary scratchpad.
+    homes = {actions.CLAUDE_HOME}
+    found = [f"{home}/plans/{sid}-drafts/plan-for-review.md" for home in sorted(homes)]
+    found += glob.glob(f"/private/tmp/claude-{os.getuid()}/*/{sid}/scratchpad/plan-for-review.md")
+    for path in sorted({os.path.realpath(p) for p in found if os.path.exists(p)},
+                       key=lambda p: -os.stat(p).st_mtime):
         try:
             st = os.stat(path)
             with open(path, encoding="utf-8", errors="replace") as f:

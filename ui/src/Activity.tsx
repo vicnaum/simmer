@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { failure, notice, post } from './actions'
 import { Elapsed } from './common'
 import { fmtTime } from './format'
-import type { Activity, Agent, Workflow } from './types'
+import type { Activity, Agent, Todo, Workflow } from './types'
 
 export type Child = { id: string; workflow?: string; label: string; type: string }
 type Open = (child: Child) => void
@@ -125,6 +125,31 @@ function Worker({ a, open, sid }: { a: Agent; open: Open; sid?: string }) {
     </div>
   )
 }
+/** Claude's own task list (TaskCreate), shown like the terminal: current in bold, open ones, done folded. */
+export function Todos({ todos }: { todos: Todo[] }) {
+  const [showDone, setShowDone] = useState(false)
+  const open = todos.filter((t) => t.status !== 'completed'),
+    done = todos.filter((t) => t.status === 'completed')
+  if (!open.length) return null
+  return (
+    <div className="todo-list">
+      {[...open, ...(showDone ? done : [])].map((t, i) => (
+        <div key={t.id || i} className={'todo-row ' + (t.status || 'pending')}>
+          <span className="todo-box" aria-hidden="true">
+            {t.status === 'in_progress' ? '■' : t.status === 'completed' ? '✓' : '□'}
+          </span>
+          <span className="todo-text">{t.subject}</span>
+        </div>
+      ))}
+      {done.length > 0 && (
+        <button type="button" className="todo-more" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
+          {showDone ? 'Hide done' : '+' + done.length + ' done'}
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function Running({
   a = {},
   status,
@@ -168,7 +193,12 @@ export function Running({
       <div className="running-head">
         {working ? (
           <>
-            <strong>{spinner}Claude is working…</strong>
+            <strong>
+              {spinner}
+              {(a.todos || []).find((t) => t.status === 'in_progress')?.activeForm
+                ? (a.todos || []).find((t) => t.status === 'in_progress')!.activeForm + '…'
+                : 'Claude is working…'}
+            </strong>
             <Elapsed started={a.turn} />
             <span role="status">{state}</span>
           </>
@@ -186,6 +216,7 @@ export function Running({
           </button>
         )}
       </div>
+      {a.todos && a.todos.length > 0 && <Todos todos={a.todos} />}
       {!simple && (
         <div className="running-list" id="running-list">
           {workflows.map((w) => (
