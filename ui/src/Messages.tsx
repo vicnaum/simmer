@@ -104,7 +104,7 @@ function SentFiles({ input, query }: { input: string; query: string }) {
           </a>
         )
       })}
-      {caption && <div className="hint tool-caption">{caption}</div>}
+      {caption && <div className="sent-caption">{caption}</div>}
     </>
   )
 }
@@ -134,8 +134,14 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
   )
   switch (r.k) {
     case 'tool': {
+      if (r.name === 'SendUserFile')
+        return (
+          <div {...attr} className="msg sent-card">
+            <SentFiles query={query} input={r.input || ''} />
+          </div>
+        )
       const images = result?.image_refs || [],
-        files = r.name === 'SendUserFile'
+        files = false
       return (
         <>
           <div {...disclosure(result?.error ? 'tool err' : 'tool')}>
@@ -378,7 +384,7 @@ export const Messages = memo(function Messages({
         result={r.k === 'tool' ? results.get(r.id) : undefined}
       />
     )
-    if (r.k === 'tool') {
+    if (r.k === 'tool' && r.name !== 'SendUserFile') {
       if (!group.length) groupId = id
       group.push(node)
     } else {

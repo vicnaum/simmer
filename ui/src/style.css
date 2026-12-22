@@ -838,3 +838,8 @@ button.archgroup { border-top: 1px solid var(--line); }
 .edit-box { display: grid; gap: 6px; margin: 6px 0 10px; }
 .edit-box textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; line-height: 1.45; padding: 8px 10px;
   border: 1px solid var(--hl-line); border-radius: 8px; background: var(--bg); color: inherit; resize: vertical; }
+.sent-card { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 10px; }
+.sent-card img { display: block; width: 100%; height: auto; max-height: 75vh; object-fit: contain; object-position: left;
+  border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; background: var(--panel); }
+.sent-card .attachment-file { align-self: flex-start; }
+.sent-caption { font-size: 14px; line-height: 1.45; color: var(--ink); }
