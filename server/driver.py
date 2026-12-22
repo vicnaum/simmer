@@ -421,6 +421,13 @@ class Attached(_Terminal):
 
 def _check_holder(session_id, job):
     rec = registry_record(session_id)
+    for _ in range(4):
+        # A missing record is often a moment, not a fact: Claude rewrites the file on every status change, and
+        # `ps` can time out on a loaded Mac. Look again before failing a send; a different job fails at once.
+        if rec:
+            break
+        time.sleep(0.4)
+        rec = registry_record(session_id)
     if not rec or rec.get("kind") != "bg" or rec.get("jobId") != job:
         raise DriverError("that background job isn't holding the session")
     return rec

@@ -857,3 +857,24 @@ class PlanSidebarTests(unittest.TestCase):
         self.assertTrue(driver.PLAN_SIDEBAR_FOCUS.search("│   [ Start ]  type to reply · ↑/↓ to move · esc to go back"))
         self.assertTrue(driver.PLAN_SIDEBAR_FOCUS.search("│   [ Start ]  type to comment · ↑/↓ to move · esc to go back"))
         self.assertFalse(driver.PLAN_SIDEBAR_FOCUS.search("│   [ Start ]  enter to start · → to comment · esc to close"))
+
+
+class HolderRetryTests(unittest.TestCase):
+    def test_a_record_missing_for_a_moment_does_not_fail_the_send(self):
+        rec = {"kind": "bg", "jobId": "job"}
+        answers = iter([None, None, rec])
+        with patch.object(driver, "registry_record", side_effect=lambda _sid: next(answers)), \
+                patch.object(driver.time, "sleep"):
+            self.assertIs(driver._check_holder("sid", "job"), rec)
+
+    def test_another_job_fails_at_once(self):
+        calls = []
+        with patch.object(driver, "registry_record", side_effect=lambda _sid: calls.append(1) or {"kind": "bg", "jobId": "other"}):
+            with self.assertRaises(driver.DriverError):
+                driver._check_holder("sid", "job")
+        self.assertEqual(len(calls), 1)
+
+    def test_a_session_that_stays_gone_still_fails(self):
+        with patch.object(driver, "registry_record", return_value=None), patch.object(driver.time, "sleep"):
+            with self.assertRaises(driver.DriverError):
+                driver._check_holder("sid", "job")
