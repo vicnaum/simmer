@@ -1820,10 +1820,52 @@ def api_command(body):
         raise ValueError("enter a model name")
     if cmd == "effort" and arg not in ("low", "medium", "high", "xhigh", "max", "auto"):
         raise ValueError("enter a supported effort level")
+    if cmd in ("model", "effort"):
+        rec = driver.registry_record(sid)
+        if rec and rec.get("kind") == "bg" and rec.get("jobId") and not setting_ready(sid, rec):
+            # Claude is answering or asking: apply the menu choice the moment it is back at the prompt.
+            with _pending_lock:
+                _pending_settings.setdefault(sid, {})[cmd] = arg
+            actions.DIALOGS.bump()
+            return 200, {"pending": True, "cmd": cmd, "arg": arg}
+        with _pending_lock:
+            _pending_settings.get(sid, {}).pop(cmd, None)       # a newer choice replaces a waiting one
     text = f"/{cmd} {arg}" if arg else f"/{cmd}"
     return api_send({"sid": sid, "text": text, "client_id": body.get("client_id"),
                      "confirm_cold": body.get("confirm_cold")}, command_only=True,
                     session_only=cmd in ("model", "effort"))
+
+
+_pending_settings = {}      # sid -> {"model": ..., "effort": ...}: menu choices made while Claude was busy
+_pending_lock = threading.Lock()
+
+
+def setting_ready(sid, rec):
+    return rec.get("status") in ("idle", "shell") and not session_dialog(sid) and at_prompt(sid, rec)
+
+
+def apply_pending_settings():
+    """Run waiting /model and /effort menu choices once their session is back at the prompt (this session only)."""
+    with _pending_lock:
+        waiting = {sid: dict(choices) for sid, choices in _pending_settings.items() if choices}
+    for sid, choices in waiting.items():
+        rec = driver.registry_record(sid)
+        if not rec or not rec.get("jobId"):
+            with _pending_lock:
+                _pending_settings.pop(sid, None)                # closed: nothing to apply it to
+            continue
+        if not setting_ready(sid, rec):
+            continue
+        for cmd in ("model", "effort"):
+            with _pending_lock:
+                arg = _pending_settings.get(sid, {}).pop(cmd, None)
+            if arg is None:
+                continue
+            try:
+                api_send({"sid": sid, "text": f"/{cmd} {arg}"}, command_only=True, session_only=True)
+            except Exception as error:
+                print(f"pending /{cmd} for {sid[:8]}: {error!r}", flush=True)
+        actions.DIALOGS.bump()
 
 
 def send_and_verify(sid, job, text, images, *, command_only=False, session_only=False, allow_busy=False,
@@ -2192,6 +2234,10 @@ def reconcile_unconfirmed():
 def outbox_loop():
     while True:
         time.sleep(1.5)
+        try:
+            apply_pending_settings()
+        except Exception as e:
+            print("pending settings:", repr(e), flush=True)
         try:
             for sid, items in outbox.load().items():
                 if any(i.get("state") == "queued" for i in items):

@@ -2285,3 +2285,34 @@ class PlanStartedTests(unittest.TestCase):
             with open(path, "a") as f:
                 f.write(row("Start the plan please", "2026-12-22T15:00:00Z"))   # not the exact message
             self.assertAlmostEqual(server.plan_started_at(path), 1797947928.0, places=0)
+
+
+class PendingSettingTests(unittest.TestCase):
+    def setUp(self):
+        server._pending_settings.clear()
+        self.addCleanup(server._pending_settings.clear)
+        self.rec = {"kind": "bg", "jobId": "job", "status": "busy"}
+        for name, value in (("session_dialog", False), ("at_prompt", True)):
+            self.enterContext(patch.object(server, name, return_value=value))
+        self.enterContext(patch.object(server.driver, "registry_record", side_effect=lambda _sid: self.rec))
+        self.send = self.enterContext(patch.object(server, "api_send", return_value=(200, {"delivered": True})))
+
+    def test_a_menu_choice_while_claude_answers_waits_then_applies_to_this_session_only(self):
+        code, result = server.api_command({"sid": "s1", "cmd": "model", "arg": "claude-opus-5-6"})
+        self.assertEqual((code, result["pending"]), (200, True))
+        server.api_command({"sid": "s1", "cmd": "effort", "arg": "max"})
+        server.apply_pending_settings()
+        self.send.assert_not_called()                       # still answering
+        self.rec["status"] = "idle"
+        server.apply_pending_settings()
+        self.assertEqual([c.args[0]["text"] for c in self.send.call_args_list],
+                         ["/model claude-opus-5-6", "/effort max"])
+        self.assertTrue(all(c.kwargs["session_only"] for c in self.send.call_args_list))
+        self.assertEqual(server._pending_settings.get("s1"), {})
+
+    def test_an_idle_session_switches_right_away_and_drops_a_waiting_choice(self):
+        server._pending_settings["s1"] = {"model": "haiku"}
+        self.rec["status"] = "idle"
+        server.api_command({"sid": "s1", "cmd": "model", "arg": "claude-opus-5-6"})
+        self.assertEqual(self.send.call_args.args[0]["text"], "/model claude-opus-5-6")
+        self.assertEqual(server._pending_settings["s1"], {})

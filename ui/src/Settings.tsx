@@ -1,4 +1,4 @@
-import { useStore, needs } from './store'
+import { useStore } from './store'
 import { overlay } from './optimistic'
 import { post, perform, notice, report, type ResponseInfo } from './actions'
 import { drain } from './delivery'
@@ -24,12 +24,15 @@ export function configure(s: Session, setting: 'model' | 'effort' | 'daybreak', 
     key = 'config:' + sid
   return perform(sid, key, async () => {
     const state = useStore.getState()
-    if (state.local[sid]?.some((i) => i.locked)) return
     if (s.cli !== 'codex') {
       notice(sid, 'Running /' + setting + '…')
       const r = await post<
         ResponseInfo & { restore_error?: string; session_only?: boolean; delivered?: boolean }
       >('command', { sid, cmd: setting, arg: value })
+      if ((r as { pending?: boolean }).pending) {
+        notice(sid, 'Switches the ' + setting + ' to ' + value + ' when Claude is back at the prompt.')
+        return
+      }
       report(sid, r)
       if (!useStore.getState().picker[sid])
         notice(
@@ -74,14 +77,10 @@ export function configure(s: Session, setting: 'model' | 'effort' | 'daybreak', 
 export function Settings({ s }: { s: Session }) {
   const models = useStore((st) => st.data?.codex_models)
   const busy = useStore((st) => st.busy['config:' + s.sid])
-  const disabled = useStore(
-    (st) =>
-      !!st.local[s.sid]?.some((i) => i.locked) ||
-      !!st.picker[s.sid] ||
-      (s.cli !== 'codex' && !!st.data && needs(s, st.data)),
-  )
+  // Codex settings follow its own rules. Claude's /model and /effort always work: while Claude is busy, sess applies
+  // them as soon as it is back at the prompt.
+  const disabled = useStore((st) => s.cli === 'codex' && !!st.local[s.sid]?.some((i) => i.locked))
   const codex = s.cli === 'codex'
-  // /model and /effort are local settings: they work at the prompt, also while background commands run.
   const ready = s.status === 'idle' || s.status === 'shell'
   if (codex ? !models?.length : !s.running || s.kind !== 'bg')
     return s.model_name ? (
@@ -109,14 +108,14 @@ export function Settings({ s }: { s: Session }) {
         <select
           data-tip={
             !codex && !ready
-              ? 'Claude is ' + (s.status === 'waiting' ? 'waiting for an answer' : 'working') + ': change the ' + key + ' when it is idle'
+              ? 'Change the ' + key + ' for this session: it switches when Claude is back at the prompt'
               : 'Change the ' + key + ' for this session'
           }
           aria-label={codex ? 'Codex ' + key : label}
           data-cmd={codex ? undefined : key}
           data-codex-setting={codex ? key : undefined}
           value={codex ? current : ''}
-          disabled={busy || !options.length || disabled || (!codex && !ready)}
+          disabled={busy || !options.length || disabled}
           onChange={(e) => configure(s, key, e.target.value)}
         >
           {codex ? (
