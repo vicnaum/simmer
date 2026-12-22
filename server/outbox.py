@@ -106,6 +106,21 @@ def relocate(sid, iid, target, receipt):
             d.setdefault(target, []).append(item)
 
 
+def carry(sid, target):
+    """Move a session's unsent messages (queued, failed, ...) to the id it continues under, so they stay visible."""
+    if sid == target:
+        return 0
+    with actions.edit_json(OUTBOX, {}) as d:
+        moving = [i for i in d.get(sid, []) if i["state"] not in SETTLED and i["state"] != "sending"]
+        for item in moving:
+            item.setdefault("origin", sid)
+            d[sid].remove(item)
+            d.setdefault(target, []).append(item)
+        if sid in d and not d[sid]:
+            del d[sid]
+    return len(moving)
+
+
 def checkpoint(sid, ids, receipt):
     with actions.edit_json(OUTBOX, {}) as d:
         for item in d.get(sid, []):

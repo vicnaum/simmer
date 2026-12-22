@@ -63,8 +63,17 @@ function ChatFrame({
     const escape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setZoom('')
     }
+    // Pictures outside the conversation (your message bubbles, the input box's attachments) open large too.
+    const click = (e: MouseEvent) => {
+      const img = (e.target as HTMLElement).closest?.('img[data-act="zoom"]') as HTMLImageElement | null
+      if (img && !img.closest('#lightbox, .conv')) setZoom(img.src)
+    }
     window.addEventListener('keydown', escape)
-    return () => window.removeEventListener('keydown', escape)
+    document.addEventListener('click', click)
+    return () => {
+      window.removeEventListener('keydown', escape)
+      document.removeEventListener('click', click)
+    }
   }, [])
   return (
     <div className="chat-scroll">

@@ -81,6 +81,8 @@ export function Settings({ s }: { s: Session }) {
       (s.cli !== 'codex' && !!st.data && needs(s, st.data)),
   )
   const codex = s.cli === 'codex'
+  // /model and /effort are local settings: they work at the prompt, also while background commands run.
+  const ready = s.status === 'idle' || s.status === 'shell'
   if (codex ? !models?.length : !s.running || s.kind !== 'bg')
     return s.model_name ? (
       <span className="dock-fact">
@@ -105,12 +107,16 @@ export function Settings({ s }: { s: Session }) {
     return (
       <span className="dock-fact">
         <select
-          data-tip={'Change the ' + key + ' for this session'}
+          data-tip={
+            !codex && !ready
+              ? 'Claude is ' + (s.status === 'waiting' ? 'waiting for an answer' : 'working') + ': change the ' + key + ' when it is idle'
+              : 'Change the ' + key + ' for this session'
+          }
           aria-label={codex ? 'Codex ' + key : label}
           data-cmd={codex ? undefined : key}
           data-codex-setting={codex ? key : undefined}
           value={codex ? current : ''}
-          disabled={busy || !options.length || disabled || (!codex && s.status !== 'idle')}
+          disabled={busy || !options.length || disabled || (!codex && !ready)}
           onChange={(e) => configure(s, key, e.target.value)}
         >
           {codex ? (

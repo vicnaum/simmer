@@ -1686,8 +1686,10 @@ def send_claude(body, sid, iid, phase, *, command_only=False, session_only=False
         raise ValueError("choose a slim mode and keep between 1 and 200 prompts")
     path = transcript_of(sid)          # None for a fresh session that hasn't been sent anything yet
     rec = driver.registry_record(sid)
-    if not rec and not (body.get("wake") and path):
-        raise ValueError("the session isn't running: resume it first")
+    if not rec and not path:
+        raise ValueError("the session isn't running and has no conversation to resume")
+    # A closed session wakes on send, whether or not the page knew it was closed. A cold wake still
+    # asks first (needs_confirm below), as an explicit "Wake & send" does.
     if rec and (rec.get("kind") != "bg" or not rec.get("jobId")):
         raise ValueError("this session runs in a terminal window: type there, or move it to the background "
                          "to use it from Simmer")
@@ -3202,6 +3204,8 @@ def api_resume(body):
         acknowledge_resume(source, r, choice, facts)
     if forked:
         r["fork"] = r["sid"]
+    if r.get("sid") and r["sid"] != source:
+        outbox.carry(source, r["sid"])      # a failed or queued message stays visible on the continued session
     return r
 
 
