@@ -201,14 +201,6 @@ export function Dock({ s }: { s?: Session }) {
         {s && <DockPanel s={s} leading />}
         {s && <Dialogs s={s} />}
         {s && <PlanCard s={s} />}
-        {s?.distill_sources?.map((id) => (
-          <div key={id} className="row">
-            <a href={'#distill:' + encodeURIComponent(id)}>
-              Smart distill history
-              {s.distill_sources!.length > 1 ? ' · ' + id.slice(0, 8) : ''}
-            </a>
-          </div>
-        ))}
         {s && setup && !live && <DistillSetup s={s} />}
         {s && live && <DistillLive key={live.id} s={s} live={live} place="dock" />}
         {s && <EditBar s={s} />}
@@ -238,6 +230,18 @@ export function Dock({ s }: { s?: Session }) {
               </span>
               <AgentPill s={s} />
               <Relations s={s} />
+              {!!s.distill_sources?.length && (
+                <a
+                  className="smeta"
+                  href={'#distill:' + encodeURIComponent(s.distill_sources[0])}
+                  data-tip={
+                    'How the latest Smart distill decided what to keep' +
+                    (s.distill_sources.length > 1 ? ' (' + s.distill_sources.length + ' distills in this session)' : '')
+                  }
+                >
+                  distill history
+                </a>
+              )}
             </div>
           </div>
         ) : (
