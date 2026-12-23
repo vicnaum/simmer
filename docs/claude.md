@@ -89,3 +89,13 @@ Rules learned:
 - A closed session leaves its request open. The newest connection of a session takes over, and a dead one gets nothing.
 - Options saved with a job are in `~/.claude/jobs/<job>/state.json` (`respawnFlags`). Adding the mod there before waking
   keeps the same session.
+
+## The check for new Claude versions
+
+`server/claude_check.py` runs inside Simmer, once per Claude Code version (looked up every 10 minutes): about a minute
+with one Haiku session that tries the mod, sending (exact, through the box, recorded as the person's), typing, stopping,
+going back, permission and question cards, background commands, subagents, waking up and the trust question. A failed
+step is tried again after 15 minutes; only then the page says what broke. If Claude doesn't answer at all (offline,
+usage limit) it tries again after an hour. The session is hidden and deleted with its conversation. It never uses
+`/model`, which would save a default for all sessions. Result: `~/.claude/sess/claude-check/state.json`; delete the
+file to run it again. Its prompts stay in `~/.claude/history.jsonl`.

@@ -1,3 +1,5 @@
+import unittest_sandbox  # noqa: F401 - isolate homes before importing Simmer's modules
+
 import json
 import os
 import subprocess
@@ -57,6 +59,16 @@ class PlanValueTest(unittest.TestCase):
 
     def test_ratio_of_a_full_week(self):
         self.assertEqual(self.value(), {"ratio": 69.02, "week": 46.0})
+
+    def test_second_account_is_measured_from_its_own_week(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        ledger = Mock(read_finished_period=Mock(return_value={**self.period, "amount": 1587.25}))
+        value = plan_value.PlanValue(ledger, login=lambda: LOGIN, account="b")
+        value.path = os.path.join(folder, "plan-b.json")
+        with patch.object(actions.DIALOGS, "bump"):
+            value.refresh()
+        ledger.read_finished_period.assert_called_once_with("claude-b")
+        self.assertEqual(value.value["ratio"], 34.51)
 
     def test_api_prices_without_a_measured_week_or_a_known_plan(self):
         self.assertIsNone(self.value(period=None))

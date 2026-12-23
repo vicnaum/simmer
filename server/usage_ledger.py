@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+import claude_profiles
 import re
 import shutil
 import sqlite3
@@ -382,22 +383,62 @@ class Ledger:
                               ((*point[:5], point[5] if point[5] is not None else -1)
                                for point in _meter_rows(provider, ts, limits)))
 
+    def _upgrade_claude_meters(self, profiles, launches):
+        # Pre-upgrade status samples carry no SID. The original snapshots
+        # may already have been overwritten, so exact matches cannot repair
+        # the historical series. Quarantine it once in the refresh transaction.
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_claude_meters'").fetchone():
+            return
+        mixed = (len(profiles) > 1
+                 or any(object_of(entry).get("account_history") for entry in launches.values())
+                 or self.conn.execute("SELECT 1 FROM meters WHERE provider='claude-b' LIMIT 1").fetchone() is not None
+                 or any(claude_profiles.saved(p.name, self.sess_dir) == "b"
+                        for p in (self.sess_dir / "claude-accounts").glob("*") if p.is_file()))
+        self.conn.execute("""CREATE TABLE legacy_claude_meters AS SELECT * FROM meters
+                             WHERE provider IN ('claude','claude-b') AND ?""", (mixed,))
+        if mixed:
+            self.conn.execute("DELETE FROM meters WHERE provider IN ('claude','claude-b')")
+            # Force each available transcript to repopulate its own meter events.
+            self.conn.execute("UPDATE files SET signature='[]' WHERE provider IN ('claude','claude-b')")
+
     def refresh(self):
         """Ingest file appends and current status snapshots in one transaction."""
         self.conn.execute("BEGIN IMMEDIATE")
         stats = Counter(files=0, changed=0, bytes_read=0, unreadable=0)
         try:
+            profiles = claude_profiles.configured(home=self.claude_home, state=self.sess_dir)
+            try:
+                launches = _loads((self.sess_dir / "launched.json").read_bytes())
+            except FileNotFoundError:
+                launches = {}
+            self._upgrade_claude_meters(profiles, launches)
             known = {row[0]: row[1:] for row in self.conn.execute(
                 "SELECT path,id,signature,offset,head,anchor FROM files")}
-            for provider, root in (("claude", self.claude_home / "projects"),
-                                   ("codex", self.codex_home / "sessions")):
+            shared = claude_profiles.shared(profiles)
+            if shared:
+                profiles = profiles[:1]
+            roots = [("claude" if profile.id == "a" else "claude-b", profile.home / "projects")
+                     for profile in profiles]
+            for provider, root in [*roots, ("codex", self.codex_home / "sessions")]:
                 for path in root.rglob("*.jsonl"):
+                    if not shared and provider == "claude-b" and not path.resolve().is_relative_to(root):
+                        continue
+                    moves = []
+                    if provider != "codex":
+                        sid = _claude_location(path)[0]
+                        moves = object_of(launches.get(sid)).get("account_history", [])
+                    if shared and provider != "codex":
+                        provider = "claude-b" if claude_profiles.saved(sid, self.sess_dir) == "b" else "claude"
+                        # Discovery can precede the first registry record for a new worker.
+                        if str(path) in known:
+                            self.conn.execute("UPDATE files SET provider=? WHERE path=? AND provider<>?",
+                                              (provider, str(path), provider))
                     stats["files"] += 1
                     try:
                         with path.open("rb") as stream:
                             self.conn.execute("SAVEPOINT source_scan")
                             try:
-                                read = self._scan(path, stream, provider, known.get(str(path)))
+                                read = self._scan(path, stream, provider, known.get(str(path)), moves)
                             except OSError:
                                 self.conn.execute("ROLLBACK TO source_scan")
                                 raise
@@ -414,15 +455,23 @@ class Ledger:
                     snap = _loads(path.read_bytes())
                 except OSError:
                     continue
-                self._record_meters("claude", timestamp(snap.get("ts")), _limits(snap))
+                ts = timestamp(snap.get("ts"))
+                account = claude_profiles.snapshot_account(path.stem, dict(snap, ts=ts), launches, self.sess_dir)
+                provider = "claude-b" if account == "b" else "claude"
+                self._record_meters(provider, ts, _limits(snap))
             self.conn.commit()
         except BaseException:
             self.conn.rollback()
             raise
         return dict(stats)
 
-    def _scan(self, path, stream, provider, old):
+    def _scan(self, path, stream, provider, old, moves=()):
         signature = _signature(os.fstat(stream.fileno()))
+        # A transfer changes attribution even if no bytes were appended. Include
+        # its time boundaries in the file version used by both incremental caches.
+        if moves:
+            boundaries = [(m["at"], m["account"], m["target"]) for m in moves]
+            signature = (*signature[:-1], json.dumps(boundaries), signature[-1])
         size = signature[-1]
         offset = 0
         if old is None:
@@ -433,7 +482,7 @@ class Ledger:
             previous = tuple(json.loads(saved))
             if signature == previous:
                 return None
-            if (signature[:2] == previous[:2] and size > previous[-1]
+            if (signature[:2] == previous[:2] and signature[4:-1] == previous[4:-1] and size > previous[-1]
                     and head == _digest(stream, 0, min(saved_offset, 64))
                     and anchor == _digest(stream, max(0, saved_offset - 128), saved_offset)):
                 offset = saved_offset
@@ -442,7 +491,13 @@ class Ledger:
         start = offset
         stream.seek(offset)
         events = []
-        is_claude = provider == "claude"
+        is_claude = provider != "codex"
+        # Older forks copied source-account meters without tagging the meter
+        # itself. Discard readings in the inherited prefix (including any
+        # before the first copied message), retaining new local readings.
+        initial_meters = []
+        copied_prefix = False
+        local_turn = bool(offset)
         while offset < size:
             raw = stream.readline(size - offset)
             if not raw.endswith(b"\n"):
@@ -462,16 +517,33 @@ class Ledger:
             ts = timestamp(row.get("timestamp"))
             payload = object_of(row.get("payload"))
             kind = row.get("type")
+            if is_claude and kind in ("user", "assistant"):
+                if object_of(row.get("forkedFrom")).get("sessionId"):
+                    copied_prefix = True
+                    initial_meters.clear()
+                else:
+                    local_turn = True
             if not is_claude and (kind == "rate_limit_event" or payload.get("type") in
                                   ("token_count", "rate_limit_event")):
                 self._record_meters(provider, ts, _limits(payload or row))
             event = (_claude_event if is_claude else _codex_event)(row, pos, ts)
             if event:
                 category, detail = event
+                billed = provider
+                if moves and ts is not None:
+                    account = claude_profiles.account_at(moves, ts)
+                    billed = "claude-b" if account == "b" else "claude"
+                    if category == "request":
+                        detail["provider"] = billed
                 if category == "meter":
-                    self._record_meters(provider, ts, detail)
+                    if local_turn:
+                        self._record_meters(billed, ts, detail)
+                    elif not copied_prefix:
+                        initial_meters.append((billed, ts, detail))
                 else:
                     events.append((file_id, pos, ts, category, json.dumps(detail, separators=(",", ":"))))
+        for sample in initial_meters:
+            self._record_meters(*sample)
         self.conn.executemany("INSERT INTO events VALUES (?,?,?,?,?)", events)
         self.conn.execute("UPDATE files SET signature=?, offset=?, head=?, anchor=? WHERE id=?",
                           (json.dumps(signature), offset, _digest(stream, 0, min(offset, 64)),
@@ -502,7 +574,7 @@ class Ledger:
     def read_period(self, provider, *, now=None, rates=None):
         """Read the current provider week from a single, read-only snapshot."""
         now = time.time() if now is None else now
-        pool = {"claude": "account", "codex": "codex"}[provider]
+        pool = {"claude": "account", "claude-b": "account", "codex": "codex"}[provider]
         with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
             conn.execute("BEGIN")
             meter = conn.execute("""SELECT ts,used,resets FROM meters
@@ -522,7 +594,7 @@ class Ledger:
     def read_finished_period(self, provider, *, now=None, rates=None):
         """Read the last provider week that is over: its final meter reading and the usage up to it."""
         now = time.time() if now is None else now
-        pool = {"claude": "account", "codex": "codex"}[provider]
+        pool = {"claude": "account", "claude-b": "account", "codex": "codex"}[provider]
         with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
             conn.execute("BEGIN")
             meter = conn.execute("""SELECT ts,used,resets FROM meters
@@ -715,7 +787,7 @@ def _correct_claude(candidates, api, single_agent):
                 obs.request = replace(obs.request, tokens=replace(t, input=0), unknown_input=True)
 
 
-def _claude_file(path, events):
+def _claude_file(path, events, provider="claude"):
     parent, project, side_file = _claude_location(path)
     side_session = f"{parent}/{path.stem}" if side_file else parent
     states = {}
@@ -734,7 +806,7 @@ def _claude_file(path, events):
             if ident == str(pos):
                 ident = f"{side_session}:{pos}"
             session = side_session if side_file else event.get("session") or parent
-            request = Request(ident, ts, "claude",
+            request = Request(ident, ts, event.get("provider", provider),
                               event.get("entrypoint") or (state.entrypoint if state else "unknown"),
                               event["model"], TokenCounts(*event["usage"]), session,
                               event.get("project") or (state.project if state else project),
@@ -825,9 +897,17 @@ def _codex_file(path, events):
     return found.values()
 
 
+def _request_namespace(provider):
+    return "claude" if provider == "claude-b" else provider
+
+
 def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
     scope = "WHERE f.provider=?" if provider else ""
     params = (since, until, provider) if provider else (since, until)
+    # A shared transcript can span both subscriptions. Filter its requests
+    # after reconstructing the stream, not by the current owner of the file.
+    if provider in ("claude", "claude-b"):
+        scope, params = "WHERE f.provider IN ('claude','claude-b')", (since, until)
     paths = conn.execute(f"""SELECT f.id, f.path, f.provider FROM files f JOIN
         (SELECT DISTINCT file_id FROM events WHERE ts>=? AND ts<?) recent ON f.id=recent.file_id
         {scope} ORDER BY f.id""", params).fetchall()
@@ -836,7 +916,7 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
         for (name,) in conn.execute("""SELECT DISTINCT f.path FROM events e JOIN files f ON f.id=e.file_id
                                        WHERE e.kind='synthetic'"""):
             path = Path(name)
-            claude_synthetic.add(path.parent.parent.name if "subagents" in path.parts else path.stem)
+            claude_synthetic.add(_claude_location(path)[0])
     api = _api_usage(conn, (_claude_location(Path(name))[0] for _, name, kind in paths if kind != "codex"))
     single_agents = _single_agent_files(conn) if provider != "codex" else set()
     canonical = {}
@@ -844,11 +924,11 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
         path = Path(name)
         rows = [(pos, ts, kind, json.loads(data)) for pos, ts, kind, data in conn.execute(
             "SELECT pos,ts,kind,data FROM events WHERE file_id=? ORDER BY pos", (file_id,))]
-        candidates = (_claude_file if file_provider == "claude" else _codex_file)(path, rows)
-        if file_provider == "claude":
+        candidates = (_claude_file(path, rows, file_provider) if file_provider != "codex" else _codex_file(path, rows))
+        if file_provider != "codex":
             _correct_claude(candidates, api, name in single_agents)
             synthetic = claude_synthetic
-            parent = path.parent.parent.name if "subagents" in path.parts else path.stem
+            parent = _claude_location(path)[0]
         else:
             synthetic = codex_synthetic
             meta = next((event for _, _, kind, event in rows if kind == "meta"), {})
@@ -857,7 +937,9 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
         for obs in candidates:
             request = obs.request
             marked = path_synthetic or request.session_id.split("/")[0] in synthetic
-            key = file_provider, request.id
+            # A fork can belong to another subscription. Pick the original
+            # request across Claude profiles before filtering by payer.
+            key = _request_namespace(request.provider), request.id
             previous = canonical.get(key)
             if previous and previous.rank >= obs.rank:
                 if marked and not previous.request.synthetic:
@@ -871,6 +953,8 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
     states = {}
     for obs in canonical.values():
         request = obs.request
+        if provider and request.provider != provider:
+            continue
         if since <= request.ts < until:
             requests.append(request)
         state = obs.turn
@@ -910,7 +994,7 @@ def api_cost(request, overrides=None):
 
 def _price_tokens(provider, model, tokens, overrides=None):
     rates = (overrides or {}).get(model)
-    if rates is None and provider == "claude":
+    if rates is None and provider in ("claude", "claude-b"):
         rates = _sess_claude_rates(model)
     if rates is None:
         return None
@@ -959,7 +1043,7 @@ def _summarize_period(requests, provider, rates):
         for group in (total, projects[project], sessions[sid], project_sessions[project][sid]):
             group.add(r, tokens, usd)
 
-    unit = "usd" if provider == "claude" or (total.requests and not total.unpriced_requests) else "tokens"
+    unit = "usd" if provider != "codex" or (total.requests and not total.unpriced_requests) else "tokens"
 
     def amount(group):
         return group.cost_usd if unit == "usd" else group.tokens
@@ -995,6 +1079,7 @@ class SessionCost:
     first: float
     last: float
     tokens: TokenCounts
+    usd_by_provider: dict[str, float] | None = None
 
     def as_dict(self):
         return {**vars(self), "tokens": {**vars(self.tokens), "total": self.tokens.total}}
@@ -1005,12 +1090,17 @@ def combine_costs(parts):
     if not parts:
         return None
     priced = [part.usd for part in parts if part.usd is not None]
+    amounts = defaultdict(list)
+    for part in parts:
+        for provider, amount in (part.usd_by_provider or {}).items():
+            amounts[provider].append(amount)
     return SessionCost(math.fsum(priced) if priced else None, sum(p.requests for p in parts),
                        sum(p.unpriced_requests for p in parts), min(p.first for p in parts),
-                       max(p.last for p in parts), add_tokens(p.tokens for p in parts))
+                       max(p.last for p in parts), add_tokens(p.tokens for p in parts),
+                       {name: math.fsum(values) for name, values in amounts.items()} or None)
 
 
-_COST_CACHE_VERSION = 4
+_COST_CACHE_VERSION = 5
 _COST_TOKEN_COLUMNS = ", ".join(key + " INTEGER" for key in _TOKEN_FIELDS)
 _COST_TABLES = {"cost_source", "cost_files", "cost_candidates", "cost_totals"}
 _COST_SCHEMA = f"""
@@ -1020,14 +1110,14 @@ _COST_SCHEMA = f"""
                              receipt INTEGER, single_agent INTEGER);
     CREATE TABLE cost_candidates (
         provider TEXT NOT NULL, id TEXT NOT NULL, file_id INTEGER NOT NULL, session TEXT NOT NULL,
-        project TEXT NOT NULL, model TEXT NOT NULL, ts REAL, rank INTEGER, tools INTEGER, {_COST_TOKEN_COLUMNS},
+        project TEXT NOT NULL, model TEXT NOT NULL, ts REAL, rank INTEGER, tools INTEGER, payer TEXT NOT NULL, {_COST_TOKEN_COLUMNS},
         PRIMARY KEY (provider, id, rank DESC, tools DESC, file_id)
     ) WITHOUT ROWID;
     CREATE INDEX cost_candidate_file ON cost_candidates(file_id);
     CREATE INDEX cost_candidate_session ON cost_candidates(provider, session);
     CREATE TABLE cost_totals (
-        provider TEXT, session TEXT, project TEXT, model TEXT, first REAL, last REAL, requests INTEGER,
-        {_COST_TOKEN_COLUMNS}, PRIMARY KEY (provider, session, project, model)
+        provider TEXT, session TEXT, project TEXT, model TEXT, payer TEXT, first REAL, last REAL, requests INTEGER,
+        {_COST_TOKEN_COLUMNS}, PRIMARY KEY (provider, session, project, model, payer)
     ) WITHOUT ROWID;
     PRAGMA user_version={_COST_CACHE_VERSION};
     COMMIT;
@@ -1141,7 +1231,7 @@ class SessionCostReader:
 
     def sync_files(self, source, cache, previous, latest):
         changes = {file_id for file_id in previous.keys() | latest.keys() if previous.get(file_id) != latest.get(file_id)}
-        params = ", ".join("?" for _ in range(9 + len(_TOKEN_FIELDS)))
+        params = ", ".join("?" for _ in range(10 + len(_TOKEN_FIELDS)))
         api = _api_usage(source, (_claude_location(Path(latest[fid][0]))[0] for fid in changes
                                   if fid in latest and latest[fid][4] is not None))
         for file_id in sorted(changes):
@@ -1162,9 +1252,9 @@ class SessionCostReader:
                 if not events:
                     raise sqlite3.OperationalError("Usage ledger file changed during cost refresh")
                 path, provider, _, _, _, single_agent = version
-                parser = _claude_file if provider == "claude" else _codex_file
                 rows = [(pos, ts, kind, json.loads(data)) for pos, ts, kind, data in events if pos is not None]
-                candidates = parser(Path(path), rows)
+                candidates = (_claude_file(Path(path), rows, "claude-b") if provider == "claude-b"
+                              else _claude_file(Path(path), rows) if provider == "claude" else _codex_file(Path(path), rows))
                 if provider != "codex":
                     _correct_claude(candidates, api, single_agent)
                 cache.executemany(f"INSERT INTO cost_candidates VALUES ({params})",
@@ -1177,8 +1267,9 @@ class SessionCostReader:
         request = obs.request
         paid_usage, original, has_usage, has_turn, tools = obs.rank
         rank = paid_usage * 8 + original * 4 + has_usage * 2 + has_turn
-        return (request.provider, request.id, file_id, request.session_id, request.project or "", request.model,
-                request.ts, rank, tools, *vars(request.tokens).values())
+        # Deduplicate across Claude accounts, but keep the winning request's payer.
+        return (_request_namespace(request.provider), request.id, file_id, request.session_id, request.project or "", request.model,
+                request.ts, rank, tools, request.provider, *vars(request.tokens).values())
 
     @staticmethod
     def refresh_totals(cache):
@@ -1192,21 +1283,22 @@ class SessionCostReader:
         cache.execute("DELETE FROM cost_totals WHERE (provider,session) IN (SELECT provider,session FROM changed_sessions)")
         cache.execute(f"""
             INSERT INTO cost_totals
-            SELECT candidate.provider, candidate.session, project, model, MIN(ts), MAX(ts), COUNT(*),
+            SELECT candidate.provider, candidate.session, project, model, payer, MIN(ts), MAX(ts), COUNT(*),
                    {', '.join('SUM(' + key + ')' for key in _TOKEN_FIELDS)}
             FROM changed_sessions AS changed CROSS JOIN cost_candidates AS candidate USING (provider,session)
             WHERE file_id = (SELECT file_id FROM cost_candidates WHERE provider=candidate.provider AND id=candidate.id
                              ORDER BY rank DESC, tools DESC, file_id LIMIT 1)
-            GROUP BY candidate.provider, candidate.session, project, model
+            GROUP BY candidate.provider, candidate.session, project, model, payer
         """)
 
     def load_totals(self, cache):
         parts, projects = defaultdict(list), {}
-        for provider, sid, project, model, first, last, requests, *sums in cache.execute("SELECT * FROM cost_totals"):
+        for provider, sid, project, model, payer, first, last, requests, *sums in cache.execute("SELECT * FROM cost_totals"):
             key = "codex:" + sid if provider == "codex" else sid
             tokens = TokenCounts(*sums)
             usd = _price_tokens(provider, model, tokens, self.rates)
-            parts[key].append(SessionCost(usd, requests, requests if usd is None else 0, first, last, tokens))
+            parts[key].append(SessionCost(usd, requests, requests if usd is None else 0, first, last, tokens,
+                                          {payer: usd} if usd is not None else None))
             if project and os.path.isabs(project) and (last, project) > projects.get(key, (0, "")):
                 projects[key] = (last, project)
         return {key: (projects.get(key, (0, None))[1], combine_costs(costs)) for key, costs in parts.items()}

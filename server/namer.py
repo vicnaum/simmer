@@ -8,12 +8,14 @@ Reads the sessions sess shows (GET /api/sessions), asks Claude Haiku in a few ba
 them, and stores the answers in ~/.claude/sess/state.json as name_by="haiku". Names the user set himself
 are never touched; transcripts are never modified.
 """
+from collections import defaultdict
 import json
 import os
 import subprocess
 import sys
 import urllib.request
 
+import claude_profiles
 import skills_api
 
 MODEL = "claude-haiku-5-5"
@@ -61,11 +63,11 @@ def eligible(s):
     return s.get("title_source") != "user" or bool(VAGUE.search(t))
 
 
-def haiku(system, payload, schema):
+def haiku(system, payload, schema, *, account="a"):
     cmd = ["claude", "-p", "--model", MODEL, "--tools", "", "--no-session-persistence", "--setting-sources", "",
            "--system-prompt", system, "--output-format", "json", "--json-schema", json.dumps(schema)]
     r = subprocess.run(cmd, input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
-                       timeout=300, cwd=os.path.expanduser("~"))
+                       timeout=300, cwd=os.path.expanduser("~"), env=claude_profiles.get(account).env())
     if r.returncode:
         raise RuntimeError(f"claude -p failed: {(r.stderr or r.stdout)[-400:]}")
     out = json.loads(r.stdout)
@@ -89,42 +91,43 @@ def main():
     sessions, projects = state["branches"], state["projects"]
     cost = 0.0
     if "--projects-only" not in args:
-        items = []
+        items = defaultdict(list)
         for p in data["projects"]:
             for s in p["sessions"]:
                 alias = sessions.get(s["key"]) or {}
                 if not eligible(s) or (clean_name(alias.get("name")) and alias.get("name_by")):
                     continue
-                items.append({"id": s["key"], "title": s.get("orig_title") or s["title"], "project": p["folder"],
+                items[s.get("account") or "a"].append({"id": s["key"], "title": s.get("orig_title") or s["title"], "project": p["folder"],
                               "role": s.get("role") or "", "agent": s.get("agent") or "",
                               "first": (s.get("first_prompt") or "")[:300], "last": (s.get("last_prompt") or "")[:200]})
         schema = {"type": "object", "properties": {"names": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"}, "name": {"type": ["string", "null"]}}, "required": ["id", "name"]}}},
             "required": ["names"]}
         renamed = 0
-        for i in range(0, len(items), BATCH):
-            batch = items[i:i + BATCH]
-            res, c = haiku(SESSION_SYSTEM, {"sessions": batch}, schema)
-            cost += c or 0
-            titles = {b["id"]: b["title"] for b in batch}
-            updates = {}
-            for n in res.get("names", []):
-                name = clean_name(n.get("name"))
-                if n.get("id") in titles and name and name != titles[n["id"]]:
-                    renamed += 1
-                    print(f"  {titles[n['id']][:50]!r:54} -> {name}")
-                    updates[n["id"]] = name
-            if not dry and updates:
-                store.rename(updates, "haiku", expected=sessions)
-        print(f"sessions: {len(items)} checked, {renamed} renamed")
+        for account, account_items in items.items():
+            for i in range(0, len(account_items), BATCH):
+                batch = account_items[i:i + BATCH]
+                res, c = haiku(SESSION_SYSTEM, {"sessions": batch}, schema, account=account)
+                cost += c or 0
+                titles = {b["id"]: b["title"] for b in batch}
+                updates = {}
+                for n in res.get("names", []):
+                    name = clean_name(n.get("name"))
+                    if n.get("id") in titles and name and name != titles[n["id"]]:
+                        renamed += 1
+                        print(f"  {titles[n['id']][:50]!r:54} -> {name}")
+                        updates[n["id"]] = name
+                if not dry and updates:
+                    store.rename(updates, "haiku", expected=sessions)
+        print(f"sessions: {sum(map(len, items.values()))} checked, {renamed} renamed")
     if "--sessions-only" not in args:
         redo = "--projects-all" in args       # re-name every project not named by the user
         named = {ident for ident, alias in projects.items()
                  if clean_name(alias.get("name"), 60) and (alias.get("name_by") != "haiku" or not redo)}
         items = [{"id": p["cwd"], "folder": p["folder"], "readme": folder_context(p["cwd"]),
-                  "titles": [s["title"] for s in p["sessions"][:12]]}
+                  "titles": [s["title"] for s in p["sessions"] if s.get("account") != "b"][:12]}
                  for p in data["projects"]
-                 if p["cwd"] not in named]
+                 if p["cwd"] not in named and any(s.get("account") != "b" for s in p["sessions"])]
         schema = {"type": "object", "properties": {"names": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"}, "name": {"type": ["string", "null"]}}, "required": ["id", "name"]}}},
             "required": ["names"]}

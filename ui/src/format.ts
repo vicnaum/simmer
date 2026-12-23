@@ -1,21 +1,35 @@
-import type { Cost, BranchCost, SummaryCost, Session } from './types'
+import type { Cost, BranchCost, SummaryCost, Session, PriceSplit } from './types'
 let skew = 0
 export function syncTime(server: number) {
   skew = server - Date.now() / 1000
 }
 export const now = () => Date.now() / 1000 + skew
 const k = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : Math.round((n || 0) / 1000) + 'k')
-// What usage really costs the user: the price of their plan against the API price of one full week, measured by the server
-// (plan_value.py). Until a full week has been measured the ratio is 1 and every price is an API price.
+type Account = NonNullable<Session['account']>
+type PlanValue = { ratio: number; week: number }
+// What usage really costs the user, for each Claude account: the price of its plan against the API price of one full
+// week, measured by the server (plan_value.py). Until a full week has been measured for an account its ratio is 1
+// and its prices are API prices. Codex is shown at the first account's value.
 // Prices sent back to the server (cold and slim quotes) stay in API dollars: convert only for display.
-let SUB_WEEK: number | null = null
-let SUBSIDY = 1
-export function setPlanValue(value?: { ratio: number; week: number } | null) {
-  SUB_WEEK = value?.week ?? null
-  SUBSIDY = value?.ratio ?? 1
+const PLANS: Record<Account, PlanValue | null> = { a: null, b: null }
+export function setPlanValues(values?: Partial<Record<Account, PlanValue | null>> | null) {
+  PLANS.a = values?.a ?? null
+  PLANS.b = values?.b ?? null
 }
-function usd(api: number) {
-  const x = api / SUBSIDY
+const ratio = (account: Account) => PLANS[account]?.ratio ?? 1
+/** The plan's price for one week, or null while it is unknown. */
+export const planWeek = (account: Account) => PLANS[account]?.week ?? null
+
+// Historical costs follow the payer even after a switch.
+type Pricing = Account | PriceSplit
+function valueOf(api: number, pricing: Pricing) {
+  if (typeof pricing === 'string') return api / ratio(pricing)
+  return ((pricing.claude || 0) + (pricing.codex || 0)) / ratio('a') + (pricing['claude-b'] || 0) / ratio('b')
+}
+function usd(api: number, pricing: Pricing = 'a') {
+  return displayValue(valueOf(api, pricing))
+}
+function displayValue(x: number) {
   if (x >= 0.0995) return apiDollars.format(x)
   if (x > 0 && x < 0.0005) return '<0.1¢'
   return (x * 100).toFixed(1) + '¢'
@@ -23,12 +37,15 @@ function usd(api: number) {
 export function warmPerDay(s: Pick<Session, 'ctx' | 'cost'>) {
   return ((s.ctx || 0) * (s.cost?.cache_read_per_million || 0) * 32) / 1e6
 }
-const apiNote = (api: number) =>
-  SUB_WEEK == null
-    ? 'At API prices'
-    : `At API prices: ${apiDollars.format(api)} (${Math.round(SUBSIDY)}× the subscription value)`
+function apiNote(api: number, pricing: Pricing = 'a') {
+  const account = typeof pricing === 'string' ? pricing
+    : !pricing['claude-b'] ? 'a' : pricing.claude || pricing.codex ? 'mixed' : 'b'
+  if (account === 'mixed') return PLANS.a || PLANS.b ? `At API prices: ${apiDollars.format(api)} (mixed)` : 'At API prices'
+  const plan = PLANS[account]
+  return plan ? `At API prices: ${apiDollars.format(api)} (${Math.round(plan.ratio)}× the subscription value)` : 'At API prices'
+}
 // The server words some cold-start questions itself, with an API price in them.
-const subPrices = (text: string) => text.replace(/≈\$([\d.]+)/g, (_, n) => '≈' + usd(Number(n)))
+const subPrices = (text: string, account: Account = 'a') => text.replace(/≈\$([\d.]+)/g, (_, n) => '≈' + usd(Number(n), account))
 const apiDollars = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
@@ -38,14 +55,27 @@ const apiDollars = new Intl.NumberFormat('en-US', {
 
 const compactTokens = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 0 })
 const apiCostDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-function apiCostLabel(cost: SummaryCost | Cost | null, compact = false) {
+export function sessionTotal(rows: Pick<Session, 'api_cost' | 'account'>[]) {
+  let api = 0, priced = 0
+  const split: PriceSplit = {}
+  for (const { api_cost: cost, account } of rows) {
+    if (cost?.usd == null) continue
+    priced++
+    api += cost.usd
+    const parts: PriceSplit = cost.usd_by_provider ?? { [account === 'b' ? 'claude-b' : 'claude']: cost.usd }
+    for (const key of ['claude', 'claude-b', 'codex'] as const)
+      split[key] = (split[key] || 0) + (parts[key] || 0)
+  }
+  return priced ? `Recorded branch costs · ${usd(api, split)}\n${apiNote(api, split)}` : undefined
+}
+function apiCostLabel(cost: SummaryCost | Cost | null, compact = false, account: Account = 'a') {
   if (!cost) return 'No recorded usage'
   if (cost.usd == null) return compact ? `${compactTokens.format(cost.tokens.total)} tok` : 'no price'
-  const value = cost.usd / SUBSIDY
-  return compact && value >= 100 ? `$${Math.round(value).toLocaleString('en-US')}` : usd(cost.usd)
+  const value = valueOf(cost.usd, cost.usd_by_provider ?? account)
+  return compact && value >= 100 ? `$${Math.round(value).toLocaleString('en-US')}` : displayValue(value)
 }
-function apiCostLine(label: string, cost: SummaryCost | Cost | null) {
-  let text = `${label} · ${apiCostLabel(cost)}`
+function apiCostLine(label: string, cost: SummaryCost | Cost | null, account: Account = 'a') {
+  let text = `${label} · ${apiCostLabel(cost, false, account)}`
   if (cost && cost.usd == null) text += ` · ${cost.tokens.total.toLocaleString()} tokens`
   else if (cost?.unpriced_requests) text += ` · ${cost.unpriced_requests.toLocaleString()} requests with no price`
   return text
@@ -58,7 +88,7 @@ function apiCostTip(label: string, cost: Cost | null) {
   const writes = `${count(cache_5m)} 5m · ${count(cache_1h)} 1h · ${count(cache_unsplit)} unspecified cache write`
   return [
     apiCostLine(label, cost),
-    ...(cost.usd == null ? [] : [apiNote(cost.usd)]),
+    ...(cost.usd == null ? [] : [apiNote(cost.usd, cost.usd_by_provider ?? 'a')]),
     tokens,
     writes,
     ...(thinking == null ? [] : [`${count(thinking)} thinking tokens (within output)`]),
@@ -96,7 +126,7 @@ const fmtTime = (ts: string | number) => {
   const d = new Date(ts)
   return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
-export { k, usd, apiNote, subPrices, SUB_WEEK, SUBSIDY, mmss, lvl, dur, ago, apiCostLabel, apiCostLine, apiCostTip, branchCostTip, fmtTime }
+export { k, usd, apiNote, subPrices, mmss, lvl, dur, ago, apiCostLabel, apiCostLine, apiCostTip, branchCostTip, fmtTime }
 
 // Match server.py _pace before assigning a threshold color.
 export function weeklyPace(used: number, resets: number, time: number) {

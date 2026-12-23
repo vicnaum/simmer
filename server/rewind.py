@@ -12,7 +12,7 @@ import transcript
 
 
 # Remote links, spend and request journals belong to the source session.
-_SESSION_ONLY = {"bridge-session", "continued-in", "cost-state", "data-flow-records",
+_SESSION_ONLY = {"bridge-session", "continued-in", "cost-state", "data-flow-records", "rate_limit_event",
                  "api-request", "api-request-blob", "api-request-shape"}
 
 
@@ -73,7 +73,8 @@ def fork(path, pos, uuid, *, verify):
                     continue
                 record = json.loads(raw)
                 kind = record.get("type")
-                if kind in _SESSION_ONLY or uuid in (record.get("messageId"), record.get("leafUuid")):
+                if (kind in _SESSION_ONLY or record.get("subtype") == "rate_limit_event"
+                        or uuid in (record.get("messageId"), record.get("leafUuid"))):
                     continue
                 if "sessionId" in record:
                     record["sessionId"] = sid
@@ -101,5 +102,7 @@ def fork(path, pos, uuid, *, verify):
         if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
                 after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
             raise ValueError("The transcript changed while forking. Try again when it is idle.")
+        import claude_profiles
+        claude_profiles.inherit(source.stem, sid, source)
         os.link(staged, source.with_name(staged.name))
     return sid

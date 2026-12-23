@@ -1,7 +1,7 @@
 import { useStore } from './store'
-import { starInProject, askArchive, panel, adopt } from './controls'
+import { starInProject, askArchive, panel, adopt, detach } from './controls'
 import type { Session } from './types'
-let drag: { key: string; project?: HTMLElement; row: HTMLElement; path?: string; zone?: string } | undefined
+let drag: { key: string; project?: HTMLElement; row: HTMLElement; kid: boolean; path: string; zone?: string } | undefined
 export function startDrag(e: React.DragEvent<HTMLDivElement>, s: Session, kid: boolean) {
   const row = e.currentTarget
   const project = row.closest<HTMLElement>('.proj') ?? undefined
@@ -9,7 +9,8 @@ export function startDrag(e: React.DragEvent<HTMLDivElement>, s: Session, kid: b
     key: s.key,
     row,
     project,
-    path: kid ? undefined : s.cwd,
+    kid,
+    path: s.cwd,
     zone: row.closest<HTMLElement>('.zone')?.dataset.zone,
   }
   project?.classList.add('session-drag-source')
@@ -46,8 +47,11 @@ function dragTarget(e: React.DragEvent, drop = false) {
   if (lead && middle && !(s.parent_chosen && s.parent === lead.key)) {
     if (drop) void adopt(s, lead)
     else row!.classList.add('nest-drop')
+  } else if (header && drag.kid && (header.parentElement === drag.project || cwd === s.cwd)) {
+    if (drop) void detach(s)
+    else header.classList.add('project-drop')
   } else if (header && cwd && s.cli === 'claude' && cwd !== s.cwd) {
-    if (drop) panel({ kind: 'move-project', key: s.key, target: cwd })
+    if (drop) panel({ kind: 'move-project', key: s.key, target: cwd, detach: drag.kid })
     else header.classList.add('project-drop')
   } else if (zone && zone.dataset.p === drag.path) {
     const target = zone.dataset.zone
@@ -64,6 +68,7 @@ function dragTarget(e: React.DragEvent, drop = false) {
   if (drop) endDrag()
 }
 export const dragHandlers = {
+  onDragEnter: (e: React.DragEvent) => dragTarget(e),
   onDragOver: (e: React.DragEvent) => dragTarget(e),
   onDragLeave: (e: React.DragEvent) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node)) clear()

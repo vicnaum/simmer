@@ -29,7 +29,7 @@ def cost_summary(cost):
     """Fields used for inline prices. Token counts stand in for unknown prices."""
     if not cost:
         return cost
-    result = {k: cost[k] for k in ("usd", "unpriced_requests") if k in cost}
+    result = {k: cost[k] for k in ("usd", "unpriced_requests", "usd_by_provider") if k in cost}
     if cost.get("usd") is None:
         result["tokens"] = {"total": cost["tokens"]["total"]}
     return result
@@ -84,10 +84,10 @@ def normalize(data):
         projects[project["cwd"]] = dict(project, sessions=keys, api_cost=cost_summary(project.get("api_cost")))
     # The browser computes pace from week and resets, just like countdowns.
     usage = {provider: {k: v for k, v in meter.items()
-                        if k in ("week", "resets", "reset_credits", "next_credit_expires")} if meter else None
+                        if k in ("week", "resets", "five_hour", "five_resets", "reset_credits", "next_credit_expires")} if meter else None
              for provider, meter in data["usage"].items()}
     return dict(sessions=sessions, projects=projects, order=list(projects), usage=usage,
-                usage_period=True, plan_value=data.get("plan_value"),
+                usage_period=True, plan_value=data.get("plan_value"), auto_slim=data.get("auto_slim", True),
                 new_session_permission=data.get("new_session_permission"), setup_done=data.get("setup_done"),
                 **{k: data[k] for k in ("dialogs", "warnings", "codex", "codex_models", "totals", "days", "now")})
 

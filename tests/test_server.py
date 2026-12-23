@@ -1,4 +1,6 @@
 """Focused HTTP fixtures for sess endpoints; never touches the shared server."""
+import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
+
 import json
 import os
 import shlex
@@ -130,7 +132,8 @@ class SmartDistillTest(unittest.TestCase):
         self.assertNotIn("--fork-session", args)
         self.assertEqual(args[args.index("--permission-mode") + 1], "acceptEdits")
         self.assertEqual(args[args.index("--model") + 1], "claude-haiku-5-5")
-        remember.assert_called_once_with("new", "newjob", "/here", distiller=True)
+        remember.assert_called_once_with("new", "newjob", "/here", distiller=True,
+                                         profile=server.claude_profiles.get())
 
     def test_fresh_distill_cleanup_stops_only_the_distiller(self):
         work = {"actor": "separate", "job": "job", "mode": "fresh", "rewind_original": True}
@@ -258,7 +261,8 @@ class SessionCostTest(unittest.TestCase):
     def test_project_includes_hidden_and_worker_costs_once(self):
         cost_type = getattr(usage_ledger, "SessionCost", None)
         self.assertIsNotNone(cost_type)
-        costs = {sid: (cwd, cost_type(usd, 1, 0, 10, 20, usage_ledger.TokenCounts(input=100)))
+        costs = {sid: (cwd, cost_type(usd, 1, 0, 10, 20, usage_ledger.TokenCounts(input=100),
+                                      {"claude-b" if sid in ("head", "worker") else "claude": usd}))
                  for sid, cwd, usd in [("source", "/old", 2), ("head", "/project", 3),
                                        ("worker", "/project", 5), ("archived", "/project/subfolder", 7),
                                        ("source/agent-hidden", "/old", 11), ("other", "/elsewhere", 13)]}
@@ -269,6 +273,8 @@ class SessionCostTest(unittest.TestCase):
         topology = {"archived": {"path": "/fixtures/projects/-project/archived.jsonl"}}
         groups = {"branch": ["head", "source"], "archived": ["archived"]}
         projects = server.apply_session_costs(costs, [head, worker], groups, topology, view, {}, {})
+        self.assertEqual(projects["/project"].usd_by_provider, {"claude": 20, "claude-b": 8})
+        self.assertEqual(head["api_cost"]["usd_by_provider"], {"claude": 2, "claude-b": 3})
         self.assertEqual(head["api_cost"]["usd"], 5)
         self.assertEqual({m["sid"]: m["cost"]["usd"] for m in head["api_cost"]["members"]}, {"head": 3, "source": 2})
         self.assertEqual(worker["api_cost"]["usd"], 5)
@@ -433,6 +439,29 @@ class WakeForkBranchTest(unittest.TestCase):
         self.assertEqual(ids[self.fork], ids[self.source])
         ids, _, _, _ = sess_branches.branch_ids(facts, live=[self.source], splits=[self.fork])
         self.assertNotEqual(ids[self.fork], ids[self.source])
+
+    def test_distill_with_old_eras_joins_its_source_when_link_and_marker_agree(self):
+        # A Smart distill keeps old eras, so its first copied rows belong to an ancestor, not to the source.
+        fact = self.facts([
+            {"type": "derived-from", "sessionId": self.fork,
+             "sessions": [{"type": "claude_code_session", "id": self.ancestor, "via": "fork"}]},
+            {"type": "user", "sessionId": self.ancestor, "timestamp": "2026-12-02T10:00:00Z", "uuid": "a"},
+            {"type": "user", "sessionId": self.fork, "timestamp": "2026-12-21T18:11:00Z",
+             "forkedFrom": {"sessionId": self.source}},
+        ])
+        self.assertEqual(fact["parent"], self.ancestor)
+        self.assertEqual(fact["marked"], self.source)
+        facts = {self.fork: fact, self.source: {"mtime": 1}, self.ancestor: {"mtime": 1}}
+        ids, _, _, _ = sess_branches.branch_ids(facts, tracked=[self.fork], splits=[self.fork])
+        self.assertNotEqual(ids[self.fork], ids[self.source])  # without sess's link: unchanged
+        ids, _, _, _ = sess_branches.branch_ids(facts, tracked=[self.fork], splits=[self.fork],
+                                                links={self.fork: self.source})
+        self.assertEqual(ids[self.fork], ids[self.source])
+        # A link that names neither the ancestry nor the marker is still ignored.
+        other = "4" * 8 + "-4444-4444-4444-444444444444"
+        ids, _, _, _ = sess_branches.branch_ids({**facts, other: {"mtime": 1}}, tracked=[self.fork],
+                                                splits=[self.fork], links={self.fork: other})
+        self.assertNotEqual(ids[self.fork], ids[other])
 
     def test_ordered_derived_from_precedes_inherited_fork_marker(self):
         fact = self.facts([
@@ -684,6 +713,29 @@ class ColdSlimSendTest(unittest.TestCase):
             slim.join(5)
             send.join(5)
         self.assertEqual(answers[0][0], 200, answers)
+        resumed.assert_called_once()
+        self.deliver.assert_called_once()
+
+    def test_a_send_without_the_wake_flag_wakes_a_closed_session_after_asking(self):
+        # The page can think a session still runs when it has just closed. The send wakes it anyway,
+        # asking about the cold wake first, instead of failing with "resume it first".
+        self.jobs.clear()
+        self.deliver.return_value = ({"after": 15}, "delivered")
+
+        def resume(sid, *_args, **_kwargs):
+            self.jobs[sid] = self.fork_job
+            return {"sid": sid, "job": "resumed"}
+
+        body = {"sid": self.fork, "text": "test message", "client_id": self.message}
+        with (patch.object(server, "resume_claude", side_effect=resume) as resumed,
+              patch.object(server, "at_prompt", return_value=True)):
+            code, quote = server.api_send(body)
+            self.assertEqual(code, 409, quote)
+            self.assertTrue(quote["needs_confirm"])
+            self.assertIn("waking it re-reads", quote["error"])
+            resumed.assert_not_called()
+            code, result = server.api_send({**body, "confirm_cold": {"sid": self.fork, "cost": quote["cost"]}})
+        self.assertEqual(code, 200, result)
         resumed.assert_called_once()
         self.deliver.assert_called_once()
 
@@ -1118,7 +1170,7 @@ class ForkLaunchRaceTest(unittest.TestCase):
               patch.object(actions, "_remember_launch") as remember, patch.object(actions, "stop") as stop):
             with self.assertRaisesRegex(ValueError, "already running"):
                 actions.resume(self.fork, cwd)
-        stop.assert_called_once_with("extra")
+        stop.assert_called_once_with("extra", profile=server.claude_profiles.get())
         remember.assert_not_called()
 
 
@@ -1494,6 +1546,11 @@ class OpenTerminalEndpointTest(unittest.TestCase):
     def setUp(self):
         self.cwd = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Vic's $(notes) folder"
         self.cwd.mkdir()
+        # Exercise the default layout without inheriting the caller's profiles or state.
+        self.enterContext(patch.dict(os.environ, {
+            "HOME": str(self.cwd.parent), "SESS_CLAUDE_HOME": str(self.cwd.parent / ".claude"),
+            "SESS_DIR": str(self.cwd.parent / "state"),
+        }))
         self.row = dict(sid=self.claude, cli='claude', job='1234abcd', cwd=str(self.cwd))
         rows = [self.row, dict(sid=self.codex, cli='codex', cwd=str(self.cwd))]
         self.collect = self.enterContext(patch.object(server, 'collect', return_value={
@@ -1501,7 +1558,10 @@ class OpenTerminalEndpointTest(unittest.TestCase):
         }))
         self.enterContext(patch.object(server, '_snapshot', {}))
         self.enterContext(patch.object(server, 'TOKEN', 'fixture-token'))
-        self.iterm = self.enterContext(patch.object(server.os.path, 'exists', return_value=True))
+        exists = os.path.exists
+        self.iterm = True
+        self.enterContext(patch.object(server.os.path, 'exists', side_effect=lambda path:
+                                      self.iterm if path == '/Applications/iTerm.app' else exists(path)))
         self.enterContext(patch.object(server.shutil, 'which', side_effect=lambda name: f'/test bin/{name}'))
         self.osascript = self.enterContext(patch.object(server.subprocess, 'run',
                                                         return_value=subprocess.CompletedProcess([], 0)))
@@ -1569,11 +1629,21 @@ class OpenTerminalEndpointTest(unittest.TestCase):
         self.assertIn('write text commandText', script)
         self.assertIn('application id "com.googlecode.iterm2" is running', script)
         self.assertIn('set terminalWindow to window 1', script)
-        self.assertEqual(shlex.split(command), ['cd', '--', str(self.cwd), '&&', '/test bin/claude',
+        self.assertEqual(shlex.split(command), ['cd', '--', str(self.cwd), '&&', '/usr/bin/env', '-u', 'CLAUDE_CONFIG_DIR', '/test bin/claude',
                                                'attach', '1234abcd'])
 
+    def test_claude_attach_keeps_the_custom_a_home(self):
+        custom = str(self.cwd.parent / "custom a")
+        with patch.dict(os.environ, {"SESS_CLAUDE_HOME": custom}):
+            self.assertEqual(self.post(self.claude)[0], 200)
+        command = self.osascript.call_args.args[0][-1]
+        self.assertEqual(shlex.split(command), [
+            "cd", "--", str(self.cwd), "&&", "/usr/bin/env", "CLAUDE_CONFIG_DIR=" + custom,
+            "/test bin/claude", "attach", "1234abcd",
+        ])
+
     def test_codex_uses_terminal_app_when_iterm_is_absent(self):
-        self.iterm.return_value = False
+        self.iterm = False
         self.assertEqual(self.post(self.codex)[0], 200)
         _, _, script, command = self.osascript.call_args.args[0]
         self.assertIn('do script commandText', script)
@@ -2246,7 +2316,8 @@ class ReviewPlanLocationTests(unittest.TestCase):
             os.makedirs(drafts)
             with open(os.path.join(drafts, "plan-for-review.md"), "w") as f:
                 f.write("# Plan\n- step one\n")
-            with patch.object(server.actions, "CLAUDE_HOME", home):
+            profile = type("P", (), {"home": home})()
+            with patch.object(server.claude_profiles, "configured", return_value=(profile,)):
                 plan = server.review_plan(sid)
         self.assertEqual(plan["text"], "# Plan\n- step one\n")
         self.assertIsNone(server.review_plan("not-a-session-id"))
@@ -2263,7 +2334,8 @@ class ClaudeTodosTests(unittest.TestCase):
             for i, status in ((10, "pending"), (2, "in_progress"), (3, "deleted")):
                 with open(os.path.join(folder, f"{i}.json"), "w") as f:
                     _json.dump({"id": str(i), "subject": f"task {i}", "activeForm": f"doing {i}", "status": status}, f)
-            with patch.object(server.actions, "CLAUDE_HOME", home):
+            profile = type("P", (), {"home": home})()
+            with patch.object(server.claude_profiles, "configured", return_value=(profile,)):
                 todos = server.claude_todos(sid)
         self.assertEqual([t["id"] for t in todos], ["2", "10"])
         self.assertEqual(todos[0]["activeForm"], "doing 2")

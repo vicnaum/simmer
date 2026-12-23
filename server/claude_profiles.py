@@ -1,0 +1,337 @@
+"""Claude config roots used by a single Simmer instance: the usual one, and an optional second account."""
+from dataclasses import dataclass
+import glob
+import json
+import os
+from pathlib import Path
+import re
+import unicodedata
+import tempfile
+
+
+AUTH_OVERRIDES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                  "ANTHROPIC_BASE_URL", "ANTHROPIC_PROFILE", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                  "CLAUDE_CODE_USE_FOUNDRY")
+
+
+_previous_b = {}
+
+def default_home():
+    return Path(os.environ.get("SESS_CLAUDE_HOME", "~/.claude")).expanduser().absolute()
+
+
+def state_home():
+    return Path(os.environ.get("SESS_DIR") or default_home() / "sess").expanduser().absolute()
+
+
+@dataclass(frozen=True)
+class Profile:
+    id: str
+    home: Path
+
+    @property
+    def uses_default_config(self):
+        return self.id == "a" and self.home == Path.home() / ".claude"
+
+    @property
+    def config(self):
+        if self.uses_default_config:
+            return Path.home() / ".claude.json"
+        legacy = self.home / ".config.json"
+        return legacy if legacy.exists() else self.home / ".claude.json"
+
+    def check_remote_control(self):
+        if self.id == "a":
+            return
+        try:
+            settings = json.loads(self.config.read_text())
+            disabled = isinstance(settings, dict) and settings.get("remoteControlAtStartup") is False
+        except (OSError, ValueError):
+            disabled = False
+        if not disabled:
+            raise ValueError("Claude B requires Remote Control at startup to be off in its own Claude config.")
+
+    def check_subscription(self):
+        # A stale pre-migration copy may contain an old key that no longer matches A.
+        try:
+            settings = json.loads((self.home / "settings.json").read_text())
+        except FileNotFoundError:
+            return
+        env = settings.get("env", {}) if isinstance(settings, dict) else None
+        if (not isinstance(env, dict) or any(key in settings for key in
+                ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh"))
+                or any(key in AUTH_OVERRIDES or key.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_",
+                        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_PLUGIN_")) or key == "CLAUDE_CONFIG_DIR"
+                       for key in env)):
+            raise ValueError("Remove provider, credential or plugin directory overrides from Claude B settings.json "
+                             "before using the B subscription.")
+
+    def env(self, *, launching=True):
+        env = os.environ.copy()
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        if not self.uses_default_config:
+            env["CLAUDE_CONFIG_DIR"] = str(self.home)
+        if self.id != "a":
+            if launching:
+                self.check_remote_control()
+                self.check_subscription()
+            # These credential and gateway overrides take precedence over Claude's profile login.
+            env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+            for key in AUTH_OVERRIDES:
+                env.pop(key, None)
+        return env
+
+
+def configured(*, home=None, state=None):
+    a = Profile("a", Path(home or default_home()))
+    state = Path(state or state_home())
+    try:
+        settings = json.loads((state / "settings.json").read_text())
+    except FileNotFoundError:
+        return (a,)
+    if not isinstance(settings, dict):
+        raise ValueError("Simmer's settings.json must be a JSON object")
+    extra = settings.get("claude_profile_b")
+    if extra is None:
+        return (a,)
+    if not isinstance(extra, str) or not extra or any(c in extra for c in "\0\r\n"):
+        raise ValueError("claude_profile_b must be an absolute Claude config path")
+    home_b = Path(unicodedata.normalize("NFC", os.path.expanduser(extra)))
+    if not home_b.is_absolute():
+        raise ValueError("claude_profile_b must be an absolute Claude config path")
+    home_b = home_b.absolute()
+    a_root = a.home.resolve()
+    b_root = home_b.resolve()
+    if (home_b != b_root or a_root == b_root or a_root in b_root.parents or b_root in a_root.parents
+            or any((b_root / name).is_symlink() and (b_root / name).resolve() != (a_root / name).resolve()
+                   for name in ("projects", "history.jsonl"))
+            or any((b_root / name).is_symlink() for name in
+                   ("sessions", "jobs", "daemon", ".claude.json", ".config.json",
+                    "settings.json"))):
+        raise ValueError("Claude B must use a separate config directory with its own local state")
+    b = Profile("b", b_root)
+    _previous_b.setdefault(state, set()).add(b)
+    return a, b
+
+
+def get(account="a"):
+    if account == "a":
+        return Profile("a", default_home())
+    if account == "b":
+        for profile in configured()[1:]:
+            return profile
+    raise ValueError("That Claude account is not set up in Simmer's settings.")
+
+
+def records(profile):
+    for path in (profile.home / "sessions").glob("*.json"):
+        try:
+            row = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict):
+            yield str(path), row
+
+
+def owns_path(profile, path):
+    path = Path(path).absolute()
+    root = profile.home / "projects"
+    if not path.is_relative_to(root):
+        return False
+    if profile.id == "b" and not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("This Claude B transcript resolves outside its own projects directory.")
+    return True
+
+
+def owns_job(profile, sid):
+    for path in (profile.home / "jobs").glob("*/state.json"):
+        try:
+            row = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict) and row.get("sessionId") == sid:
+            return True
+    return False
+
+
+def shared(profiles):
+    return len(profiles) == 2 and (profiles[1].home / "projects").is_symlink()
+
+
+def saved(sid, state=None):
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
+        return None
+    try:
+        account = (Path(state or state_home()) / "claude-accounts" / sid).read_text().strip()
+    except FileNotFoundError:
+        return None
+    if account not in ("a", "b"):
+        raise ValueError("Invalid saved Claude account.")
+    return account
+
+
+def account_at(moves, ts):
+    account = moves[0]["account"]
+    for move in moves:
+        if ts < move["at"]:
+            break
+        account = move["target"]
+    return account
+
+
+def snapshot_account(key, snap, launches, state=None):
+    if snap.get("account") in ("a", "b"):
+        return snap["account"]
+    sid = snap.get("sid") or str(key).removeprefix("b-")
+    moves = launches.get(sid, {}).get("account_history", [])
+    if moves and type(snap.get("ts")) in (float, int):
+        return account_at(moves, snap["ts"])
+    try:
+        return saved(sid, state) or "a"
+    except ValueError:
+        return "a"
+
+
+def transfer_file(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
+        raise ValueError("Invalid Claude transfer ID.")
+    return state_home() / "claude-transfers" / sid
+
+
+def transferring(sid):
+    return bool(isinstance(sid, str) and re.fullmatch(r"[a-f0-9-]{36}", sid) and transfer_file(sid).exists())
+
+
+def remember(sid, account, *, commit=False):
+    """One atomic file per SID, also written by agent-chat and the sess CLI."""
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
+        return
+    if account not in ("a", "b"):
+        raise ValueError("Invalid Claude account.")
+    # Registry polls see the destination before it can show an ownership question.
+    if not commit and transferring(sid):
+        return
+    if saved(sid) == account:
+        return
+    root = state_home() / "claude-accounts"
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as out:
+        out.write(account)
+    os.replace(out.name, root / sid)
+
+
+def inherit(source, child, path=None):
+    remember(child, for_session(source, path).id)
+
+
+def for_session(sid, path=None):
+    profiles = configured()
+    stored = saved(sid)
+    retired = _previous_b.get(state_home(), set()).difference(profiles)
+    path_owner = next((profile for profile in (*profiles, *retired)
+                       if path and owns_path(profile, path)), None)
+    if path_owner in retired or stored == "b" and len(profiles) == 1:
+        raise ValueError("This session's Claude B profile is no longer configured.")
+    if shared(profiles):
+        # A stale session JSON file is not evidence that the process is alive.
+        import driver
+        holder = driver.registry_record(sid)
+        if holder:
+            remember(sid, holder["account"])
+            return get(holder["account"])
+        return get(stored or "a")
+    if (retired or len(profiles) > 1) and isinstance(sid, str) and re.fullmatch(r"[a-f0-9-]{36}", sid):
+        matches = [p for p in (*profiles, *retired) if p == path_owner
+                   or any(owns_path(p, path) for path in glob.glob(str(p.home / "projects" / "*" / (sid + ".jsonl"))))
+                   or any(r.get("sessionId") == sid for _, r in records(p))]
+        if not matches:
+            matches = [p for p in (*profiles, *retired) if owns_job(p, sid)]
+        if len(matches) > 1:
+            raise ValueError("More than one Claude account holds this session ID.")
+        if matches and matches[0] in retired:
+            raise ValueError("This session's Claude B profile is no longer configured.")
+        if matches:
+            if stored and stored != matches[0].id:
+                raise ValueError("Claude transcript and saved account disagree.")
+            return matches[0]
+    return get(stored) if stored else path_owner or profiles[0]
+
+
+# Claude writes who a conversation belongs to into its transcript ("session-owner" rows; the last one naming
+# the session counts). A background session of another login opens normally and asks "This session belongs to
+# another account" only at the first prompt, so no screen check can see it coming (measured on 2.1.356).
+
+def login_owner(profile):
+    """The owner Claude records for sessions of this profile's subscription login."""
+    try:
+        login = json.loads(profile.config.read_text()).get("oauthAccount") or {}
+        owner = {"accountUuid": login["accountUuid"], "organizationUuid": login["organizationUuid"]}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        owner = {}
+    if not owner or not all(isinstance(value, str) and value for value in owner.values()):
+        raise ValueError(f"Claude {profile.id.upper()}'s login has no account details. Open Claude "
+                         f"{profile.id.upper()} once, then try again.")
+    return {**owner, "via": "login"}
+
+
+def _owner_row(line):
+    if b'"session-owner"' not in line:
+        return None
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) and row.get("type") == "session-owner" else None
+
+
+def transcript_owner(path, sid):
+    """The last owner row of this session, or None. A "restricted" row marks an organization that limits where
+    its conversations may go: Claude offers no plain copy then, and neither does sess."""
+    owner = None
+    with open(path, "rb") as stream:
+        for line in stream:
+            row = _owner_row(line)
+            if not row:
+                continue
+            if row.get("restricted"):
+                raise ValueError("This session's organization restricts moving its conversations. "
+                                 "Continue it on the account that started it.")
+            if row.get("sessionId") == sid and row.get("accountUuid"):
+                owner = row
+    return owner
+
+
+def same_owner(row, owner):
+    return all(str(row.get(key) or "").lower() == owner[key].lower() for key in ("accountUuid", "organizationUuid"))
+
+
+def needs_copy(path, sid, profile, owner):
+    """Whether this login can go on only in a copy. Refused when its organization turned copies off: Claude's
+    server flag tengu_calm_fern is then "no_copy" (true: Claude asks and offers a copy)."""
+    row = transcript_owner(path, sid)
+    if not row or same_owner(row, owner):
+        return False
+    config = json.loads(profile.config.read_text())
+    if any((config.get(cache) or {}).get("tengu_calm_fern") == "no_copy"
+           for cache in ("cachedFeatureFlags", "cachedGrowthBookFeatures")):
+        raise ValueError(f"Claude {profile.id.upper()}'s organization doesn't allow copying a session from another "
+                         "account. Continue it on the account that started it.")
+    return True
+
+
+def claim_copy(path, sid, owner):
+    """Give a copy sess just made (and nobody opened) its new owner the way Claude's own "Copy to <account> and
+    continue" does: one owner row on top, none of the source's. Every other row stays as it is."""
+    path = Path(path)
+    row = {"type": "session-owner", **owner, "sessionId": sid}
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=sid, suffix=".owner", mode="wb", delete=False) as out:
+        try:
+            out.write(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+            with path.open("rb") as stream:
+                out.writelines(line for line in stream if not _owner_row(line))
+            out.flush()
+            os.chmod(out.name, path.stat().st_mode & 0o777)
+            os.replace(out.name, path)
+        except BaseException:
+            os.unlink(out.name)
+            raise

@@ -6,7 +6,7 @@ import { Price } from './Price'
 import { memo, useState, useLayoutEffect, useRef } from 'react'
 import { useStore } from './store'
 import { ago, namedBy, now, k, lvl, usd, warmPerDay } from './format'
-import { StatusDot, AgentPill, Countdown, Chev, drawer, href } from './common'
+import { StatusDot, AccountPill, AgentPill, Countdown, Chev, drawer, href } from './common'
 import { working } from './layout'
 import type { Session } from './types'
 
@@ -22,7 +22,7 @@ export function Stick({ s }: { s: Session }) {
   const busy = useStore((state) => state.busy['stick:' + s.key])
   const label = s.stuck_warm ? 'Unstick warm' : s.stick_waiting ? 'Cancel scheduled stick' : 'Stick warm'
   const daily = warmPerDay(s)
-  const estimate = daily ? ' About ' + usd(daily) + ' per day.' : ''
+  const estimate = daily ? ' About ' + usd(daily, s.account) + ' per day.' : ''
   const explanation = 'Simmer sends small pings to keep the context cached, so the next message costs less.'
   const tip = s.stuck_warm
     ? 'Kept warm. ' + explanation + estimate + ' Click to stop.'
@@ -170,7 +170,7 @@ export const SessionRow = memo(function SessionRow({
     <div
       ref={node}
       aria-busy={moving || undefined}
-      draggable={!moving && (!kid || s.cli === 'claude')}
+      draggable={!moving}
       onDragStart={(e) => startDrag(e, s, kid)}
       onContextMenu={(e) => menu(e, { session: s.key })}
       className={['item', !s.running && 'closed', selected && 'sel', kid && 'kid', unread && 'unread'].filter(Boolean).join(' ')}
@@ -216,6 +216,7 @@ export const SessionRow = memo(function SessionRow({
         </div>
         <div className="sub">
           <span className="session-tags">
+            <AccountPill s={s} />
             {tags.map((tag) => (
               <span key={tag} className={'tag tag-' + tag} data-tip={tagTips[tag] || tag}>
                 {tag}

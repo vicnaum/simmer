@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import glob
 import re
 import secrets
@@ -20,6 +21,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from urllib.parse import urlsplit
 
+import claude_profiles
 import driver
 
 CLAUDE_HOME = os.path.expanduser(os.environ.get("SESS_CLAUDE_HOME", "~/.claude"))
@@ -93,6 +95,107 @@ def read_claude_settings(path):
     if not isinstance(settings, dict):
         raise ValueError("Claude settings must be a JSON object")
     return settings
+
+
+# These keys can change the login or redirect writes into another profile.
+_LOCAL_SETTINGS = {"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh",
+                   "extraKnownMarketplaces", "autoMemoryDirectory", "env"}
+
+
+def _local_env(key):
+    return key.startswith(("ANTHROPIC_", "AWS_", "GOOGLE_", "AZURE_", "CLAUDE_CODE_USE_")) or key in {
+        "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_DIRS", "CLAUDE_CODE_PLUGIN_SEED_DIR",
+        "CLAUDE_CODE_REMOTE_MEMORY_DIR", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_JOB_DIR",
+        "SESS_DIR", "SESS_CLAUDE_HOME", "HOME"}
+
+
+def sync_skill_links(a, b):
+    """Own only exact same-name links. Never traverse or modify the account sync store."""
+    source, target = a.home / "skills", b.home / "skills"
+    if target.is_symlink() or source.is_symlink():
+        raise ValueError("Claude skills directories must be separate local directories")
+    if not source.is_dir() and not target.exists():
+        return
+    target.mkdir(exist_ok=True)
+    desired = {}
+    if source.is_dir():
+        for item in source.iterdir():
+            if item.name.casefold() == "synced" or item.name.startswith(".") or not item.is_dir():
+                continue
+            if not item.resolve().is_relative_to((source / "synced").resolve()):
+                desired[item.name] = item
+    for item in target.iterdir():
+        if item.name.casefold() == "synced" or item.name.startswith("."):
+            continue
+        if item.name not in desired and item.is_symlink() and Path(os.readlink(item)) == source / item.name:
+            item.unlink()
+    for name, item in desired.items():
+        dest = target / name
+        if not os.path.lexists(dest):
+            dest.symlink_to(item)
+
+
+def sync_b_settings(previous=None):
+    """Mirror A on startup and source changes. Serialize with temporary /model edits."""
+    profiles = claude_profiles.configured()
+    if len(profiles) < 2:
+        return None
+    a, b = profiles
+    source, target = a.home / "settings.json", b.home / "settings.json"
+    if not b.home.is_dir():
+        return None
+    ensure_b_hooks(b)
+    with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:b"):
+        raw = source.read_bytes() if source.exists() else b"{}"
+        stamp = (target, hashlib.sha256(raw).digest())
+        if previous == stamp and target.is_file():
+            settings = read_claude_settings(target)
+            env = settings.get("env", {})
+            if (settings.get("remoteControlAtStartup") is False and settings.get("agentPushNotifEnabled") is False
+                    and isinstance(env, dict) and env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == "1"):
+                sync_skill_links(a, b)
+                return stamp
+        incoming = json.loads(raw)
+        if not isinstance(incoming, dict):
+            raise ValueError("Claude A settings must be a JSON object")
+        if source.resolve() == target.resolve() or target.is_symlink() or claude_profiles.configured() != profiles:
+            raise ValueError("Claude B must have independent settings")
+        local = read_claude_settings(target)
+        # Remember only key names so that deletions in A propagate after a restart.
+        index = Path(SESS) / "claude-settings-mirror.json"
+        prior = read_claude_settings(index)
+        old = prior.get("keys", []) if prior.get("target") == str(target) else []
+        merged = {key: value for key, value in local.items() if key not in old}
+        # On first migration B may be a literal copy of A, including A's routing overrides.
+        for key in _LOCAL_SETTINGS - {"env"}:
+            if key in incoming and incoming[key] == merged.get(key):
+                merged.pop(key, None)
+        mirrored = {key: value for key, value in incoming.items() if key not in _LOCAL_SETTINGS}
+        merged.update(mirrored, remoteControlAtStartup=False, agentPushNotifEnabled=False)
+        old_env = prior.get("env", []) if prior.get("target") == str(target) else []
+        if not isinstance(incoming.get("env", {}), dict) or not isinstance(local.get("env", {}), dict):
+            raise ValueError("Claude settings env must be an object")
+        local_env = {k: v for k, v in local.get("env", {}).items() if k not in old_env
+                     and not (_local_env(k) and incoming.get("env", {}).get(k) == v)}
+        shared_env = {k: v for k, v in incoming.get("env", {}).items() if not _local_env(k)}
+        merged["env"] = {**local_env, **shared_env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        if merged != local:
+            atomic_json(target, merged, indent=2)
+        current = {"target": str(target), "keys": sorted(mirrored), "env": sorted(shared_env)}
+        if current != prior:
+            atomic_json(index, current)
+        sync_skill_links(a, b)
+        return stamp
+
+
+def watch_b_settings(previous):
+    while True:
+        time.sleep(3)
+        try:
+            previous = sync_b_settings(previous)
+        except (OSError, ValueError) as error:
+            print(f"Claude B settings sync failed: {error}", file=sys.stderr)
 
 
 def _restore_key(target, before, key):
@@ -492,27 +595,52 @@ DIALOGS = Dialogs()
 
 # ---------- background jobs ----------
 
-_jobs = {"at": 0, "by_sid": {}}
+_jobs = {}
 
 
-def jobs(fresh=False):
-    """sessionId -> claude agents record (background jobs, running or not)"""
-    if fresh or time.time() - _jobs["at"] > 10:
-        try:
-            ret = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True,
-                                 timeout=20, check=True)
-            recs = json.loads(ret.stdout)
-            if not isinstance(recs, list) or not all(isinstance(r, dict) for r in recs):
-                raise ValueError("expected an array of job records")
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
-            if fresh:
-                raise RuntimeError(f"couldn't look up Claude background jobs: {e}") from e
-            _jobs["at"] = time.time()   # sidebar can show the last known inventory
-        else:
-            _jobs.update(at=time.time(), by_sid={r["sessionId"]: r for r in recs
-                                               if r.get("kind") == "background" and r.get("sessionId")})
-            reconcile_permissions(CLAUDE_HOME, _jobs["by_sid"])
-    return _jobs["by_sid"]
+def jobs(fresh=False, *, profile=None):
+    """Read each daemon independently. A failed poll preserves its last inventory."""
+    result, unclear = {}, set()
+    for account in (profile,) if profile else claude_profiles.configured():
+        cache = _jobs.setdefault(account, {"at": 0, "by_sid": {}})
+        if fresh or time.time() - cache["at"] > 10:
+            try:
+                ret = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True,
+                                     timeout=20, check=True, env=account.env(launching=False))
+                recs = json.loads(ret.stdout)
+                if not isinstance(recs, list) or not all(isinstance(r, dict) for r in recs):
+                    raise ValueError("expected an array of job records")
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                if fresh:
+                    raise RuntimeError(f"couldn't look up Claude {account.id.upper()} background jobs: {e}") from e
+                cache["at"] = time.time()
+            else:
+                # Finished turns and stale jobs both remain in --all. Only trust a live holder.
+                for row in recs:
+                    if row.get("kind") == "background" and row.get("pid") and row.get("sessionId"):
+                        holder = driver.registry_record(row["sessionId"])
+                        if holder and holder.get("account") == account.id and holder.get("jobId") == row.get("id"):
+                            claude_profiles.remember(row["sessionId"], account.id)
+                cache.update(at=time.time(), by_sid={r["sessionId"]: {**r, "account": account.id} for r in recs
+                                                    if r.get("kind") == "background" and r.get("sessionId")})
+                reconcile_permissions(account.home, cache["by_sid"])
+        for sid, row in cache["by_sid"].items():
+            if sid in unclear:
+                continue
+            if sid in result:
+                # A same-ID transfer leaves a stopped job in both daemons. Only
+                # shared transcripts with a known owner can resolve that collision.
+                owner = claude_profiles.saved(sid)
+                if not owner or not claude_profiles.shared(claude_profiles.configured()):
+                    # Leave out only this session (it can't be routed safely), not every session's list.
+                    print(f"jobs: both Claude accounts list {sid[:8]} and its owner is unknown: left out", flush=True)
+                    unclear.add(sid)
+                    result.pop(sid, None)
+                    continue
+                if owner != row["account"]:
+                    continue
+            result[sid] = row
+    return result
 
 
 def launched():
@@ -524,9 +652,14 @@ def launched():
         return {}
 
 
-def _remember_launch(sid, job, cwd, *, distiller=False):
+def _remember_launch(sid, job, cwd, *, distiller=False, profile=None):
+    claude_profiles.remember(sid, (profile or claude_profiles.get()).id)
     with edit_json(LAUNCHED, {}) as d:
-        d[sid] = {"job": job, "at": time.time(), "cwd": cwd, "folder": workspace_identity(cwd)}
+        previous = d.get(sid, {}).get("account_history", [])
+        d[sid] = {"job": job, "at": time.time(), "cwd": cwd, "folder": workspace_identity(cwd),
+                  "account": (profile or claude_profiles.get()).id}
+        if previous:
+            d[sid]["account_history"] = previous
         if distiller:
             d[sid]["distiller"] = True
 
@@ -546,12 +679,12 @@ def take_resume_quote(sid):
 
 
 def write_hooks_settings():
-    # A Mac without developer tools has no working python3, so use the one sess runs on.
-    def hook(name):
-        command = f"{shlex.quote(sys.executable)} -B {shlex.quote(os.path.join(HERE, 'hooks', name))}"
-        # Claude runs hooks in its own environment, which doesn't know about a separate state folder.
-        own = os.path.realpath(SESS) != os.path.realpath(os.path.join(CLAUDE_HOME, "sess"))
-        return f"SESS_DIR={shlex.quote(SESS)} {command}" if own else command
+    # A Mac without developer tools has no working python3, so use the one Simmer runs on.
+    def hook(name, *args):
+        command = shlex.join([sys.executable, "-B", os.path.join(HERE, "hooks", name), *args])
+        # Claude runs hooks in its own environment, which doesn't know about Simmer's state folder (a second
+        # account's sessions also have their own Claude folder), so always say where it is.
+        return f"SESS_DIR={shlex.quote(SESS)} {command}"
 
     cmd = hook("sess_hook.py")
     settings = {"statusLine": {"type": "command", "command": hook("status_line.py")}, "hooks": {
@@ -571,6 +704,11 @@ def write_hooks_settings():
         settings["env"] = {"CLAUDE_CODE_PLUGIN_DIRS": mod_bridge.MOD}
     os.makedirs(SESS, exist_ok=True)
     atomic_json(HOOKS_SETTINGS, settings, indent=1)
+    if len(claude_profiles.configured()) > 1:
+        # The second account's sessions: the same hooks, and a status line that marks its snapshots as that account's.
+        atomic_json(hooks_settings(claude_profiles.get("b")), {
+            **settings, "statusLine": {"type": "command", "command": hook("status_line.py", "b")},
+        }, indent=1)
 
 
 def chat_hooks():
@@ -594,6 +732,18 @@ def chat_hooks():
     return {event: {**({"matcher": matcher} if matcher else {}),
                     "hooks": [{"type": "command", "command": f"{shlex.quote(tool)} hook {event}", "timeout": 10}]}
             for event, matcher in matchers.items()}
+
+def hooks_settings(profile=None):
+    if profile and profile.id == "b":
+        return os.path.join(SESS, "hooks-settings-b.json")
+    return HOOKS_SETTINGS
+
+
+def ensure_b_hooks(profile):
+    if profile and profile.id == "b" and not os.path.isfile(hooks_settings(profile)):
+        write_hooks_settings()
+        if not os.path.isfile(hooks_settings(profile)):
+            raise ValueError("Claude B hooks are unavailable. Check the account configuration.")
 
 
 def pending_permission_key(home, job):
@@ -650,73 +800,25 @@ def remember_permission(sid, mode):
             choices[sid] = mode
 
 
-def prepare_permission(sid, job):
+def prepare_permission(sid, job, profile=None):
     """Only rewrite the stopped job. Extra CLI options on a bare resume can create another SID."""
-    path, saved = restart_state(job, sid)
+    path, saved = restart_state(profile, job, sid)
     if saved.get("state") in ("starting", "working", "queued") or driver.registry_record(sid):
         raise ValueError("Claude is starting or running")
-    reconcile_permissions(CLAUDE_HOME, {sid: {"id": job}})
+    reconcile_permissions(profile.home, {sid: {"id": job}})
     flags = saved["respawnFlags"]
     updated = permission_flags(flags, session_permission(sid))[1]
     if flags != updated:
-        if restart_state(job, sid)[1] != saved:
+        if restart_state(profile, job, sid)[1] != saved:
             raise ValueError("Claude job changed before wake")
         atomic_json(path, {**saved, "respawnFlags": updated})
 
 
-RESTART_MODES = ("bypassPermissions", "auto", "acceptEdits", "plan", "default")
-
-
-def permission_flags(flags, mode=None):
-    """Return the saved mode and replace only its option, before any positional arguments."""
-    if not isinstance(flags, list) or not all(isinstance(arg, str) for arg in flags):
-        raise ValueError("Invalid Claude job flags")
-    options, current = [], None
-    i = 0
-    while i < len(flags) and flags[i] != "--":
-        arg = flags[i]
-        i += 1
-        if arg == "--dangerously-skip-permissions":
-            current = "bypassPermissions"
-        elif arg in ("--permission-mode", "--permission-prompts"):
-            if i == len(flags) or flags[i].startswith("-"):
-                raise ValueError("Missing permission mode in saved Claude job")
-            if arg == "--permission-mode":
-                current = flags[i]
-            i += 1
-        elif arg.startswith("--permission-prompts="):
-            continue
-        elif arg.startswith("--permission-mode="):
-            current = arg.split("=", 1)[1]
-        else:
-            options.append(arg)
-    if mode is not None:
-        if mode not in RESTART_MODES:
-            raise ValueError("Choose a supported permission mode")
-        options += ["--dangerously-skip-permissions"] if mode == "bypassPermissions" else ["--permission-mode", mode]
-    return current, options + flags[i:]
-
-
-def restart_state(job, sid):
-    if not isinstance(job, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
-        raise ValueError("Missing Claude background job")
-    path = Path(CLAUDE_HOME) / "jobs" / job / "state.json"
-    if path.resolve() != Path(CLAUDE_HOME).resolve() / "jobs" / job / "state.json":
-        raise ValueError("Unexpected Claude job location")
-    try:
-        saved = json.loads(path.read_text())
-    except (OSError, ValueError) as error:
-        raise ValueError("Could not read the saved Claude background job") from error
-    if not isinstance(saved, dict) or saved.get("sessionId") != sid:
-        raise ValueError("The saved job no longer matches this session")
-    permission_flags(saved.get("respawnFlags"))
-    return path, saved
-
-
-def _launch_flags(perm_mode, name, model):
+def _launch_flags(perm_mode, name, model, *, profile=None):
     import mod_bridge
 
-    flags = ["--settings", HOOKS_SETTINGS, *mod_bridge.flags()]
+    ensure_b_hooks(profile)
+    flags = ["--settings", hooks_settings(profile), *mod_bridge.flags()]
     if perm_mode == "bypassPermissions":
         flags.append("--dangerously-skip-permissions")
     elif perm_mode in ("acceptEdits", "plan", "default", "auto", "dontAsk"):
@@ -737,16 +839,18 @@ class MissingSessionFolder(ValueError):
 
 
 class WorkspaceNotTrusted(ValueError):
-    def __init__(self, cwd, message=None):
+    def __init__(self, cwd, message=None, *, account="a", profile=None):
         super().__init__(message or f"Workspace not trusted: {cwd}")
         self.cwd = cwd
+        self.account = profile.id if profile else account
+        self.profile = profile
 
 
-def launch_error(out, cwd, code, job=None):
+def launch_error(out, cwd, code, job=None, *, profile=None):
     trust_error = f"Workspace not trusted. Run `claude` in {cwd} once and accept the trust prompt, then retry."
     if not job and trust_error.lower() in out.lower().splitlines():
         return WorkspaceNotTrusted(cwd, "Claude hasn't worked in this folder yet. Trust it only if you know what is in it: "
-                                        "files there can run code.")
+                                        "files there can run code.", profile=profile)
     return ValueError(out[:500] or f"claude exited {code}")
 
 
@@ -766,20 +870,23 @@ def workspace_identity(cwd):
     return None
 
 
-def known_workspace(cwd, identity):
+def known_workspace(cwd, identity, *, account="a"):
     if not identity:
         return False
     try:
         with open(os.path.join(SESS, "created-workspaces.json")) as stream:
-            if json.load(stream).get(cwd) == identity:
+            created = json.load(stream)
+            bucket = created if account == "a" else created.get("claude-b", {})
+            if bucket.get(cwd) == identity:
                 return True
     except (OSError, ValueError, AttributeError):
         pass
     return any(isinstance(row, dict) and row.get("cwd") == cwd and row.get("folder") == identity
+               and row.get("account", "a") == account
                for row in launched().values())
 
 
-def trust_workspace(cwd, identity, *, empty=False):
+def trust_workspace(cwd, identity, *, empty=False, account="a", profile=None):
     with session_lock("workspace:" + cwd):
         if not identity or workspace_identity(cwd) != identity:
             raise ValueError(f"The workspace changed before Claude could trust it: {cwd}")
@@ -787,7 +894,7 @@ def trust_workspace(cwd, identity, *, empty=False):
             expected = os.lstat(cwd)
             if _folder_id(expected) != identity:
                 raise ValueError(f"The workspace changed before Claude could trust it: {cwd}")
-            driver.trust_workspace(cwd, expected=expected, empty=empty)
+            driver.trust_workspace(cwd, expected=expected, empty=empty, profile=profile or claude_profiles.get(account))
         except (driver.DriverError, OSError) as error:
             raise ValueError(f"Couldn't trust {cwd}: {error}") from error
     home = os.path.expanduser("~")
@@ -795,7 +902,7 @@ def trust_workspace(cwd, identity, *, empty=False):
 
 
 @contextmanager
-def new_session_folder(cwd, create_folder):
+def new_session_folder(cwd, create_folder, *, account="a"):
     if not isinstance(create_folder, bool):
         raise ValueError("create_folder must be true or false")
     if not isinstance(cwd, str) or not cwd.strip() or any(ch in cwd for ch in "\0\r\n\t"):
@@ -810,7 +917,13 @@ def new_session_folder(cwd, create_folder):
     while not os.path.lexists(parent):
         parent = os.path.dirname(parent)
     if not os.path.isdir(parent):
-        raise ValueError(f"An existing file or broken link blocks this folder path: {parent}")
+        if os.path.islink(parent):
+            target = os.path.join(os.path.dirname(parent), os.readlink(parent))
+            if target.startswith("/Volumes/"):
+                drive = target.split("/")[2]
+                raise ValueError(f"{parent} points to the drive {drive}, which isn't connected right now: {target}")
+            raise ValueError(f"{parent} is a link to {target}, which doesn't exist")
+        raise ValueError(f"A file is in the way of this folder path: {parent}")
     home = os.path.realpath(os.path.expanduser("~"))
     library = os.path.join(home, "Library")
     protected = (library.casefold(), os.path.realpath(library).casefold())
@@ -828,83 +941,108 @@ def new_session_folder(cwd, create_folder):
         if not stat.S_ISDIR(folder.st_mode) or os.path.realpath(cwd) != cwd:
             raise ValueError("The new folder changed before launch.")
         with edit_json(os.path.join(SESS, "created-workspaces.json"), {}) as created:
-            created[cwd] = _folder_id(folder)
+            bucket = created if account == "a" else created.setdefault("claude-b", {})
+            bucket[cwd] = _folder_id(folder)
         yield cwd, folder
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as e:
         raise ValueError(f"Created folder {cwd}. Couldn't start the session: {e}") from e
 
 
-def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, create_folder=False):
+def b_unavailable(profile):
+    return account_unavailable(profile)
+
+
+def account_unavailable(profile):
+    """Report only readiness. Never forward the CLI's identity details to the browser."""
+    if profile is None:
+        return "Not configured in Simmer's settings."
+    label = profile.id.upper()
+    if not profile.config.is_file():
+        return f"Not logged in. Sign in to Claude {label}."
+    try:
+        env = profile.env()
+    except ValueError as error:
+        return str(error)
+    try:
+        result = subprocess.run(["claude", "auth", "status"], cwd=profile.home, env=env,
+                                capture_output=True, text=True, timeout=10)
+        status = json.loads(result.stdout)
+        if isinstance(status, dict):
+            if status.get("loggedIn") is False:
+                return f"Not logged in. Sign in to Claude {label}."
+            if status.get("loggedIn") is True and result.returncode == 0:
+                return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return f"Could not check the Claude {label} login."
+
+
+def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, create_folder=False, account="a"):
     """Start a brand-new background session (with sess hooks) in cwd, optionally with a first prompt."""
-    cmd = ["claude", "--bg"] + _launch_flags(perm_mode, name, model)
+    profile = claude_profiles.get(account)
+    driver.validate_profile_input(profile, prompt)
+    if account == "b" and (reason := b_unavailable(profile)):
+        raise ValueError(reason)
+    env = profile.env()
+    cmd = ["claude", "--bg"] + _launch_flags(perm_mode, name, model, profile=profile)
     if prompt.strip():
         cmd += ["--", driver.sanitize(prompt).strip()]      # never parsed as a CLI option
-    with new_session_folder(cwd, create_folder) as (cwd, folder):
+    with new_session_folder(cwd, create_folder, account=account) as (cwd, folder):
         notice = None
         if folder is not None:
-            notice = trust_workspace(cwd, _folder_id(folder), empty=True)
+            notice = trust_workspace(cwd, _folder_id(folder), empty=True, account=account, profile=profile)
 
         def launch():
-            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60, env=env)
             out = (r.stdout + r.stderr).strip()
             job = _job_of(out)
             if r.returncode != 0 or not job:
-                raise launch_error(out, cwd, r.returncode, job)
+                raise launch_error(out, cwd, r.returncode, job, profile=profile)
             return out, job
 
         try:
             out, job = launch()
         except WorkspaceNotTrusted:
             identity = workspace_identity(cwd)
-            if not known_workspace(cwd, identity):      # only the user can vouch for what is in it
+            if not known_workspace(cwd, identity, account=account):      # only the user can vouch for what is in it
                 raise
-            notice = trust_workspace(cwd, identity)     # a folder the user created here, or used from here before
+            notice = trust_workspace(cwd, identity, account=account, profile=profile)     # a folder the user created here, or used from here before
             out, job = launch()
         sid = None
         for _ in range(20):
             try:
-                rec = next((x for x in jobs(fresh=True).values() if x.get("id") == job), None)
+                rec = next((x for x in jobs(fresh=True, profile=profile).values() if x.get("id") == job), None)
             except RuntimeError:
                 break   # the CLI already reported the new job ID
             if rec:
                 sid = rec.get("sessionId")
                 break
             time.sleep(0.5)
-        def _session_records():
-            out = []
-            for f in glob.glob(os.path.expanduser("~/.claude/sessions/*.json")):
-                try:
-                    with open(f) as fh:
-                        out.append(json.load(fh))
-                except (OSError, ValueError):
-                    pass
-            return out
-
         for _ in range(20 if not sid else 0):
             # `claude agents` can fail or lag; the live session record carries the same job id
-            sid = next((r.get("sessionId") for r in _session_records() if r.get("jobId") == job and r.get("sessionId")),
+            sid = next((r.get("sessionId") for _, r in claude_profiles.records(profile) if r.get("jobId") == job and r.get("sessionId")),
                        None)
             if sid:
                 break
             time.sleep(0.5)
         if sid:
             remember_permission(sid, perm_mode)
-            _remember_launch(sid, job, cwd)
+            _remember_launch(sid, job, cwd, profile=profile)
         else:
-            remember_permission(pending_permission_key(CLAUDE_HOME, job), perm_mode)
-        result = {"ok": True, "job": job, "sid": sid, "output": out[:300]}
+            remember_permission(pending_permission_key(profile.home, job), perm_mode)
+        result = {"ok": True, "job": job, "sid": sid, "output": out[:300], "account": account}
         if folder is not None:
             result.update(created_folder=cwd, trust_status=notice)
         return result
 
 
-def _named_job_flags(existing, name):
+def _named_job_flags(existing, name, profile):
     """Keep the saved options, including tool and permission restrictions."""
     job = existing.get("id") or ""
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
         raise ValueError("couldn't identify the saved background job")
     try:
-        with open(os.path.join(CLAUDE_HOME, "jobs", job, "state.json")) as f:
+        with open(profile.home / "jobs" / job / "state.json") as f:
             saved = json.load(f)
         flags = saved["respawnFlags"]
         if (saved["sessionId"] != existing["sessionId"] or not isinstance(flags, list)
@@ -928,7 +1066,7 @@ def session_folder(sid, cwd):
     if cwd and os.path.isdir(cwd):
         return cwd
     projects = {os.path.basename(os.path.dirname(p))
-                for p in glob.glob(os.path.join(os.path.expanduser("~/.claude/projects"), "*", f"{sid}.jsonl"))}
+                for p in glob.glob(os.path.join(claude_profiles.for_session(sid).home / "projects", "*", f"{sid}.jsonl"))}
     folder = cwd or ""
     while folder and folder != os.path.dirname(folder):
         folder = os.path.dirname(folder)
@@ -937,13 +1075,13 @@ def session_folder(sid, cwd):
     return cwd
 
 
-def _verified_launch(job):
+def _verified_launch(job, profile):
     """Resolve the daemon's exact SID and verify that the job still holds it."""
-    _jobs["at"] = 0
+    _jobs.pop(profile, None)
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        actual = next((s for s, row in jobs(fresh=True).items() if row.get("id") == job), None)
-        if actual and (holder := driver.registry_record(actual)) and holder.get("jobId") == job:
+        actual = next((s for s, row in jobs(fresh=True, profile=profile).items() if row.get("id") == job), None)
+        if actual and (holder := driver.registry_record(actual)) and holder.get("jobId") == job and holder.get("account", "a") == profile.id:
             return actual
         time.sleep(0.25)
     raise ValueError(f"Claude launched job {job}, but its session ID could not be verified")
@@ -951,38 +1089,59 @@ def _verified_launch(job):
 
 def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False):
     """Launch a separate distiller without changing the source job or branch binding."""
-    if not os.path.isfile(HOOKS_SETTINGS):
+    profile = claude_profiles.for_session(sid)
+    if not os.path.isfile(hooks_settings(profile)):
         write_hooks_settings()
     cmd = ["claude", "--bg"]
     if not fresh:
         cmd += ["--resume", sid, "--fork-session"]
-    cmd += _launch_flags(perm_mode, name, model)
+    cmd += _launch_flags(perm_mode, name, model, profile=profile)
     cmd += ["--", driver.sanitize(prompt)]
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60, env=profile.env())
     out = (r.stdout + r.stderr).strip()
     job = _job_of(out)
     if r.returncode or not job:
         raise ValueError(out[:500] or f"claude exited {r.returncode}")
     try:
-        actual = _verified_launch(job)
+        actual = _verified_launch(job, profile)
         if actual == sid:
             raise ValueError("Claude returned the original session instead of a separate distiller.")
         remember_permission(actual, perm_mode)
-        _remember_launch(actual, job, os.path.realpath(cwd), distiller=True)
+        _remember_launch(actual, job, os.path.realpath(cwd), distiller=True, profile=profile)
     except Exception:
         # A reported job is ours. Never stop the source's live job.
         source = driver.registry_record(sid) or {}
         if source.get("jobId") != job:
-            stop(job)
+            stop(job, profile=profile)
         raise
     return {"job": job, "sid": actual}
 
 
-def _add_mod(existing):
+def verify_b_job(existing, profile, *, sid=None):
+    job = existing.get("id") or ""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
+        raise ValueError("couldn't identify the saved Claude B job")
+    try:
+        saved = json.loads((profile.home / "jobs" / job / "state.json").read_text())
+        flags = saved["respawnFlags"]
+        if (saved["sessionId"] != (sid or existing["sessionId"]) or not isinstance(flags, list)
+                or not all(isinstance(flag, str) for flag in flags)):
+            raise ValueError("unexpected background job options")
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise ValueError("couldn't verify the saved Claude B job options") from error
+    if any(flag.split("=", 1)[0] in ("--remote-control", "--rc", "--remote-control-session-name-prefix",
+                                     "--cloud", "--teleport", "--environment", "--allow-account-switch") for flag in flags):
+        raise ValueError("The saved Claude B job has options for Remote Control or an account switch.")
+
+
+def _add_mod(existing, profile=None):
     """A closed session keeps the options it was started with. Add sess's mod to them before it wakes up."""
     import mod_bridge
 
-    path = os.path.join(CLAUDE_HOME, "jobs", str(existing.get("id") or ""), "state.json")
+    job = existing.get("id") or ""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
+        return
+    path = (profile.home if profile else Path(CLAUDE_HOME)) / "jobs" / job / "state.json"
     try:
         with open(path) as f:
             saved = json.load(f)
@@ -995,37 +1154,79 @@ def _add_mod(existing):
         print(f"sess: the mod couldn't be added to job {existing.get('id')}, typing instead: {e}", file=sys.stderr)
 
 
-def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=False):
-    """Continue a closed session as a background job. Refuses when any process holds it."""
+def transfer_options(profile, sid, job):
+    if not job:
+        return {}
+    _, saved = restart_state(profile, job.get("id"), sid)
+    return dict(job=job["id"], cwd=saved.get("cwd"), flags=saved["respawnFlags"])
+
+
+class ResumeNotStarted(ValueError):
+    """The transfer failed before the launch command was invoked."""
+
+
+def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, required_job, transfer):
+    profile = profile or claude_profiles.for_session(sid)
+    if transfer is None and claude_profiles.transferring(sid):
+        raise ValueError("Resolve the pending Claude account change before waking this session.")
     if driver.registry_record(sid):
         raise ValueError("the session is already running")
     cwd = session_folder(sid, cwd)
     if not cwd or not os.path.isdir(cwd):
         raise ValueError(f"its folder {cwd!r} doesn't exist")
-    existing = jobs(fresh=True).get(sid)
+    existing = jobs(fresh=True, profile=profile).get(sid)
+    if transfer is not None and transfer_options(profile, sid, existing) != transfer:
+        raise ValueError("The destination job changed. Check its folder and model before switching.")
+    if required_job and (existing or {}).get("id") != required_job:
+        raise ValueError("The saved Claude job changed before restart")
     if existing and (existing.get("pid") or existing.get("state") in ("starting", "working", "queued")):
         raise ValueError("the background job is already running or starting")
     # Even a repeated -n creates a new UUID on an existing daemon job. Reuse
     # its saved options when its title already matches.
     reuse = existing and (same_session or not name or name[:80] == existing.get("name"))
+    if existing and profile.id == "b":
+        ensure_b_hooks(profile)
+        verify_b_job(existing, profile)
     if existing:
-        _wait_for_end(existing.get("id"))
-        prepare_permission(sid, existing["id"])
-        _add_mod(existing)
+        _wait_for_end(existing.get("id"), profile=profile)
+        if not required_job:  # Restart with has already installed the requested flags.
+            prepare_permission(sid, existing["id"], profile)
+        _add_mod(existing, profile)
     cmd = ["claude", "--bg", "--resume", sid]
     if existing and not reuse:
-        cmd += _named_job_flags(existing, name)
+        cmd += _named_job_flags(existing, name, profile)
     elif not existing:
-        cmd += _launch_flags(session_permission(sid), None if same_session else name, model)
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+        cmd += _launch_flags(session_permission(sid), None if same_session else name, model, profile=profile)
+    return profile, cwd, existing, reuse, cmd, profile.env()
+
+
+def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=False, profile=None,
+           required_job=None, transfer=None):
+    """Continue a closed session as a background job. Refuses when any process holds it."""
+    try:
+        profile, cwd, existing, reuse, cmd, env = _prepare_resume(
+            sid, cwd, perm_mode, name, model, same_session, profile, required_job, transfer)
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as error:
+        if transfer is None:
+            raise
+        raise ResumeNotStarted(str(error)) from error
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60, env=env)
+    except FileNotFoundError as error:
+        if transfer is None:
+            raise
+        raise ResumeNotStarted(str(error)) from error
     out = (r.stdout + r.stderr).strip()
     job = _job_of(out)
     if r.returncode != 0 or not job:
-        raise launch_error(out, cwd, r.returncode, job)
-    actual = _verified_launch(job)
+        raise launch_error(out, cwd, r.returncode, job, profile=profile)
+    actual = _verified_launch(job, profile)
+    if existing and reuse and actual != sid:
+        # Rare and not understood yet (2026-12-17): keep what Claude says about it.
+        print(f"sess: waking {sid[:8]} made a copy {actual[:8]}: {out[:600]!r}", file=sys.stderr, flush=True)
     if same_session and actual != sid:
         try:
-            stop(job)
+            stop(job, profile=profile)
         except (ValueError, OSError, subprocess.SubprocessError) as e:
             raise ValueError(f"Claude could not resume the same session and started job {job}. "
                              f"Stop that continuation before retrying. {e}") from e
@@ -1033,15 +1234,18 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
     if actual != sid and driver.registry_record(sid):
         # Something else opened the session meanwhile, so Claude made a copy nobody asked for.
         try:
-            stop(job)
+            stop(job, profile=profile)
         except (ValueError, OSError, subprocess.SubprocessError) as e:
             raise ValueError(f"The session is already running, and its extra copy {job} could not be closed: {e}") from e
         raise ValueError("the session is already running")
     if actual != sid:
         remember_permission(actual, session_permission(sid))
     hooks = not existing or sid in launched()
-    if hooks and (not reuse or actual != sid):
-        _remember_launch(actual, job, os.path.realpath(cwd))
+    if transfer is None:
+        claude_profiles.remember(sid, profile.id)
+        claude_profiles.remember(actual, profile.id)
+        if hooks and (not reuse or actual != sid):
+            _remember_launch(actual, job, os.path.realpath(cwd), profile=profile)
     return {"ok": True, "job": job, "sid": actual, "output": out[:500], "hooks": hooks}
 
 
@@ -1069,22 +1273,17 @@ def move_keepalive_hold(source, target, now):
 _ending = {}        # job -> process that was told to stop
 
 
-def _worker(job):
-    for path in glob.glob(os.path.join(CLAUDE_HOME, "sessions", "*.json")):
-        try:
-            with open(path) as f:
-                record = json.load(f)
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict) and record.get("jobId") == job and isinstance(record.get("pid"), int):
+def _worker(job, profile):
+    for _, record in claude_profiles.records(profile):
+        if record.get("jobId") == job and isinstance(record.get("pid"), int):
             return record["pid"]
     return None
 
 
-def _wait_for_end(job, seconds=15):
+def _wait_for_end(job, seconds=15, *, profile=None):
     """A closed session is off the list at once, but its process can take seconds to end. Woken before that, Claude says
     it is "already running" and starts a copy instead."""
-    pid = _ending.pop(job, None)
+    pid = _ending.pop((profile or claude_profiles.get(), job), None)
     end = time.monotonic() + seconds
     while pid and time.monotonic() < end:
         try:
@@ -1094,14 +1293,15 @@ def _wait_for_end(job, seconds=15):
         time.sleep(0.05)
 
 
-def stop(job):
-    pid = _worker(job)
-    r = subprocess.run(["claude", "stop", job], capture_output=True, text=True, timeout=30)
+def stop(job, *, profile=None):
+    profile = profile or claude_profiles.get()
+    pid = _worker(job, profile)
+    r = subprocess.run(["claude", "stop", job], capture_output=True, text=True, timeout=30, env=profile.env(launching=False))
     if r.returncode != 0:
         raise ValueError((r.stdout + r.stderr).strip()[:300])
     if pid:
-        _ending[job] = pid
-    _jobs["at"] = 0
+        _ending[profile, job] = pid
+    _jobs.pop(profile, None)
     return {"ok": True}
 
 
@@ -1220,3 +1420,54 @@ def upload_path_ok(p):
 
 def new_token():
     return secrets.token_urlsafe(24)
+
+
+RESTART_MODES = ("bypassPermissions", "auto", "acceptEdits", "plan", "default")
+
+
+def permission_flags(flags, mode=None):
+    """Return the saved mode and replace only its option, before any positional arguments."""
+    if not isinstance(flags, list) or not all(isinstance(arg, str) for arg in flags):
+        raise ValueError("Invalid Claude job flags")
+    options, current = [], None
+    i = 0
+    while i < len(flags) and flags[i] != "--":
+        arg = flags[i]
+        i += 1
+        if arg == "--dangerously-skip-permissions":
+            current = "bypassPermissions"
+        elif arg in ("--permission-mode", "--permission-prompts"):
+            if i == len(flags) or flags[i].startswith("-"):
+                raise ValueError("Missing permission mode in saved Claude job")
+            if arg == "--permission-mode":
+                current = flags[i]
+            i += 1
+        elif arg.startswith("--permission-prompts="):
+            continue
+        elif arg.startswith("--permission-mode="):
+            current = arg.split("=", 1)[1]
+        else:
+            options.append(arg)
+    if mode is not None:
+        if mode not in RESTART_MODES:
+            raise ValueError("Choose a supported permission mode")
+        options += ["--dangerously-skip-permissions"] if mode == "bypassPermissions" else ["--permission-mode", mode]
+    return current, options + flags[i:]
+
+
+def restart_state(profile, job, sid):
+    if not isinstance(job, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
+        raise ValueError("Missing Claude background job")
+    path = profile.home / "jobs" / job / "state.json"
+    if path.resolve() != profile.home.resolve() / "jobs" / job / "state.json":
+        raise ValueError("Unexpected Claude job location")
+    try:
+        saved = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError("Could not read the saved Claude background job") from error
+    if not isinstance(saved, dict) or saved.get("sessionId") != sid:
+        raise ValueError("The saved job no longer matches this session")
+    permission_flags(saved.get("respawnFlags"))
+    if profile.id == "b":
+        verify_b_job({"id": job}, profile, sid=sid)
+    return path, saved

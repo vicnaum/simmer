@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useStore } from './store'
 import { failure, post } from './actions'
 import { panel } from './controls'
-import { get } from './stream'
+import { get, getSlimEstimate } from './stream'
 import { k, usd } from './format'
 import type { Session } from './types'
 
@@ -31,7 +31,7 @@ export function ForkForTask({ s }: { s: Session }) {
     [error, fail] = useState(''),
     [busy, work] = useState(false)
   useEffect(() => {
-    get<Estimate>('/api/slim-estimate?' + new URLSearchParams({ sid: s.sid, keep: '10' }))
+    getSlimEstimate<Estimate>(s.sid, 10)
       .then(set)
       .catch((e) => set({ ctx: s.ctx, error: e.message }))
     get<{ choices?: Record<string, { cost: number }> }>(
@@ -48,12 +48,12 @@ export function ForkForTask({ s }: { s: Session }) {
           ? 'needs an idle session'
           : smart < 0.001
             ? 'reading < 0.1¢'
-            : 'reading ≈' + usd(smart)
+            : 'reading ≈' + usd(smart, s.account)
         : estimate?.modes?.[m]
           ? k(estimate.modes[m].ctx)
           : estimate
             ? '-'
-            : '…'
+            : 'Estimating…'
   const ready = !!task.trim() && !!cwd.trim() && !busy && (mode !== 'smart' || smart != null)
   async function submit() {
     work(true)
@@ -87,7 +87,7 @@ export function ForkForTask({ s }: { s: Session }) {
     >
       <h2 id="fork-title">Fork for a task</h2>
       <p className="small">
-        A new session with context from <b>{s.title}</b>. That one stays as it is and can keep running.
+        A new session{s.account === 'b' ? ' on Claude B' : ''} with context from <b>{s.title}</b>. That one stays as it is and can keep running.
       </p>
       <label>
         Task

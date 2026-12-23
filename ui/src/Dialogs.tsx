@@ -107,7 +107,7 @@ function Elicitation({ d, answer, s }: { d: Dialog; answer: Answer; s: Session }
   const inp = d.input,
     codex = d.mode === 'codex'
   const touched = useRef(new Set<number>())
-  const terminal = codex ? 'codex resume ' + s.sid.slice(6) : 'claude attach ' + (s.job || '')
+  const terminal = codex ? 'codex resume ' + s.sid.slice(6) : s.account === 'b' ? 'Open in terminal' : 'claude attach ' + (s.job || '')
   const heading = (
     <>
       <h3>{inp.server || 'MCP server'}</h3>
@@ -458,7 +458,7 @@ function Fallback({ s, picker, busy }: { s: Session; picker: boolean; busy: bool
             {busy ? 'Sending Esc…' : 'Press Esc'}
           </button>
         )}
-        {s.job && (
+        {s.account !== 'b' && s.job && (
           <>
             <code>claude attach {s.job}</code>
             <button data-tip="Copy a command for opening this session in the terminal" onClick={() => navigator.clipboard.writeText('claude attach ' + s.job)}>Copy</button>

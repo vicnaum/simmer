@@ -1,6 +1,6 @@
 import { Fragment, useState, useEffect, useRef } from 'react'
 import { useStore } from './store'
-import { ago, now, apiNote, usd, SUB_WEEK } from './format'
+import { ago, now, apiNote, usd, planWeek } from './format'
 import { Menu, Chev, href } from './common'
 import { get } from './stream'
 type Amount = { share: number; amount: number | null }
@@ -84,7 +84,7 @@ export function Weekly({ provider }: { provider: string }) {
           <a href={typeof back === 'string' && back.startsWith('#') ? back : '#'}>← Back</a>
         </nav>
         <h1 ref={heading} tabIndex={-1}>
-          {provider === 'claude' ? 'Claude' : 'Codex'} weekly usage
+          {provider === 'claude-b' ? 'Claude B' : provider === 'claude' ? 'Claude' : 'Codex'} weekly usage
         </h1>
         <div id="usage-content">
           {report && report.resets > now() ? (
@@ -97,7 +97,7 @@ export function Weekly({ provider }: { provider: string }) {
     </div>
   )
 }
-function Details({
+export function Details({
   report: r,
   provider,
   status,
@@ -117,10 +117,13 @@ function Details({
   const ratio = r.used_pct / (100 * elapsed),
     isUsd = r.unit === 'usd',
     label = isUsd ? 'Cost' : 'Tokens'
-  const amount = (n: number | null) => (n == null ? '-' : (isUsd ? usd : tokens)(n))
-  const tip = (n: number | null) => (n == null ? undefined : isUsd ? apiNote(n) : n.toLocaleString())
+  const account = provider === 'claude-b' ? 'b' : 'a'
+  const week = planWeek(account)
+  const format = isUsd ? (n: number) => usd(n, account) : tokens
+  const amount = (n: number | null) => (n == null ? '-' : format(n))
+  const tip = (n: number | null) => (n == null ? undefined : isUsd ? apiNote(n, account) : n.toLocaleString())
   // Below a tenth of the week, whole-percent meter steps make the measured ratio meaningless.
-  const subsidy = isUsd && SUB_WEEK != null && r.amount && r.used_pct >= 10 ? r.amount / ((r.used_pct / 100) * SUB_WEEK) : null
+  const subsidy = isUsd && week != null && r.amount && r.used_pct >= 10 ? r.amount / ((r.used_pct / 100) * week) : null
   function rows(items: Entry[], top = false) {
     return (
       <table className="usage-table">
@@ -199,10 +202,10 @@ function Details({
           ['Requests', r.requests.toLocaleString()],
           ...(isUsd && r.amount != null
             ? [
-                ...(SUB_WEEK == null
+                ...(week == null
                   ? [['At API prices', dollars(r.amount)]]
                   : [
-                      ['Subscription used', dollars((r.used_pct / 100) * SUB_WEEK) + ' of ' + dollars(SUB_WEEK)],
+                      ['Subscription used', dollars((r.used_pct / 100) * week) + ' of ' + dollars(week)],
                       ['At API prices', dollars(r.amount)],
                       ['API value per $1 paid', subsidy ? dollars(subsidy) : 'after 10% used'],
                     ]),

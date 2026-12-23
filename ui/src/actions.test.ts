@@ -118,3 +118,12 @@ test('dropping an archived session on Recent unarchives it before starring', asy
     ['/api/keep', { key: s.key, kept: true }],
   ])
 })
+
+test('restart targets the clicked session and its own daemon even for duplicate job ids', async () => {
+  const { restartTarget } = await import('./Restart')
+  const row = { sid: 'first', job: 'shared' } as Session
+  expect(restartTarget(row)).toEqual({ sid: 'first', job: 'shared', account: 'a' })
+  expect(restartTarget({ ...row, sid: 'second', account: 'b' })).toEqual({
+    sid: 'second', job: 'shared', account: 'b',
+  })
+})

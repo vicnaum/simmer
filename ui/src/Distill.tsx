@@ -7,6 +7,7 @@ import { Messages } from './Messages'
 import { md, renderPromptText } from './text'
 import { Dialogs } from './Dialogs'
 import type { Row, Session } from './types'
+import { distillGoal } from './recommend'
 type Epoch = {
   topic: string
   first_id: string
@@ -265,7 +266,9 @@ export function DistillSetup({ s }: { s: Session }) {
     [mode, pick] = useState(''),
     [retry, refresh] = useState(0)
   const busy = useStore((st) => st.busy['distill:' + sid])
-  const [goal, type] = useState(() => load('sess.distill.goal.' + sid, ''))
+  // The default instruction ends in "Next goal: ": the user types the goal there and presses Enter.
+  const [goal, type] = useState(() => load('sess.distill.goal.' + sid, '') || distillGoal())
+  const box = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     let current = true
     fail('')
@@ -285,6 +288,19 @@ export function DistillSetup({ s }: { s: Session }) {
       current = false
     }
   }, [sid, retry])
+  // Land in the goal box, after the instruction, once it shows (the composer may hold the focus until then).
+  const ready = !!quote
+  useEffect(() => {
+    if (!ready) return
+    const frame = requestAnimationFrame(() => {
+      const el = box.current
+      if (!el) return
+      el.focus({ preventScroll: true })
+      el.setSelectionRange(el.value.length, el.value.length)
+      el.scrollTop = el.scrollHeight
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [ready])
   const begin = () =>
     perform(sid, 'distill:' + sid, async () => {
       if (!quote || !quote.choices[mode]) return
@@ -318,15 +334,21 @@ export function DistillSetup({ s }: { s: Session }) {
       {quote ? (
         <>
           <label htmlFor="distill-goal">
-            Next goal <span className="hint">(optional)</span>
+            What to keep, and the next goal <span className="hint">(Enter starts, Shift+Enter for a new line)</span>
           </label>
           <textarea
             id="distill-goal"
-            autoFocus
-            rows={2}
+            ref={box}
+            rows={7}
             maxLength={4000}
             placeholder="What should this session work on next?"
             value={goal}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                if (quote && !busy) begin()
+              }
+            }}
             onChange={(e) => {
               type(e.target.value)
               save('sess.distill.goal.' + sid, e.target.value)
@@ -375,7 +397,7 @@ export function DistillSetup({ s }: { s: Session }) {
                   <span className="hint">{opt.reason}</span>
                 </span>
                 <span className="hint" data-tip={id === 'fresh' ? 'Estimated cost to read the conversation, including Sonnet helpers when needed' : undefined}>
-                  ≈{usd(opt.cost)}
+                  ≈{usd(opt.cost, s.account)}
                 </span>
               </label>
             ))}
@@ -488,7 +510,7 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
           >
             Start over with a fresh session
           </button>
-          <span className="hint">≈{usd(live.fresh_cost)}</span>
+          <span className="hint">≈{usd(live.fresh_cost, s.account)}</span>
         </>
       )}
     </div>

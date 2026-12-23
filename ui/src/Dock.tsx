@@ -11,9 +11,10 @@ import { EditBar } from './EditMode'
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore } from './store'
-import { StatusDot, Menu, href, Warnings, AgentPill, Chev, Countdown } from './common'
+import { StatusDot, Menu, href, Warnings, AccountPill, AgentPill, Chev, Countdown } from './common'
 import { namedBy, now, usd, k, lvl, fmtTime, warmPerDay } from './format'
 import { Price } from './Price'
+import { perform, post } from './actions'
 import type { Session } from './types'
 
 function Relations({ s }: { s: Session }) {
@@ -38,7 +39,11 @@ function Relations({ s }: { s: Session }) {
       </a>
     </span>
   )
-  const forked = s.forked_from && (
+  const forked = s.account_history?.length ? s.account_history.map((move) => (
+    <span key={move.at} className="smeta">
+      continued from {origin && move.sid !== s.sid ? <a href={href(origin)}>{move.title}</a> : move.title || move.sid.slice(0, 8)} on {move.account.toUpperCase()}
+    </span>
+  )) : s.forked_from && (
     <span className="smeta">forked from {origin ? <a href={href(origin)}>{origin.title}</a> : 'another session'}</span>
   )
   if (!parent && !s.started_by && !kids.length) return forked || null
@@ -87,10 +92,10 @@ function WarmFact({ s }: { s: Session }) {
   return warm ? (
     <>
       <Countdown key={s.warm_until} until={s.warm_until} expire={() => setCold(true)} /> warm · next ≈
-      {usd(s.cost.turn_warm)}
+      {usd(s.cost.turn_warm, s.account)}
     </>
   ) : (
-    <>cold · next ≈{usd(s.cost.turn_cold)}</>
+    <>cold · next ≈{usd(s.cost.turn_cold, s.account)}</>
   )
 }
 function Facts({ s }: { s: Session }) {
@@ -115,7 +120,7 @@ function Facts({ s }: { s: Session }) {
         {s.last_human_at
           ? Math.max(0, Math.floor((now() - s.last_human_at) / 3600)) + ' h since your last message'
           : 'no message yet'}{' '}
-        · ~{usd(warmPerDay(s))}/day
+        · ~{usd(warmPerDay(s), s.account)}/day
       </span>,
     )
   else if (s.stick_waiting) facts.push('will stick warm after your next message')
@@ -189,6 +194,37 @@ function Unlisted() {
     </>
   )
 }
+/** Two live copies of one lineage both hold an agent-chat name: messages reach whichever registered last. */
+function Twins({ s }: { s: Session }) {
+  const t = s.twins
+  const busy = useStore((st) => !!st.busy['twins:' + s.key])
+  if (!t) return null
+  const close = () =>
+    perform(s.sid, 'twins:' + s.key, async () => {
+      for (const sid of t.older) await post('stop', { sid })
+    })
+  const many = t.older.length > 1
+  return (
+    <div className="notice" role="alert">
+      {t.older.length + 1} live copies of this session hold the agent-chat name <b>{t.name}</b>, so messages can
+      reach the wrong one. Keep the newest ({t.keep.slice(0, 8)}) and close the older {many ? 'ones' : 'one'} (
+      {t.older.map((sid) => sid.slice(0, 8)).join(', ')}).{' '}
+      <button disabled={busy} onClick={close}>
+        Close the older {many ? 'copies' : 'copy'}
+      </button>
+    </div>
+  )
+}
+function QueuedSlim({ s }: { s: Session }) {
+  const q = s.agent_slim
+  if (!q) return null
+  return (
+    <div className="notice" role="status">
+      {q.state === 'running' ? 'Slimming' : 'Slim queued'} by {q.by} ({q.mode})
+      {q.state !== 'running' && q.reason ? ': ' + q.reason : ''}
+    </div>
+  )
+}
 export function Dock({ s }: { s?: Session }) {
   const live = useLive(s?.sid || '')
   useDistillResult(s)
@@ -198,6 +234,8 @@ export function Dock({ s }: { s?: Session }) {
     <div className="dock">
       <div className="dock-in" id="dock">
         <Warnings />
+        {s && <Twins s={s} />}
+        {s && <QueuedSlim s={s} />}
         {s && <DockPanel s={s} leading />}
         {s && <Dialogs s={s} />}
         {s && <PlanCard s={s} />}
@@ -219,6 +257,7 @@ export function Dock({ s }: { s?: Session }) {
             </div>
             <div className="sinfo" id="session-info">
               <Menu short />
+              <AccountPill s={s} />
               <span className="stitle" data-tip={s.named_by ? namedBy(s) + ' (was: ' + s.orig_title + ')' : ''}>
                 <Name where="dock:" row={s}>
                   <span>{s.title}</span>

@@ -51,6 +51,41 @@ function Command({ text }: { text: string }) {
   )
 }
 
+/** Live switch: agent sessions slim themselves when their context is nearly full. */
+export function SlimSetting() {
+  const on = useStore((st) => st.data?.auto_slim !== false)
+  const [busy, work] = useState(false)
+  const [error, fail] = useState('')
+  return (
+    <>
+      <h3>Slimming</h3>
+      <label className="setup-choice">
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={busy}
+          onChange={(e) => {
+            const agents = e.target.checked
+            work(true)
+            fail('')
+            post('auto-slim', { agents })
+              .catch((e) => fail(failure(e)))
+              .finally(() => work(false))
+          }}
+        />
+        <span>
+          Agent sessions slim themselves at 90% full
+          <span className="small">
+            A worker, or a session only agents write to, gets a slim queued when its context reaches 90% of the window.
+            It runs at its next idle moment. Sessions you talk to get a card at 85% asking whether to slim.
+          </span>
+        </span>
+      </label>
+      {error && <div className="new-error">{error}</div>}
+    </>
+  )
+}
+
 export function Setup() {
   const [status, set] = useState<Status>()
   const [permission, choose] = useState('')
@@ -187,6 +222,7 @@ export function Setup() {
         </button>
         {error && <span className="new-error">{error}</span>}
       </div>
+      {!first && <SlimSetting />}
     </div>
   )
 }

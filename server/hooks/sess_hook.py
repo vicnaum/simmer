@@ -18,12 +18,16 @@ import sys
 import time
 import urllib.request
 import uuid
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 from driver import registry_candidates
+from claude_profiles import Profile
 
 CLAUDE_HOME = os.environ.get("SESS_CLAUDE_HOME", "~/.claude")
 SESS_DIR = os.path.expanduser(os.environ.get("SESS_DIR") or os.path.join(CLAUDE_HOME, "sess"))
+CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR")
+PROFILE = Profile("b" if CONFIG_DIR else "a", Path(CONFIG_DIR or CLAUDE_HOME).expanduser())
 CONF = os.path.join(SESS_DIR, "web.json")
 MAX_WAIT = 3500          # below the 3600 s hook timeout in hooks-settings.json
 ELICITATION_WAIT = 585   # leave time for the last poll and cleanup before the 600 s hook timeout
@@ -76,7 +80,7 @@ def wait_for_answer(event, *, elicitation):
     try:
         while time.monotonic() < end:
             if not elicitation:
-                records = {r.get("pid"): r.get("status") for _, r in registry_candidates(sid)}
+                records = {r.get("pid"): r.get("status") for _, r in registry_candidates(sid, (PROFILE,))}
                 if waiting and not any(records.get(pid) == "waiting" for pid in waiting):
                     return
                 waiting.update(pid for pid, status in records.items() if pid and status == "waiting")
@@ -112,7 +116,7 @@ def wait_for_answer(event, *, elicitation):
                         action == "accept" and event.get("mode") != "url" and isinstance(out.get("content"), dict))):
                     return out
             else:
-                live = {r.get("pid") for _, r in registry_candidates(sid)
+                live = {r.get("pid") for _, r in registry_candidates(sid, (PROFILE,))
                         if r.get("status") == "waiting" and r.get("pid")}
                 if live and (not waiting or live.intersection(waiting)):
                     return out

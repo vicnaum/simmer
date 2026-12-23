@@ -5,7 +5,7 @@ import { dragHandlers } from './drag'
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { preferences, useStore } from './store'
 import { working, sessionFoldNames, type Order } from './layout'
-import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace } from './format'
+import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace, planWeek, sessionTotal } from './format'
 import { Chev, drawer, resize, useClock } from './common'
 import { SearchResults } from './SearchResults'
 import { SessionRow } from './Row'
@@ -17,12 +17,13 @@ const Stats = memo(function Stats() {
   const error = useStore((s) => s.error)
   const onlyWorking = useStore((s) => s.prefs.onlyWorking)
   const counts = useMemo(() => {
-    let busy = 0, open = 0
+    let busy = 0
+    const open = []
     for (const row of Object.values(data?.sessions || {})) {
       if (working(row)) busy++
-      if (row.running) open++
+      if (row.running) open.push(row)
     }
-    return { busy, open }
+    return { busy, open: open.length, total: sessionTotal(open) }
   }, [data?.sessions])
   if (error) return <span className="stats" role="alert">{error}</span>
   if (!data) return null
@@ -40,7 +41,7 @@ const Stats = memo(function Stats() {
         {counts.busy} working{onlyWorking ? ' ×' : ''}
       </button>
       {' · '}
-      <span data-tip="Sessions open in the background or in a terminal">{counts.open} open</span>
+      <span data-tip={['Sessions open in the background or in a terminal', counts.total].filter(Boolean).join('\n')}>{counts.open} open</span>
     </span>
   )
 })
@@ -53,9 +54,13 @@ function Usage() {
   return (
     <div className="usage" id="usage">
       {meters &&
-        ['Claude', 'Codex'].map((name) => {
-          const meter = meters[name.toLowerCase()]
-          const url = '#usage/' + name.toLowerCase()
+        ['claude', ...('claude-b' in meters ? ['claude-b'] : []), 'codex'].map((provider) => {
+          const name = provider === 'claude-b' ? 'Claude B' : provider === 'claude' ? 'Claude' : 'Codex'
+          const meter = meters[provider]
+          const url = '#usage/' + provider
+          const five = provider === 'claude-b' && meter?.five_hour != null ? (
+            <div className="usub">5-hour {Math.round(meter.five_hour)}%{meter.five_resets ? ' · resets in ' + dur(meter.five_resets - time) : ''}</div>
+          ) : null
           const link = enabled
             ? {
                 href: url,
@@ -70,13 +75,17 @@ function Usage() {
             : {}
           if (meter?.week == null)
             return (
-              <Tag {...link} key={name} className="urow">
-                <span className="un">{name}</span>
-                <span className="hint">no data yet</span>
-              </Tag>
+              <Fragment key={name}>
+                <Tag {...link} className="urow">
+                  <span className="un">{name}</span>
+                  <span className="hint">no data yet</span>
+                </Tag>
+                {five}
+              </Fragment>
             )
           const pct = Math.round(meter.week),
             resets = meter.resets
+          const week = provider === 'codex' ? null : planWeek(provider === 'claude-b' ? 'b' : 'a')
           const pace = weeklyPace(meter.week, resets, time)
           const credits = meter.reset_credits || 0
           return (
@@ -87,7 +96,8 @@ function Usage() {
                 data-tip={enabled ? 'Open ' + name + ' weekly usage report' : 'Weekly plan usage'}
               >
                 <span className="un">{name}</span>
-                <span className="ubar" data-tip={pct + '% of the weekly plan used'}>
+                <span className="ubar" data-tip={pct + '% of the weekly plan used' + (week != null
+                  ? ' ($' + (meter.week * week / 100).toFixed(2) + ' of $' + week.toFixed(2) + ')' : '')}>
                   <i className={lvl(pct)} style={{ width: pct + '%' }} />
                 </span>
                 <span className="up">{pct}%</span>
@@ -109,6 +119,7 @@ function Usage() {
                   </>
                 )}
               </div>
+              {five}
             </Fragment>
           )
         })}
@@ -142,7 +153,7 @@ const Header = memo(function Header({
     projectClosed: { ...useStore.getState().prefs.projectClosed, [path]: !closed },
   })
   const cost = p.api_cost
-    ? apiCostLine('Project total', p.api_cost) + (p.api_cost.usd == null ? '' : '\n' + apiNote(p.api_cost.usd))
+    ? apiCostLine('Project total', p.api_cost) + (p.api_cost.usd == null ? '' : '\n' + apiNote(p.api_cost.usd, p.api_cost.usd_by_provider ?? 'a'))
     : ''
   const tip =
     p.short +
@@ -433,6 +444,38 @@ function SearchField() {
     />
   )
 }
+function FoldAll() {
+  const paths = useStore((st) => Object.keys(st.data?.projects || {}).join('\n'))
+  const allClosed = useStore((st) => {
+    const all = Object.keys(st.data?.projects || {})
+    return all.length > 0 && all.every((path) => st.prefs.projectClosed[path])
+  })
+  if (!paths) return null
+  const set = (closed: boolean) =>
+    preferences({
+      projectClosed: {
+        ...useStore.getState().prefs.projectClosed,
+        ...Object.fromEntries(paths.split('\n').map((path) => [path, closed])),
+      },
+    })
+  return (
+    <button
+      className="fold-all"
+      data-tip={allClosed ? 'Expand all projects' : 'Collapse all projects, to see just the project list'}
+      aria-label={allClosed ? 'Expand all projects' : 'Collapse all projects'}
+      onClick={() => set(!allClosed)}
+      style={{ fontSize: 12, padding: '2px 6px', lineHeight: 0 }}
+    >
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="none" stroke="currentColor"
+        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        {allClosed
+          ? <path d="M4 3.5l3 3 3-3M4 8l3 3 3-3" />
+          : <path d="M4 6.5l3-3 3 3M4 11l3-3 3 3" />}
+      </svg>
+    </button>
+  )
+}
+
 export const Sidebar = memo(function Sidebar() {
   const holding = useStore((s) => !!s.context || !!s.rename)
   const applied = useStore((s) => s.layoutApplied)
@@ -493,7 +536,9 @@ export const Sidebar = memo(function Sidebar() {
         <div className="brand">
           <h1>Simmer</h1>
           <Stats />
-          <button data-tip="Start a new session (⌘N)" onClick={() => startNew()} style={{ marginLeft: 'auto', fontSize: 12, padding: '2px 9px' }}>
+          <span style={{ marginLeft: 'auto' }} />
+          <FoldAll />
+          <button data-tip="Start a new session (⌘N)" onClick={() => startNew()} style={{ fontSize: 12, padding: '2px 9px' }}>
             ＋ New
           </button>
           <button className="drawer-close" data-tip="Return to the conversation (Esc)" aria-label="Close session list" onClick={() => drawer(false)}>

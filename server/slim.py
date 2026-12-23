@@ -10,6 +10,8 @@
 
 The cut always lands on the start of one of the user's prompts, so no tool call / result pair is split.
 """
+from copy import deepcopy
+from functools import lru_cache, partial
 import json
 import os
 import re
@@ -19,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+import claude_profiles
 import skills_api
 import transcript
 
@@ -66,13 +69,48 @@ def dialogue(chain, a, b):
     return "\n\n".join(out)
 
 
+def slims_before(path, limit=50):
+    """How many slims made this transcript: follows the stripper's sidecars (<fork>.jsonl.stripper.json, whose
+    "source" is the transcript it was made from) back towards the original. A lower bound: a plain Fork in the
+    chain ends the walk."""
+    count, seen, path = 0, set(), os.fspath(path)
+    while count < limit:
+        try:
+            with open(path + ".stripper.json", encoding="utf-8") as f:
+                source = json.load(f).get("source")
+        except (OSError, ValueError, AttributeError):
+            break
+        if not isinstance(source, str) or not source or source in seen:
+            break
+        seen.add(source)
+        count += 1
+        path = source
+    return count
+
+
 def estimate(path, ctx, keep, price_in):
     """estimated context after each mode, its wake cost, and the Haiku cost of distilling"""
+    path = Path(path).absolute()
+    stat = path.stat()
     api = skills_api.require()
-    saved = api.strip_all(path, dry_run=True)["tokens_saved"]
-    after_strip = max(ctx - saved, 0)
-    chain = api.chain_of(path)
     haiku_in, _ = api.prices(HAIKU)
+    # Account previews annotate individual choices. Never share those edits.
+    return deepcopy(_estimate(path, stat.st_size, stat.st_mtime_ns, keep, ctx, price_in, haiku_in))
+
+
+@lru_cache(maxsize=128)
+def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in):
+    api = skills_api.require()
+    if hasattr(api, "slim_preview"):
+        preview = api.slim_preview(path, SMART_MIN_CHARS)
+    else:
+        preview = {"tokens_saved": api.strip_all(path, dry_run=True)["tokens_saved"], "chain": api.chain_of(path)}
+        try:
+            preview["tool_lengths"] = [len(row["text"]) for row in api.tool_outputs(path, SMART_MIN_CHARS)]
+        except (AttributeError, RuntimeError) as e:
+            preview["tool_error"] = str(e)
+    after_strip = max(ctx - preview["tokens_saved"], 0)
+    chain = preview["chain"]
     cut = cut_position(chain, keep)
     fixed = min(38_000, int(after_strip * 0.8))   # system prompt, tools, skills, memory: stays whatever we do
     if cut is None:
@@ -92,24 +130,22 @@ def estimate(path, ctx, keep, price_in):
              "offload": {"ctx": offload, "cost": cost(offload)},
              "distill": {"ctx": distill, "cost": cost(distill),
                          "extra": round(head_chars / 4 * haiku_in / 1e6 + 0.005, 3) if cut is not None else 0}}
-    try:
-        results = api.tool_outputs(path, SMART_MIN_CHARS)
-    except (AttributeError, RuntimeError) as e:
-        modes["smart"] = {"error": f"Smart estimate unavailable: {e}"}
+    if "tool_error" in preview:
+        modes["smart"] = {"error": "Smart estimate unavailable: " + preview["tool_error"]}
     else:
-        lengths = [len(row["text"]) for row in results]
+        lengths = preview["tool_lengths"]
         smart_ctx = max(ctx - sum(max(0, n - SMART_NOTE_CHARS - 250) for n in lengths) // 4, 0)
         # Allow for prompt overhead and output in the approximate Haiku quote.
         extra = round(sum(n / 4 + 1_500 for n in lengths) * haiku_in / 1e6, 3)
-        modes["smart"] = {"ctx": smart_ctx, "cost": cost(smart_ctx), "extra": extra, "results": len(results)}
+        modes["smart"] = {"ctx": smart_ctx, "cost": cost(smart_ctx), "extra": extra, "results": len(lengths)}
     return {"ctx": ctx, "prompts": prompts, "keep": keep, "cut": cut,
             "modes": modes}
 
 
-def haiku(text, system=DISTILL_SYSTEM):
+def haiku(text, system=DISTILL_SYSTEM, *, profile=None):
     command = ["claude", "-p", "--model", HAIKU, "--tools", "", "--no-session-persistence",
                "--setting-sources", "", "--system-prompt", system, "--output-format", "json"]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=600, input=text)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, input=text, env=(profile or claude_profiles.get()).env())
     if result.returncode:
         raise RuntimeError("Haiku call failed: " + (result.stderr or result.stdout).strip()[-300:])
     answer = json.loads(result.stdout)
@@ -119,23 +155,23 @@ def haiku(text, system=DISTILL_SYSTEM):
     return note
 
 
-def distill(text):
+def distill(text, *, profile=None):
     chunks = [text[i:i + CHUNK_CHARS] for i in range(0, len(text), CHUNK_CHARS)] or [""]
     notes = [haiku(("Part %d of %d of the earlier conversation:\n\n" % (n + 1, len(chunks)) if len(chunks) > 1 else "")
-                   + c) for n, c in enumerate(chunks)]
+                   + c, profile=profile) for n, c in enumerate(chunks)]
     if len(notes) == 1:
         return notes[0]
-    return haiku("Merge these consecutive handoff notes (oldest first) into one note:\n\n" + "\n\n---\n\n".join(notes))
+    return haiku("Merge these consecutive handoff notes (oldest first) into one note:\n\n" + "\n\n---\n\n".join(notes), profile=profile)
 
 
-def summarize_result(row):
+def summarize_result(row, *, profile=None):
     text = row["text"]
-    notes = [haiku(f"{row['tool']} output:\n{text[i:i + CHUNK_CHARS]}", SMART_SYSTEM)
+    notes = [haiku(f"{row['tool']} output:\n{text[i:i + CHUNK_CHARS]}", SMART_SYSTEM, profile=profile)
              for i in range(0, len(text), CHUNK_CHARS)]
     if len(notes) == 1:
         note = notes[0]
     else:
-        note = haiku("Merge the partial summaries of one result:\n\n" + "\n\n".join(notes), SMART_SYSTEM)
+        note = haiku("Merge the partial summaries of one result:\n\n" + "\n\n".join(notes), SMART_SYSTEM, profile=profile)
     return row["id"], note[:SMART_NOTE_CHARS]
 
 
@@ -144,20 +180,22 @@ def _signature(path):
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
-def slim(path, mode, keep=10):
-    """-> (fork session id, info). The original transcript is not modified."""
+def slim(path, mode, keep=10, *, summary_profile=None, owner=None):
+    """-> (fork session id, info). The original transcript is not modified. owner: the login the fork is for,
+    when it isn't the source's (claude_profiles.login_owner)."""
     if mode not in MODES:
         raise ValueError("mode must be " + ", ".join(MODES))
     api = skills_api.require()
     path = Path(path)
     original = _signature(path)
+    profile = summary_profile or claude_profiles.for_session(path.stem, path)
     if mode == "smart":
         results = api.tool_outputs(path, SMART_MIN_CHARS)
         if not results:
             raise ValueError("no large inline text tool results to summarize")
         with ThreadPoolExecutor(max_workers=4) as executor:
             try:
-                summaries = dict(executor.map(summarize_result, results))
+                summaries = dict(executor.map(partial(summarize_result, profile=profile), results))
             except Exception:
                 executor.shutdown(wait=True, cancel_futures=True)
                 raise
@@ -168,12 +206,14 @@ def slim(path, mode, keep=10):
         result = api.strip_all(path)
     fork, fp = result["fork"], Path(result["path"])
     try:
-        info = _finish(api, fp, mode, keep)
+        info = _finish(api, fp, mode, keep, profile)
         if mode == "smart":
             count = result["tool"]["persisted_count"]
             if count != len(summaries):
                 raise RuntimeError("the stripper did not persist every summarized tool result")
             info["summarized_results"] = count
+        if owner:
+            claude_profiles.claim_copy(fp, fork, owner)
         if _signature(path) != original:
             raise ValueError("the source transcript changed during slimming")
         return fork, info
@@ -186,7 +226,27 @@ def slim(path, mode, keep=10):
         raise
 
 
-def _finish(api, fp, mode, keep):
+def copy_whole(path, title, owner):
+    """-> session id of a full copy of the transcript (nothing slimmed) that belongs to owner."""
+    api = skills_api.require()
+    path = Path(path)
+    original = _signature(path)
+    data = api._stripper("fork", path, "--fork-title=" + title, timeout=900)
+    fork, fp = data["fork"], Path(data["fork_path"])
+    if fork == path.stem or fp.resolve() != path.with_name(fork + ".jsonl").resolve() or not fp.is_file():
+        raise RuntimeError("The stripper did not return a valid new fork.")
+    try:
+        claude_profiles.claim_copy(fp, fork, owner)
+        api.verify(fp)
+        if _signature(path) != original:
+            raise ValueError("the source transcript changed during copying")
+    except Exception:
+        fp.rename(fp.with_suffix(".jsonl.failed"))
+        raise
+    return fork
+
+
+def _finish(api, fp, mode, keep, profile):
     info = {"mode": mode}
     if mode in ("offload", "distill"):
         chain = api.chain_of(fp)
@@ -194,7 +254,7 @@ def _finish(api, fp, mode, keep):
         if cut is not None:
             summary = None
             if mode == "distill":
-                note = distill(dialogue(chain, 0, cut))
+                note = distill(dialogue(chain, 0, cut), profile=profile)
                 info["summary_chars"] = len(note)
                 summary = ("Handoff note for the earlier conversation (written by a cheap model from the full text; "
                            "the originals are in the files above - read them when you need exact details):\n\n" + note)

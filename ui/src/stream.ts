@@ -119,3 +119,14 @@ export async function earlier(key: string, query: string) {
     )
   }
 }
+
+export async function getSlimEstimate<T>(sid: string, keep: number): Promise<T> {
+  const signal = AbortSignal.timeout(300000)
+  try {
+    return await get<T>('/api/slim-estimate?' + new URLSearchParams({ sid, keep: String(keep) }), signal)
+  } catch (e) {
+    if (signal.aborted || (e instanceof Error && /abort|timeout/i.test(e.name + ' ' + e.message)))
+      throw Error('Estimation timed out. Reopen the dialog to retry.')
+    throw e
+  }
+}

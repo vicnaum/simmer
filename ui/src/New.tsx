@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useStore } from './store'
-import { Menu } from './common'
+import { Menu, useClock } from './common'
+import type { Meter } from './types'
 import { open } from './controls'
 import { claudeModels } from './Settings'
 import { failure, post, report, notice, Rejection, type ResponseInfo } from './actions'
@@ -17,8 +18,35 @@ const perms = {
     ['bypassPermissions', 'full access (skip approvals)'],
   ],
 }
+function allowance(meter: Meter | null | undefined, now: number) {
+  const values = []
+  if (meter?.five_hour != null && (!meter.five_resets || meter.five_resets > now))
+    values.push(Math.round(meter.five_hour) + '% of 5 hours')
+  if (meter?.week != null && (!meter.resets || meter.resets > now))
+    values.push(Math.round(meter.week) + '% of week')
+  return values.join(' · ') || 'No usage data yet'
+}
+
 type Started = ResponseInfo & { job?: string; first_turn?: { status: string }; created_folder?: string }
 export function New({ folder }: { folder: string }) {
+  const usage = useStore((st) => st.data?.usage)
+  const now = useClock(30000)
+  const configured = !!usage && 'claude-b' in usage
+  const [account, choose] = useState<'a' | 'b'>('a')
+  const [permission, setPermission] = useState('')
+  const [attempt, retry] = useState(0)
+  const [reason, disable] = useState<string | null>('Checking login…')
+  const unavailable = configured ? reason : "Not configured in Simmer's settings."
+  useEffect(() => {
+    if (!configured) return
+    let active = true
+    disable('Checking login…')
+    post<{ reason: string | null }>('claude-b-status', {}).then(
+      (status) => { if (active) disable(status.reason) },
+      () => { if (active) disable('Could not check the Claude B login.') },
+    )
+    return () => { active = false }
+  }, [configured, attempt])
   const folders = useStore((st) => st.data?.order)
   const models = useStore((st) => st.data?.codex_models)
   const usual = useStore((st) => st.data?.new_session_permission)
@@ -40,6 +68,7 @@ export function New({ folder }: { folder: string }) {
         (r) =>
           r.cwd === checking.cwd &&
           r.cli === cli &&
+          (cli !== 'claude' || (r.account || 'a') === account) &&
           !checking.before.has(r.sid) &&
           (!checking.name || r.title === checking.name || r.name === checking.name),
       )
@@ -66,7 +95,7 @@ export function New({ folder }: { folder: string }) {
       unsubscribe()
       clearTimeout(timer)
     }
-  }, [checking, result, cli])
+  }, [checking, result, cli, account])
   const available =
     cli === 'codex' &&
     (models?.find((m) => m.id === model) || models?.find((m) => m.isDefault))?.daybreakAvailability
@@ -74,15 +103,22 @@ export function New({ folder }: { folder: string }) {
     (st) =>
       result &&
       Object.values(st.data?.sessions || {}).find(
-        (s) => (result.sid && s.sid === result.sid) || (result.job && s.job === result.job),
+        (s) => s.cli === cli && (cli !== 'claude' || (s.account || 'a') === account) &&
+          (result.sid ? s.sid === result.sid : !!result.job && s.job === result.job),
       ),
   )
   useEffect(() => {
     if (found) open(found, true)
   }, [found])
-  // Disabled fields are missing from FormData, so it is always read before the form is locked.
+  const blocked = cli === 'claude' && account === 'b' && !!unavailable
+  function resetOffer() {
+    ask(undefined)
+    offer(false)
+    note('')
+  }
+  // Read FormData before locking the form, since disabled fields are omitted.
   async function submit(data: FormData) {
-    if (lock.current) return
+    if (lock.current || blocked) return
     const value = (key: string) => String(data.get(key) || '')
     const cwd = value('cwd').trim()
     const before = new Set(Object.values(useStore.getState().data?.sessions || {}).map((r) => r.sid))
@@ -94,6 +130,7 @@ export function New({ folder }: { folder: string }) {
       const r = await post<Started>('new', {
         cwd,
         cli,
+        ...(cli === 'claude' ? { account } : {}),
         model,
         perm: value('perm'),
         prompt: value('prompt'),
@@ -116,7 +153,10 @@ export function New({ folder }: { folder: string }) {
       }
     } catch (e) {
       const missingFolder = e instanceof Rejection && e.body.code === 'folder_missing'
-      if (e instanceof Rejection) ask(e.body.trust)
+      if (e instanceof Rejection) {
+        ask(e.body.trust)
+        if (cli === 'claude' && account === 'b' && !e.body.trust) retry((n) => n + 1)
+      }
       offer(missingFolder)
       failed(!missingFolder && !(e instanceof Rejection && e.body.trust))
       note(missingFolder ? 'New folder: ' + cwd + ' will be created when you start.' : failure(e))
@@ -147,11 +187,7 @@ export function New({ folder }: { folder: string }) {
               style={{ width: '100%' }}
               list="new-folders"
               defaultValue={folder}
-              onChange={() => {
-                ask(undefined)
-                offer(false)
-                note('')
-              }}
+              onChange={resetOffer}
             />
           </label>
           <datalist id="new-folders">
@@ -169,6 +205,25 @@ export function New({ folder }: { folder: string }) {
             <br />
             <textarea id="new-prompt" name="prompt" rows={5} style={{ width: '100%' }} />
           </label>
+          {cli === 'claude' && configured && (
+            <fieldset className="account-choice">
+              <legend>Claude account</legend>
+              {(['a', 'b'] as const).map((id) => {
+                const why = id === 'b' && unavailable
+                return (
+                  <label key={id}>
+                    <input type="radio" name="account" value={id} checked={account === id}
+                      disabled={!!why} onChange={() => { resetOffer(); choose(id) }} />
+                    <strong>{id.toUpperCase()}</strong>
+                    <span>{why || allowance(usage?.[id === 'a' ? 'claude' : 'claude-b'], now)}</span>
+                  </label>
+                )
+              })}
+              {configured && unavailable && unavailable !== 'Checking login…' && (
+                <button type="button" onClick={() => retry((n) => n + 1)}>Check again</button>
+              )}
+            </fieldset>
+          )}
           <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
             <label>
               Agent
@@ -178,6 +233,8 @@ export function New({ folder }: { folder: string }) {
                 data-tip="Choose which agent handles the new conversation"
                 value={cli}
                 onChange={(e) => {
+                  resetOffer()
+                  setPermission('')
                   agent(e.target.value === 'claude' ? 'claude' : 'codex')
                   pick('')
                 }}
@@ -189,7 +246,8 @@ export function New({ folder }: { folder: string }) {
             <label>
               Permissions
               <br />
-              <select key={cli + usual} defaultValue={cli === 'claude' ? usual : undefined} name="perm" id="new-perm" data-tip="Choose when the agent can act without asking for approval">
+              <select value={permission || (cli === 'claude' ? usual || 'default' : 'default')}
+                onChange={(e) => setPermission(e.target.value)} name="perm" id="new-perm" data-tip="Choose when the agent can act without asking for approval">
                 {perms[cli].map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -220,14 +278,14 @@ export function New({ folder }: { folder: string }) {
             )}
           </div>
           <div className="new-actions">
-            <button className="primary" data-tip={missing ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={missing ? 'new-create' : 'new-start'}>
+            <button disabled={blocked} className="primary" data-tip={missing ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={missing ? 'new-create' : 'new-start'}>
               {missing ? 'Create folder and start' : 'Start session'}
             </button>
             <span id="new-msg" className={'small ' + (error ? 'new-error' : '')} role="status">
               {msg}
             </span>
           </div>
-          {trust && (
+          {trust && !blocked && (
             <button
               type="button"
               id="new-trust"

@@ -10,8 +10,9 @@ Every POST needs the per-launch token (in the page; in ~/.claude/sess/web.json f
 and the right Host/Origin. Sessions sess resumes get its hooks via --settings (~/.claude/sess/hooks-settings.json).
 """
 import argparse
+import logging
 from collections import defaultdict, OrderedDict
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import ctypes
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,6 +41,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import actions
+import claude_profiles
+import claude_check
 import codex_bridge
 import defaults
 import driver
@@ -52,6 +55,7 @@ import plan_value
 import search_index
 import skills_api
 import slim
+import agent_slim
 import transcript
 from usage_ledger import combine_costs, Ledger, SessionCostReader
 
@@ -86,6 +90,7 @@ def refresh_codex_usage(now):
 
 def status_snapshots():
     out = {}
+    launches = actions.launched()
     for f in glob.glob(os.path.join(STATUS_DIR, "*.json")):
         try:
             with open(f) as stream:
@@ -93,7 +98,10 @@ def status_snapshots():
         except (OSError, ValueError):
             continue
         if isinstance(s, dict) and s.get("sid"):
-            out[s["sid"]] = s
+            s["account"] = claude_profiles.snapshot_account(Path(f).stem, s, launches)
+            key = (s["sid"], s["account"])
+            if key not in out or (out[key].get("ts") or 0) < (s.get("ts") or 0):
+                out[key] = s
     return out
 
 
@@ -106,25 +114,38 @@ def _pace(used_pct, resets_at, window_s, now):
     return round(min(left_t / left_l, 9.99), 2)
 
 
+def claude_usage(snaps, now, account):
+    launches = actions.launched() if any(not s.get("account") for s in snaps.values()) else {}
+    best = max((s for k, s in snaps.items() if claude_profiles.snapshot_account(k, s, launches) == account
+                and (s.get("rate_limits") or {})), key=lambda s: s.get("ts") or 0, default=None)
+    if not best:
+        return None
+    rl = best["rate_limits"]
+    w = rl.get("seven_day") or {}
+    h = rl.get("five_hour") or {}
+    if account == "b":
+        if w.get("resets_at") and w["resets_at"] <= now:
+            w = {}
+        if h.get("resets_at") and h["resets_at"] <= now:
+            h = {}
+    return {"week": w.get("used_percentage"), "resets": w.get("resets_at"),
+            "pace": _pace(w.get("used_percentage"), w.get("resets_at"), 7 * 86400, now),
+            "five_hour": h.get("used_percentage"), "five_resets": h.get("resets_at"), "as_of": best.get("ts")}
+
+
 def usage(snaps, now, wait=False):
-    """plan usage: Claude from the newest statusline snapshot, Codex from its daemon (cached 60 s)"""
-    claude = None
-    best = max((s for s in snaps.values() if (s.get("rate_limits") or {}).get("seven_day")),
-               key=lambda s: s.get("ts") or 0, default=None)
-    if best:
-        rl = best["rate_limits"]
-        w = rl.get("seven_day") or {}
-        h = rl.get("five_hour") or {}
-        claude = {"week": w.get("used_percentage"), "resets": w.get("resets_at"),
-                  "pace": _pace(w.get("used_percentage"), w.get("resets_at"), 7 * 86400, now),
-                  "five_hour": h.get("used_percentage"), "five_resets": h.get("resets_at"), "as_of": best.get("ts")}
+    """Plan usage for each Claude profile and Codex."""
+    claude = claude_usage(snaps, now, "a")
     if now - _usage_cache["at"] > 60:
         _usage_cache["at"] = now
         if wait:
             refresh_codex_usage(now)
         else:
             threading.Thread(target=refresh_codex_usage, args=(now,), daemon=True).start()
-    return {"claude": claude, "codex": _usage_cache["codex"]}
+    out = {"claude": claude, "codex": _usage_cache["codex"]}
+    if len(claude_profiles.configured()) > 1:
+        out["claude-b"] = claude_usage(snaps, now, "b")
+    return out
 
 
 def window_of(model, snap):
@@ -289,8 +310,17 @@ def transcript_of(sid):
         return None
     p = PATHS.get(sid)
     if p and os.path.exists(p):
+        session_profile(sid, p)
         return p
     hits = glob.glob(os.path.join(CC, "projects", "*", sid + ".jsonl"))
+    for profile in claude_profiles.configured()[1:]:
+        if (profile.home / "projects").is_symlink():
+            continue
+        extra = [path for path in glob.glob(str(profile.home / "projects" / "*" / (sid + ".jsonl")))
+                 if claude_profiles.owns_path(profile, path)]
+        if hits and extra:
+            raise ValueError("More than one Claude account contains this session ID.")
+        hits.extend(extra)
     if hits:
         # Older Claude versions copied a session into the new project folder when it was resumed elsewhere;
         # the most recently written copy is the live one.
@@ -425,9 +455,14 @@ class UsagePeriodCache:
 
 
 USAGE_LEDGER = Ledger(sess_dir=actions.SESS)
-USAGE_PERIODS = {p: UsagePeriodCache(USAGE_LEDGER, p) for p in ("claude", "codex")}
+USAGE_PERIODS = {p: UsagePeriodCache(USAGE_LEDGER, p) for p in ("claude", "claude-b", "codex")}
 
-PLAN_VALUE = plan_value.PlanValue(USAGE_LEDGER)
+PLAN_VALUES = {account: plan_value.PlanValue(USAGE_LEDGER, account=account) for account in ("a", "b")}
+
+
+def plan_values():
+    """Each configured Claude account's measured plan value (None until a full week was measured)."""
+    return {p.id: PLAN_VALUES[p.id].get() for p in claude_profiles.configured()}
 
 
 _AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -651,45 +686,95 @@ def historical_registrations(paths, *, wait=False):
 # ---------- sources ----------
 
 def history():
-    """sid -> dict(last, first, n, text, project) from ~/.claude/history.jsonl (cached on mtime/size)."""
-    key = stat_key(HISTORY)
+    """Combine the independent Claude prompt histories."""
+    sources = (HISTORY, *(p.home / "history.jsonl" for p in claude_profiles.configured()[1:]))
+    sources = tuple(dict.fromkeys(Path(path).resolve() for path in sources))
+    key = tuple(stat_key(path) for path in sources)
     if key and key == _hist_cache["key"]:
         return _hist_cache["rows"]
     rows = {}
-    try:
-        source = open(HISTORY, errors="replace")
-    except FileNotFoundError:
-        return {}
-    with source as f:
-        for line in f:
-            try:
-                h = json.loads(line)
-            except ValueError:
-                continue
-            sid, t = h.get("sessionId"), (h.get("timestamp") or 0) / 1000
-            if not sid:
-                continue
-            r = rows.setdefault(sid, dict(last=0, first=t, n=0, text="", first_text="", project=h.get("project")))
-            r["n"] += 1
-            if t <= r["first"] or not r["first_text"]:
-                if not re.match(r"^/\S+\s*$", h.get("display") or ""):
-                    r["first_text"] = (h.get("display") or "")[:600]
-            r["first"] = min(r["first"], t)
-            if t >= r["last"]:
-                text = h.get("display") or ""
-                # a bare slash command (/exit, /model ...) says little: keep the last real prompt's text
-                if re.match(r"^/\S+\s*$", text) and r["text"]:
-                    text = r["text"]
-                r.update(last=t, text=text, project=h.get("project") or r["project"])
+    for path in sources:
+        try:
+            source = open(path, errors="replace")
+        except FileNotFoundError:
+            continue
+        with source as f:
+            for line in f:
+                try:
+                    h = json.loads(line)
+                except ValueError:
+                    continue
+                sid, t = h.get("sessionId"), (h.get("timestamp") or 0) / 1000
+                if not sid:
+                    continue
+                r = rows.setdefault(sid, dict(last=0, first=t, n=0, text="", first_text="", project=h.get("project")))
+                r["n"] += 1
+                if t <= r["first"] or not r["first_text"]:
+                    if not re.match(r"^/\S+\s*$", h.get("display") or ""):
+                        r["first_text"] = (h.get("display") or "")[:600]
+                r["first"] = min(r["first"], t)
+                if t >= r["last"]:
+                    text = h.get("display") or ""
+                    # a bare slash command (/exit, /model ...) says little: keep the last real prompt's text
+                    if re.match(r"^/\S+\s*$", text) and r["text"]:
+                        text = r["text"]
+                    r.update(last=t, text=text, project=h.get("project") or r["project"])
     _hist_cache.update(key=key, rows=rows)
     return rows
 
 
 def live():
-    """live session records (ps per record, so cached for a few seconds)."""
+    """Live session records, checked against their originating process."""
     if time.time() - _live_cache["at"] > 4:
-        _live_cache.update(at=time.time(), rows=list(SKILLS.live_sessions()) if SKILLS else [])
-    return [r for r in _live_cache["rows"] if r.get("pid") not in driver.HELPERS]
+        rows = list(SKILLS.live_sessions()) if SKILLS else []
+        if SKILLS and not getattr(SKILLS, "CLAUDE_PROFILES", False):
+            for profile in claude_profiles.configured()[1:]:
+                for path, _ in claude_profiles.records(profile):
+                    if rec := SKILLS.session_record(path):
+                        rows.append({**rec, "account": profile.id})
+        owners = {}
+        for row in rows:
+            owners.setdefault(row["sessionId"], set()).add(row.get("account", "a"))
+        ambiguous = {sid for sid, accounts in owners.items() if len(accounts) != 1}
+        for sid, accounts in owners.items():
+            if sid not in ambiguous:
+                claude_profiles.remember(sid, next(iter(accounts)))
+        if ambiguous:
+            # Briefly true while a session moves between accounts or Claude restarts: leave only those sessions
+            # out of this round instead of failing the whole list, and never guess their account.
+            logging.warning("Skipping %d session(s) held by more than one Claude account: %s",
+                            len(ambiguous), ", ".join(sorted(ambiguous)))
+            rows = [r for r in rows if r["sessionId"] not in ambiguous]
+        _live_cache.update(at=time.time(), rows=rows)
+    return [r for r in _live_cache["rows"] if r.get("pid") not in driver.HELPERS and r.get("cwd") != claude_check.FOLDER]
+
+
+def extra_transcripts():
+    if SKILLS and getattr(SKILLS, "CLAUDE_PROFILES", False):
+        return ()
+    paths = {}
+    for profile in claude_profiles.configured()[1:]:
+        for path in (profile.home / "projects").glob("*/*.jsonl"):
+            if not path.resolve().is_relative_to(profile.home / "projects"):
+                continue
+            if not re.fullmatch(r"[a-f0-9-]{36}", path.stem):
+                continue
+            try:
+                stamp = path.stat().st_mtime_ns
+            except OSError:
+                continue
+            if stamp >= paths.get(path.stem, (0, ""))[0]:
+                paths[path.stem] = stamp, str(path)
+    return tuple(path for _, path in paths.values())
+
+
+def session_profile(sid, path=None):
+    return claude_profiles.for_session(sid, path or PATHS.get(sid))
+
+
+def stop_claude(sid, job):
+    profile = session_profile(sid)
+    return actions.stop(job, profile=profile) if profile.id != "a" else actions.stop(job)
 
 
 def claude_project_folder(cwd):
@@ -961,7 +1046,7 @@ def claude_todos(sid):
     one JSON file per task in <config>/tasks/<sid>/. Empty when the session has none."""
     if not sid or not re.fullmatch(r"[0-9a-f-]{36}", sid):
         return []
-    folders = {os.path.realpath(os.path.join(actions.CLAUDE_HOME, "tasks", sid))}
+    folders = {os.path.realpath(os.path.join(str(p.home), "tasks", sid)) for p in claude_profiles.configured()}
     todos = []
     for folder in folders:
         for path in glob.glob(os.path.join(folder, "*.json")):
@@ -1142,7 +1227,7 @@ def collect(days, wait_codex=False):
         live_by_sid.setdefault(r["sessionId"], []).append(r)
     cands = {sid for sid, h in hist.items() if h["last"] >= cut} | set(live_by_sid)
     try:
-        view = STORE.view(live=live_by_sid, candidates=cands) if STORE else None
+        view = STORE.view(live=live_by_sid, candidates=cands, paths=extra_transcripts()) if STORE else None
     except (OSError, ValueError) as e:
         warnings.append(f"Couldn't load Simmer preferences: {e}")
         view = None
@@ -1223,12 +1308,19 @@ def collect(days, wait_codex=False):
         past = None if r["agent"] else registrations.get(r["sid"]) or spawns.get(r["sid"], {}).get("name") or b.get("agent")
         r["agent_was"] = past if isinstance(past, str) else None
         r["agent_was_owner"] = registry.get(r["agent_was"], {}).get("session_id")
+    twins = lineage_twins(live_by_sid, roots, names)
+    slims = agent_slim.open_by_sid()
+    for r in rows:
+        if r["cli"] == "claude" and r["lineage"] in twins:
+            r["twins"] = twins[r["lineage"]]
+        if entry := slims.get(r["sid"]):
+            r["agent_slim"] = {k: entry.get(k) for k in ("by", "mode", "state", "reason", "auto")}
     link_relations(rows, branches, ids, spawns)
     if view:
         apply_kept(rows, st, now)
     snaps = status_snapshots()
     for r in rows:
-        sn = snaps.get(r["sid"])
+        sn = snaps.get((r["sid"], r.get("account") or "a"))
         r["window"] = r.get("codex_window") or window_of(r.get("model"), sn)
         r["model_name"] = (sn or {}).get("model") or (r.get("model") or "").replace("claude-", "")
         r["effort"] = (sn or {}).get("effort") or r.get("effort")
@@ -1263,12 +1355,64 @@ def collect(days, wait_codex=False):
         codex_models = []
     return dict(now=now, days=days, projects=out, usage=usage(snaps, now, wait=wait_codex),
                 codex_models=codex_models,
-                plan_value=PLAN_VALUE.get(), **{k: settings[k] for k in ("new_session_permission", "setup_done")},
+                plan_value=plan_values(), **{k: settings[k] for k in ("new_session_permission", "setup_done")},
+                claude_accounts=[p.id for p in claude_profiles.configured()],
                 dialogs=actions.DIALOGS.pending() + BRIDGE.dialogs(), warnings=warnings,
                 rev=rev, codex=BRIDGE.error is None and BRIDGE.client is not None,
+                auto_slim=auto_slim_enabled(),
                 totals=dict(
         sessions=len(rows), running=sum(r["running"] for r in rows),
         warm=sum(bool(r["warm_until"]) for r in rows), ctx_running=sum(r["ctx"] for r in rows if r["running"])))
+
+
+def own_registration(sid, path, since):
+    """The agent-chat name this process registered itself: register calls written at or after `since` (epoch s).
+    Forks and resumes copy earlier records with their old timestamps; those are someone else's registration."""
+    name = None
+    try:
+        with open(path, "rb") as stream:
+            for raw in stream:
+                if b"agent-chat" not in raw or b"register" not in raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                at = SKILLS.parse_ts(row.get("timestamp")) if SKILLS and isinstance(row, dict) else None
+                if not at or at < since - 2:
+                    continue
+                for command in registration_commands(row, sid):
+                    name = shell_registration(command) or name
+    except OSError:
+        return None
+    return name
+
+
+def lineage_twins(live_by_sid, roots, names):
+    """Live copies of one lineage that hold the same agent-chat name (a slim done by hand next to another one):
+    lineage -> {name, keep: newest copy, older: [sids to close]}. Messages to the name reach whichever registered last."""
+    lineages = {}
+    for sid, recs in live_by_sid.items():
+        if not sid.startswith("codex:"):
+            lineages.setdefault(roots.get(sid, sid), []).append(sid)
+    out = {}
+    for lid, sids in lineages.items():
+        if len(sids) < 2:
+            continue
+        holders = {}
+        for sid in sids:
+            path = transcript_of(sid)
+            born = min((r.get("startedAt") or 0) for r in live_by_sid[sid]) / 1000
+            # Copied history doesn't count: a fork for another task carries its source's register call.
+            name = names.get(sid) or (own_registration(sid, path, born) if path and born else None)
+            if name:
+                holders.setdefault(name, []).append(sid)
+        for name, copies in holders.items():
+            if len(copies) > 1:
+                copies.sort(key=lambda sid: min(r.get("startedAt") or 0 for r in live_by_sid[sid]))
+                out[lid] = {"name": name, "keep": copies[-1], "older": copies[:-1]}
+                break
+    return out
 
 
 def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, names, ka_lines, holds, now,
@@ -1282,7 +1426,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     title, title_source = claude_title(heads, cur, sl, rec)
     f = scan(paths[cur], rec["_proc_start"] if rec else 0, warnings)
     hold = holds.get(cur)
-    warm_until = cache_warm_until(f, now, hold) if len(recs) == 1 else None
+    warm_until = cache_warm_until(f, now, hold, cur, launched_by_sess) if len(recs) == 1 else None
     cwd = (rec or {}).get("cwd") or heads[cur]["cwd"] or sl.get("cwd") or (last_h or {}).get("project") or "?"
     kl = ka_lines.get(cur[:8])
     pin, prd = SKILLS.prices(f["model"]) if SKILLS else (0, 0)
@@ -1293,6 +1437,17 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     if not rec and str(name).startswith("scratch-"):
         state = "done"
     member_paths = [path for path in paths.values() if path]
+    account = (rec or {}).get("account") or claude_profiles.saved(cur)
+    if not account:
+        profiles = claude_profiles.configured()
+        account = "a" if claude_profiles.shared(profiles) else session_profile(cur, paths[cur]).id
+    perm = heads[cur].get("perm")
+    verified = _restart_modes.get(cur)
+    if verified and rec and rec.get("pid") == verified[0] and (stat_key(paths[cur]) if paths[cur] else None) == verified[2]:
+        perm = verified[1]
+    job = bgjobs.get(cur) or {}
+    if job.get("account", "a") != account:
+        job = {}
     return dict(
         key=bid, lineage=lid, sid=cur, members=len(scope), title=title or cur[:8], title_source=title_source,
         agent_only=bool(member_paths) and all(transcript.agent_only(path) for path in member_paths),
@@ -1317,9 +1472,10 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
                        .get("first_text") or " ".join((heads[cur].get("first") or "").split())))[:600],
         prompts=n_prompts, cwd=cwd, original_cwd=heads[cur].get("original_cwd"), card=bool(sl.get("notes")), cost=cost,
         hold_until=hold, keepalive=dict(at=kl[0], action=kl[1], line=kl[2]) if kl else None,
-        job=(rec or {}).get("jobId") or (bgjobs.get(cur) or {}).get("id"),
-        bg_state=(bgjobs.get(cur) or {}).get("state"), waiting_for=(rec or {}).get("waitingFor"),
-        perm=heads[cur].get("perm"), sess_hooks=cur in launched_by_sess,
+        account=account, account_history=launched_by_sess.get(cur, {}).get("account_history", []),
+        job=(rec or {}).get("jobId") or job.get("id"),
+        bg_state=job.get("state"), waiting_for=(rec or {}).get("waitingFor"),
+        perm=perm, sess_hooks=cur in launched_by_sess,
         box_saved=(outbox.box_saved().get(cur) or [None])[-1],
     )
 
@@ -1327,7 +1483,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
 def card(sid):
     if not STORE:
         return None
-    view = STORE.view(live={r["sessionId"] for r in live()}, candidates=(sid,))
+    view = STORE.view(live={r["sessionId"] for r in live()}, candidates=(sid,), paths=extra_transcripts())
     return view.data["branches"].get(view.id_of(sid), {}).get("notes")
 
 
@@ -1377,8 +1533,9 @@ def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False):
         cwd = os.path.realpath(cwd)
     model = wake_model(head, facts)
     owned = os.path.basename(path) == sid + ".jsonl" and head.get("cwd") == cwd
+    profile = session_profile(sid, path)
     result = with_workspace_retry(cwd, lambda: actions.resume(sid, cwd, head.get("perm"), title, model,
-                                                               same_session=same_session), owned=owned)
+                                                               same_session=same_session, profile=profile), owned=owned)
     actual = result["sid"]
     if actual != sid and STORE:
         STORE.link_continuation(sid, actual)
@@ -1403,8 +1560,8 @@ def resume_fork(fork, path, facts, **options):
         return resume_claude(fork, path, facts, **options)
 
 
-def workspace_known(cwd, identity):
-    if actions.known_workspace(cwd, identity):
+def workspace_known(cwd, identity, *, account="a"):
+    if actions.known_workspace(cwd, identity, account=account):
         return True
     # Older launch records lack the folder identity. Require a matching local transcript.
     launches = actions.launched()
@@ -1412,7 +1569,8 @@ def workspace_known(cwd, identity):
         return False
     for sid, row in history().items():
         launch = launches.get(sid)
-        if row.get("project") == cwd and isinstance(launch, dict) and "folder" not in launch:
+        if (row.get("project") == cwd and isinstance(launch, dict) and "folder" not in launch
+                and launch.get("account", "a") == account):
             path = transcript_of(sid)
             try:
                 if path and head_facts(path).get("cwd") == cwd:
@@ -1427,17 +1585,21 @@ def with_workspace_retry(cwd, operation, *, owned=False):
     try:
         return operation()
     except actions.WorkspaceNotTrusted as error:
-        if error.cwd != cwd or not identity or not (owned or workspace_known(cwd, identity)):
+        if error.cwd != cwd or not identity or not (owned or workspace_known(cwd, identity, account=error.account)):
             raise
-        notice = actions.trust_workspace(cwd, identity)
+        profile = claude_profiles.get(error.account)
+        if error.profile and error.profile != profile:
+            raise ValueError("The Claude profile changed. Retry the original action.") from error
+        notice = actions.trust_workspace(cwd, identity, account=error.account, profile=profile)
     if actions.workspace_identity(cwd) != identity:
         raise ValueError(f"The workspace changed before retrying: {cwd}")
     result = operation()
     return {**result, "trust_status": notice + " (first use from Simmer)"}
 
 
-def workspace_trust_ticket(cwd, identity):
-    return hmac.digest(TOKEN.encode(), json.dumps(["workspace-trust", cwd, identity]).encode(), "sha256").hex()
+def workspace_trust_ticket(cwd, identity, profile):
+    binding = ["workspace-trust", cwd, identity, profile.id, str(profile.home), str(profile.config)]
+    return hmac.digest(TOKEN.encode(), json.dumps(binding).encode(), "sha256").hex()
 
 
 def workspace_error(error):
@@ -1446,17 +1608,25 @@ def workspace_error(error):
         result["fork"] = error.fork
         error = error.__cause__
     if isinstance(error, actions.WorkspaceNotTrusted) and TOKEN and (identity := actions.workspace_identity(error.cwd)):
-        result["trust"] = {"cwd": error.cwd, "ticket": workspace_trust_ticket(error.cwd, identity)}
+        try:
+            profile = claude_profiles.get(error.account)
+        except ValueError:
+            return result
+        if error.profile and error.profile != profile:
+            return result
+        result["trust"] = {"cwd": error.cwd, "account": error.account,
+                           "ticket": workspace_trust_ticket(error.cwd, identity, profile)}
     return result
 
 
 def api_trust_workspace(body):
     cwd, ticket = body.get("cwd"), body.get("ticket")
+    profile = claude_profiles.get(body.get("account", "a"))
     if (not isinstance(cwd, str) or not isinstance(ticket, str) or not re.fullmatch(r"[a-f0-9]{64}", ticket)
             or not (identity := actions.workspace_identity(cwd))
-            or not hmac.compare_digest(ticket, workspace_trust_ticket(cwd, identity))):
+            or not hmac.compare_digest(ticket, workspace_trust_ticket(cwd, identity, profile))):
         raise ValueError("The workspace trust request expired or the folder changed. Retry the original action.")
-    return {"ok": True, "trust_status": actions.trust_workspace(cwd, identity)}
+    return {"ok": True, "trust_status": actions.trust_workspace(cwd, identity, account=profile.id, profile=profile)}
 
 
 # ---------- http ----------
@@ -1470,6 +1640,8 @@ def locked_session(fn):
     def run(body, **kwargs):
         sid = body.get("sid", "")
         with actions.session_lock(sid):
+            if fn.__name__ != "api_stop":
+                resolve_transfer(sid)
             distill_guard(sid)
             return fn(body, **kwargs)
     return run
@@ -1526,6 +1698,8 @@ def at_prompt(sid, rec):
 
 
 def queue_message(sid, text, images, files, iid):
+    if not sid.startswith("codex:"):
+        driver.validate_profile_input(session_profile(sid), text)
     item = outbox.add(sid, text, images, files=files, client_id=iid)
     if item["state"] == "sending":
         outbox.finish(sid, [iid], state="queued")
@@ -1646,6 +1820,7 @@ def api_send(body, *, command_only=False, session_only=False):
                 raise ValueError("Smart distill feedback accepts text.")
             distill_feedback(work, body.get("text"))
             return 200, {"ok": True}
+        resolve_transfer(sid)
         distill_guard(sid)
         return _api_send(body, command_only=command_only, session_only=session_only)
 
@@ -1694,6 +1869,7 @@ def send_claude(body, sid, iid, phase, *, command_only=False, session_only=False
         raise ValueError("this session runs in a terminal window: type there, or move it to the background "
                          "to use it from Simmer")
     text, images, files = send_content(body)
+    driver.validate_profile_input(session_profile(sid, path), text)
     command = driver.slash_command(text) if not images and not files else None
     if mode and command:
         raise ValueError("run slash commands without slimming")
@@ -1710,7 +1886,7 @@ def send_claude(body, sid, iid, phase, *, command_only=False, session_only=False
     f = scan(path, rec["_proc_start"] if rec else 0)
     now = time.time()
     hold = api.load_holds().get(sid) if rec and not f["fresh"] else None
-    warm = rec and cache_warm_until(f, now, hold)
+    warm = rec and cache_warm_until(f, now, hold, sid)
     pin, _ = api.prices(f["model"])
     cold_cost = round(f["ctx"] * pin * 2 / 1e6, 2)
     local_setting = command and command[0] in ("/model", "/effort", "/cd", "/rename", "/add-dir")   # no API request
@@ -1873,8 +2049,10 @@ def send_and_verify(sid, job, text, images, *, command_only=False, session_only=
     command = driver.slash_command(text) if not images else None
     changes_settings = command and command[0] in ("/model", "/effort")
     # Typed commands and menus both touch the same settings, across sessions and listeners.
-    with actions.session_lock("claude-user-settings") if changes_settings else nullcontext():
-        path = os.path.realpath(actions.CLAUDE_SETTINGS) if session_only else None
+    profile = session_profile(sid)
+    driver.validate_profile_input(profile, text)
+    with actions.session_lock("claude-user-settings:" + profile.id) if changes_settings else nullcontext():
+        path = os.path.realpath(profile.home / "settings.json" if profile.id != "a" else actions.CLAUDE_SETTINGS) if session_only else None
         before = actions.read_claude_settings(path) if path else None
         r, seen = submit_and_verify(sid, job, text, images, command_only, session_only, allow_busy, move_cwd,
                                     outbox_ids)
@@ -1994,7 +2172,7 @@ def submit_and_verify(sid, job, text, images, command_only, wait_command_output,
                 return r, "delivered"
             if r.get("dialog_open") or rec.get("status") == "waiting":
                 if driver.cancel_workspace_move(sid, job, move_cwd):
-                    raise actions.WorkspaceNotTrusted(move_cwd)
+                    raise actions.WorkspaceNotTrusted(move_cwd, profile=session_profile(sid))
                 raise ValueError("Claude is waiting for you. Open the session to answer its dialog.")
             time.sleep(0.25)
         raise ValueError("Claude did not report the new folder. Check the session before retrying.")
@@ -2072,6 +2250,8 @@ def retryable_delivery(error):
 
 
 def _deliver_queued(sid):
+    if claude_profiles.transferring(sid):
+        return
     if sid.startswith("codex:"):
         if BRIDGE.status(sid[6:]).get("type") == "active" or session_dialog(sid):
             return
@@ -2322,7 +2502,7 @@ def slim_estimate(sid, keep):
         raise ValueError("no transcript")
     f = scan(path, 0)
     pin, _ = api.prices(f["model"])
-    return {**slim.estimate(path, f["ctx"], keep, pin), "auto": "asis"}
+    return {**slim.estimate(path, f["ctx"], keep, pin), "auto": "asis", "slims": slim.slims_before(path)}
 
 
 def distill_file(key, suffix):
@@ -2403,8 +2583,8 @@ def distill_has_context_error(path, through=None, start=0):
 def distill_options(sid, path, rec, facts, branch, *, snapshot=None):
     api = skills_api.require()
     now = time.time()
-    warm = cache_warm_until(facts, now, api.load_holds().get(sid)) is not None
-    snap = status_snapshots().get(sid)
+    warm = cache_warm_until(facts, now, api.load_holds().get(sid), sid) is not None
+    snap = status_snapshots().get((sid, (rec or {}).get("account") or session_profile(sid, path).id))
     ctx = facts["ctx"]
     if rec and snap and (snap.get("ts") or 0) > (facts.get("req_sent") or 0):
         ctx = max(ctx, snap.get("used") or 0)
@@ -2817,7 +2997,7 @@ def distill_clean(work):
     if work["mode"] != "session":
         if live_rec(actor):
             distill_actor(work, idle=False)
-            actions.stop(job)
+            stop_claude(actor, job)
     elif work.get("rewind_original", True):
         path = work["path"]
         prompts = distill_prompts_after(path, work["source_after"])
@@ -2882,7 +3062,7 @@ def distill_publish(work, plan):
             if distill_prompts_after(path, work["source_after"]) != prompts:
                 raise ValueError("The original received another message before it stopped.")
             if latest.get("kind") == "bg" and latest.get("jobId"):
-                actions.stop(latest["jobId"])
+                stop_claude(sid, latest["jobId"])
             elif latest.get("kind") in (None, "interactive"):
                 skills_api.require().stop_process(latest)
             else:
@@ -2901,6 +3081,7 @@ def distill_publish(work, plan):
     if not fork.is_file():
         raise ValueError("The verified Smart distill fork is missing.")
     published = fork.stem
+    claude_profiles.inherit(sid, published, path)
     actions.remember_permission(published, actions.session_permission(sid))
     skills_api.require().STORE.link_continuation(sid, published)
     move_keepalive(sid, published)
@@ -2949,6 +3130,8 @@ def distill_publish_fork(work, plan):
         stage.rename(fork)
     if not fork.is_file():
         raise ValueError("The verified Smart distill fork is missing.")
+    claude_profiles.inherit(work["sid"], fork.stem, work["path"])
+    actions.remember_permission(fork.stem, actions.session_permission(work["sid"]))
     PATHS.pop(fork.stem, None)
     distill_complete(work, "applied", plan)
     wish = work["fork_task"]
@@ -3104,9 +3287,14 @@ def slim_into_fork(sid, mode, keep):
     if driver.registry_record(sid):
         raise ValueError("the source session is still running")
     fork, _ = slim.slim(path, mode, int(keep or 10))
+    claude_profiles.inherit(sid, fork, path)
     actions.remember_permission(fork, actions.session_permission(sid))
     PATHS.pop(fork, None)
     move_keepalive(sid, fork)
+    try:
+        remember_slim_fork(sid, fork, transcript_of(fork))
+    except Exception as error:      # tidying up never fails the slim
+        print(f"duplicate slim: {error!r}", flush=True)
     return fork
 
 
@@ -3150,7 +3338,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
     if any(item["id"] != sending_id for item in outbox.for_session(sid)):
         raise ValueError("resolve this session's outbox before slimming it")
     if not rec:
-        job = actions.jobs(fresh=True).get(sid)
+        job = actions.jobs(fresh=True, profile=session_profile(sid)).get(sid)
         # Claude can still list a stopped process as a completed or blocked job, with no PID.
         if job and (job.get("pid") or job.get("state") in ("starting", "working", "queued")):
             raise ValueError("the source background job is still starting or running")
@@ -3175,7 +3363,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
             if phase:
                 phase("slimming")
             if latest.get("kind") == "bg" and latest.get("jobId"):
-                actions.stop(latest["jobId"])
+                stop_claude(sid, latest["jobId"])
             elif latest.get("kind") in (None, "interactive"):
                 api.stop_process(latest, force=stop_work)
             else:
@@ -3203,6 +3391,348 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
     finally:
         _live_cache["at"] = 0
         actions.DIALOGS.bump()
+
+
+# ---------- agent slims (`sess slim`) ----------
+
+_agent_slim_wake = threading.Event()
+SLIM_BY = re.compile(r"[^\x00-\x1f()\x7f]{1,80}")
+
+
+def listed_claude_rows():
+    """What the session list last showed. Never a fresh collect here: that can take long on a cold cache."""
+    result = _snapshot.get("result") or {}
+    return [r for p in result.get("projects", []) for r in p["sessions"] if r.get("cli") == "claude"]
+
+
+def slim_target(target):
+    """Agent name, session ID (or a unique prefix of 8+) or a listed title -> {sid, agent, title, holders}."""
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("name the session to slim: an agent name, a title or a session ID")
+    target = target.strip()
+    registry = agent_registry()
+    holders = {}
+    for r in live():
+        holders.setdefault(r["sessionId"], []).append(r)
+    rows = listed_claude_rows()
+    sid = None
+    if (registry.get(target) or {}).get("session_id"):
+        sid = registry[target]["session_id"]
+    elif re.fullmatch(r"[0-9a-f-]{36}", target):
+        sid = target if target in holders or transcript_of(target) else None
+    elif re.fullmatch(r"[0-9a-f-]{8,35}", target):
+        hits = {s for s in holders if s.startswith(target)} or {r["sid"] for r in rows if r["sid"].startswith(target)}
+        if len(hits) > 1:
+            raise ValueError(f"{target!r} matches {len(hits)} sessions: give more of the session ID")
+        sid = next(iter(hits), None)
+    if not sid:
+        hits = {r["sid"] for r in rows if target in (r.get("title"), r.get("name"), r.get("agent_was"))}
+        if len(hits) > 1:
+            raise ValueError(f"{target!r} matches {len(hits)} sessions: give the session ID")
+        sid = next(iter(hits), None)
+    if not sid:
+        raise ValueError(f"no session matches {target!r}")
+    if sid not in holders:
+        # A closed session: only the copy that continues its branch, never an older one.
+        if not rows:
+            raise ValueError("Simmer has not listed its sessions yet: open Simmer, or slim a running session")
+        if sid not in {r["sid"] for r in rows}:
+            raise ValueError(f"{sid[:8]} is not running, and Simmer does not list it as the current copy of a branch: "
+                             f"slim the copy that continues it, or wake it first")
+    row = next((r for r in rows if r["sid"] == sid), {})
+    agent = next((name for name, r in registry.items() if r.get("session_id") == sid), None)
+    return {"sid": sid, "agent": agent, "title": row.get("title"), "holders": len(holders.get(sid, []))}
+
+
+def api_agent_slim(body):
+    mode, keep = body.get("mode") or "strip", body.get("keep", 10)
+    if mode not in slim.MODES or type(keep) is not int or not 1 <= keep <= 200:
+        raise ValueError(f"choose a mode ({', '.join(slim.MODES)}) and keep between 1 and 200 prompts")
+    by = " ".join(str(body.get("by") or "").split())
+    if not SLIM_BY.fullmatch(by):
+        raise ValueError("--by needs a short name without brackets")
+    caller = body.get("caller")
+    row = slim_target(body.get("target"))
+    sid = row["sid"]
+    rec = live_rec(sid)
+    if rec and (rec.get("kind") != "bg" or not rec.get("jobId")):
+        raise ValueError("it runs in a terminal window: Simmer slims background sessions only")
+    if row["holders"] > 1:
+        raise ValueError("more than one process holds that session: close the extra one in Simmer first")
+    if not transcript_of(sid):
+        raise ValueError("no Claude transcript for that session")
+    entry = agent_slim.request(sid, mode, keep, by, self_slim=bool(caller) and caller == sid)
+    _agent_slim_wake.set()
+    actions.DIALOGS.bump()
+    ready = bool(rec) and rec.get("status") == "idle" and not session_dialog(sid) and not entry["self"]
+    return {**entry, "title": row.get("title"), "agent": row.get("agent"), "running": bool(rec), "ready": ready}
+
+
+def api_agent_slim_status(body):
+    entry = agent_slim.get(body.get("id") or "")
+    if not entry:
+        raise ValueError("no such slim request")
+    return entry
+
+
+def api_agent_slim_cancel(body):
+    entry = agent_slim.cancel(body.get("id") or "")
+    actions.DIALOGS.bump()
+    return entry
+
+
+# Refusals that clear by themselves while the session finishes its work: keep the request waiting.
+SLIM_WAITS = ("background job is still starting or running", "Finish or cancel Smart distill")
+
+
+def agent_slim_ready(entry):
+    """-> why it must still wait, or '' when it can run now (checked again under the session's lock)."""
+    sid = entry["sid"]
+    rec = live_rec(sid)
+    if session_dialog(sid):
+        return "a dialog is open: it waits for the answer"
+    if rec and rec.get("status") != "idle":
+        return "its turn is still running"
+    path = transcript_of(sid)
+    if rec and entry.get("self") and not main_turn_ended(path):
+        return "its turn is still running"
+    if any(i["state"] in ("queued", "sending") for i in outbox.for_session(sid)):
+        return "messages are queued for it: they go first"
+    return ""
+
+
+def run_agent_slim(entry):
+    sid, iid = entry["sid"], entry["id"]
+    reason = agent_slim_ready(entry)
+    if reason:
+        if reason != entry.get("reason"):
+            agent_slim.update(iid, expect="waiting", reason=reason)
+            actions.DIALOGS.bump()
+        return None
+    with actions.session_lock(sid, blocking=False) as locked:
+        if not locked:
+            return None
+        if not agent_slim.update(iid, expect="waiting", state="running", reason="slimming"):
+            return None      # cancelled meanwhile
+        actions.DIALOGS.bump()
+        try:
+            resolve_transfer(sid)
+            distill_guard(sid)
+            path = transcript_of(sid)
+            rec = live_rec(sid)
+            facts = scan(path, rec["_proc_start"] if rec else 0)
+            before = facts["ctx"]
+            try:
+                pin, _ = skills_api.require().prices(facts["model"])
+                after = slim.estimate(path, before, entry["keep"], pin)["modes"][entry["mode"]]["ctx"]
+            except Exception:     # only the number the divider shows: never let it stop the slim
+                after = before
+            result = restart_slim(sid, entry["mode"], entry["keep"])
+        except SlimRestartFailed as error:
+            agent_slim.update(iid, state="failed", error=str(error), fork=error.fork, reason="")
+            actions.DIALOGS.bump()
+            return None
+        except (OSError, RuntimeError, ValueError, driver.DriverError, subprocess.SubprocessError) as error:
+            text = str(error)
+            if isinstance(error, SlimWait) or any(w in text for w in SLIM_WAITS):
+                agent_slim.update(iid, state="waiting", reason=text)
+            else:
+                agent_slim.update(iid, state="failed", error=text, reason="")
+            actions.DIALOGS.bump()
+            return None
+    fork = result["sid"]
+    try:
+        acknowledge_resume(sid, result, None)
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"agent slim: resume quote for {fork[:8]}: {error!r}", flush=True)
+    # The slimmed copy hears about it once; the outbox delivers it as soon as the copy is at its prompt.
+    outbox.add(fork, agent_slim.message(entry["by"], before, after, sid))
+    done = agent_slim.update(iid, state="done", fork=fork, before=before, after=after, reason="")
+    actions.DIALOGS.bump()
+    return done
+
+
+def run_agent_slims():
+    now = time.time()
+    for entry in agent_slim.waiting():
+        if now - entry["created"] > agent_slim.EXPIRE:
+            agent_slim.update(entry["id"], expect="waiting", state="failed", reason="",
+                              error="gave up after 12 h of waiting" + (f": {entry['reason']}" if entry.get("reason") else ""))
+            actions.DIALOGS.bump()
+            continue
+        run_agent_slim(entry)
+
+
+# ---------- automatic slims of agent sessions ----------
+
+AUTO_SLIM_AT = 0.90         # share of the window at which an agent session gets a slim queued
+AUTO_SLIM_KEEP = 10
+AUTO_SLIM_BY = "Simmer at 90%"   # no brackets: the divider parses "slimmed by <by> (before → after)"
+AUTO_SLIM_EVERY = 30        # seconds between checks
+REPEAT_STRIP_CUT = 0.25     # R1: a repeat strip that frees less than this
+_auto_slim_checked = {"at": 0.0}
+_auto_slim_skipped = {}     # sid -> context when no slim was worth it (logged once per size)
+
+
+def auto_slim_path():
+    return os.path.join(actions.SESS, "auto-slim.json")
+
+
+def auto_slim_enabled():
+    try:
+        with open(auto_slim_path()) as f:
+            return json.load(f).get("agents") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def api_auto_slim(body):
+    on = body.get("agents")
+    if type(on) is not bool:
+        raise ValueError("agents must be true or false")
+    with actions.edit_json(auto_slim_path(), {}) as data:
+        data["agents"] = on
+    actions.DIALOGS.bump()
+    return {"ok": True, "agents": on}
+
+
+def agent_session(row):
+    """Started by an agent and not one the user talks to: a worker, or a session only agents ever wrote to."""
+    return row.get("role") == "worker" or bool(row.get("agent_only"))
+
+
+AUTO_SLIM_MIN_CUT = 0.10   # an automatic slim must free at least this much, or it isn't worth a cold write
+
+
+def auto_slim_mode(path, ctx, model, window):
+    """Strip, or Strip + offload when this lineage was stripped before and a strip would free under 25% (R1).
+    None when no mode would bring the session under 90% of its window and free 10%: each slim makes a new
+    session, so a slim that leaves it at 90% would be queued again for the copy, a cold write every time."""
+    try:
+        pin, _ = skills_api.require().prices(model)
+        modes = slim.estimate(path, ctx, AUTO_SLIM_KEEP, pin)["modes"]
+    except Exception as error:
+        print(f"auto slim: no estimate for {Path(path).stem[:8]}: {error!r}", flush=True)
+        return None
+
+    def after(mode):
+        m = modes.get(mode) or {}
+        return None if m.get("error") or "ctx" not in m else m["ctx"]
+
+    def enough(mode):
+        size = after(mode)
+        return size is not None and size < AUTO_SLIM_AT * window and size <= (1 - AUTO_SLIM_MIN_CUT) * ctx
+
+    strip = after("strip")
+    repeat_weak = strip is not None and ctx and 1 - strip / ctx < REPEAT_STRIP_CUT and slim.slims_before(path)
+    for mode in (("offload", "strip") if repeat_weak else ("strip", "offload")):
+        if enough(mode):
+            return mode
+    return None
+
+
+def queue_auto_slims(rows=None):
+    """Queue `sess slim` for agent sessions at 90% of their window, once per session (a finished or failed
+    request on file blocks a repeat for a day). Lead sessions only get the card on the page."""
+    if not auto_slim_enabled():
+        return []
+    holders = {}
+    for r in live():
+        holders.setdefault(r["sessionId"], []).append(r)
+    known = agent_slim.known_sids()
+    queued = []
+    for row in listed_claude_rows() if rows is None else rows:
+        sid, ctx, window = row.get("sid"), row.get("ctx") or 0, row.get("window") or 0
+        if (not row.get("running") or not agent_session(row) or not window or ctx < AUTO_SLIM_AT * window
+                or sid in known or len(holders.get(sid, [])) != 1):
+            continue
+        rec = holders[sid][0]
+        path = transcript_of(sid)
+        if rec.get("kind") != "bg" or not rec.get("jobId") or not path or distill_work(sid):
+            continue
+        mode = auto_slim_mode(path, ctx, row.get("model") or scan(path, 0)["model"], window)
+        if not mode:
+            if _auto_slim_skipped.get(sid) != ctx:
+                _auto_slim_skipped[sid] = ctx
+                print(f"auto slim: {sid[:8]} at {ctx // 1000}k: no slim gets it under 90%, left to the card", flush=True)
+            continue
+        queued.append(agent_slim.request(sid, mode, AUTO_SLIM_KEEP, AUTO_SLIM_BY, auto=True))
+        print(f"auto slim: queued {mode} for {sid[:8]} at {ctx // 1000}k of {window // 1000}k", flush=True)
+    if queued:
+        actions.DIALOGS.bump()
+    return queued
+
+
+# ---------- duplicate unused forks (R7) ----------
+
+DUPLICATE_SLIM_S = 600
+_recent_slims = {}          # source sid -> [(fork sid, created at, fork revision)]
+_recent_slims_lock = threading.Lock()
+
+
+def remember_slim_fork(source, fork, path):
+    """A new slim fork of source. An earlier fork of the same source made within 10 minutes that never got a
+    message is archived (not deleted). Returns the archived fork ids."""
+    now = time.time()
+    try:
+        key = stat_key(path) if path else None
+        revision = key and fork_revision(Path(path), key[1])
+    except (OSError, ValueError):
+        revision = None
+    with _recent_slims_lock:
+        earlier = [e for e in _recent_slims.get(source, []) if now - e[1] <= DUPLICATE_SLIM_S and e[0] != fork]
+        _recent_slims[source] = [e for e in earlier] + [(fork, now, revision)]
+        for key in [k for k, v in _recent_slims.items() if all(now - e[1] > DUPLICATE_SLIM_S for e in v)]:
+            del _recent_slims[key]
+    archived = []
+    for old, _, old_revision in earlier:
+        try:
+            if archive_unused_fork(old, old_revision):
+                archived.append(old)
+        except (OSError, RuntimeError, ValueError, driver.DriverError, subprocess.SubprocessError) as error:
+            print(f"duplicate slim: could not archive {old[:8]}: {error!r}", flush=True)
+    if archived:
+        with _recent_slims_lock:
+            _recent_slims[source] = [e for e in _recent_slims.get(source, []) if e[0] not in archived]
+        actions.DIALOGS.bump()
+    return archived
+
+
+def archive_unused_fork(fork, revision):
+    """Stop (if idle) and archive a slim fork that never got a message. Anything else leaves it alone."""
+    path = transcript_of(fork)
+    if not revision or not path:
+        return False
+    with actions.session_lock(fork, blocking=False) as locked:
+        if not locked or outbox.for_session(fork) or not unused_fork(Path(path), revision):
+            return False
+        rec = live_rec(fork)
+        if rec and (rec.get("status") != "idle" or session_dialog(fork) or rec.get("kind") != "bg"
+                    or not rec.get("jobId")):
+            return False
+        if rec:
+            stop_claude(fork, rec["jobId"])
+            _live_cache["at"] = 0
+        # Both forks continue one branch: split the unused one off first (as a failed account copy is), so
+        # archiving it leaves the new fork and its branch alone.
+        store = skills_api.require().STORE
+        store.stage_account_copy(fork)
+        store.set_state("done", key=fork)
+        print(f"duplicate slim: archived unused fork {fork[:8]}", flush=True)
+        return True
+
+
+def agent_slim_loop():
+    while True:
+        _agent_slim_wake.wait(2)
+        _agent_slim_wake.clear()
+        try:
+            if time.time() - _auto_slim_checked["at"] >= AUTO_SLIM_EVERY:
+                _auto_slim_checked["at"] = time.time()
+                queue_auto_slims()
+            run_agent_slims()
+        except Exception as e:          # never let the loop die
+            print("agent slim loop:", repr(e), flush=True)
 
 
 @locked_session
@@ -3255,13 +3785,18 @@ def api_resume(body):
     return r
 
 
+def projects_root(sid, path):
+    profile = session_profile(sid, path)
+    return os.path.join(CC if profile.id == "a" or (profile.home / "projects").is_symlink() else profile.home, "projects")
+
+
 def move_closed_session(sid, path, cwd):
     """File a closed session under another folder, as Claude's own /cd does: a `relocated` record, then the files.
 
     Nothing is woken, so it costs nothing, and it also works for sessions in the home folder, which Claude doesn't
     open in the background."""
     source = os.path.dirname(path)
-    target = os.path.join(CC, "projects", claude_project_folder(cwd))
+    target = os.path.join(projects_root(sid, path), claude_project_folder(cwd))
     names = [name for name in os.listdir(source) if name == sid or name.startswith(sid + ".")]
     os.makedirs(target, exist_ok=True)
     taken = [name for name in names if os.path.lexists(os.path.join(target, name))]
@@ -3313,7 +3848,7 @@ def open_fork(source, fork, *, task, name, cwd, start, model=None):
         raise ValueError("the copy was not written")
     actions.remember_permission(fork, actions.session_permission(source))
     skills_api.require().STORE.mark_fork(fork, source, name)
-    if os.path.dirname(path) != os.path.join(CC, "projects", claude_project_folder(cwd)):
+    if os.path.dirname(path) != os.path.join(projects_root(fork, path), claude_project_folder(cwd)):
         move_closed_session(fork, path, cwd)
         path = transcript_of(fork)
     facts = scan(path, 0)
@@ -3347,6 +3882,8 @@ def api_fork(body):
         fork = made.get("fork") or Path(made.get("path", "")).stem
     else:
         fork, _ = slim.slim(path, mode, keep)
+    claude_profiles.inherit(sid, fork, path)
+    actions.remember_permission(fork, actions.session_permission(sid))
     PATHS.pop(fork, None)
     return open_fork(sid, fork, task=task, name=name, cwd=cwd, start=start, model=head_facts(path).get("model"))
 
@@ -3382,7 +3919,7 @@ def api_move_project(body):
     if not rec:
         if not path:
             raise ValueError("no transcript for that session")
-        if sid not in actions.jobs(fresh=True):     # a saved background job remembers its own folder: let Claude move it
+        if sid not in actions.jobs(fresh=True, profile=session_profile(sid)):     # a saved background job remembers its own folder: let Claude move it
             try:
                 move_closed_session(sid, path, cwd)
             finally:
@@ -3444,10 +3981,10 @@ def api_move(body):
     try:
         r = resume_claude(sid, path, f, name=name, cwd=lr.get("cwd"))
     except actions.WorkspaceNotTrusted as e:
-        raise actions.WorkspaceNotTrusted(e.cwd, f"Stopped the terminal process ({msg}). {e}") from e
+        raise actions.WorkspaceNotTrusted(e.cwd, f"Stopped the terminal process ({msg}). {e}", account=e.account, profile=e.profile) from e
     except ValueError as e:
         raise ValueError(f"stopped the terminal process ({msg}) but resuming failed: {e}. "
-                         f"Resume it from Simmer or with: claude -r {sid}")
+                         "Resume it from Simmer.")
     r["stopped"] = msg
     return r
 
@@ -3525,6 +4062,15 @@ def api_open_terminal(body, days):
     sid = body.get("sid")
     if not isinstance(sid, str) or not re.fullmatch(r"(?:codex:)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid):
         raise ValueError("Invalid session ID")
+    if sid.startswith("codex:"):
+        return open_session_terminal(sid, days)
+    with actions.session_lock(sid):
+        if claude_profiles.transferring(sid):
+            raise ValueError("Account change pending. Check the destination before attaching.")
+        return open_session_terminal(sid, days)
+
+
+def open_session_terminal(sid, days):
     projects = session_snapshot(days)["projects"]
     row = next((r for p in projects for r in p["sessions"] if r["sid"] == sid), None)
     if not row:
@@ -3534,9 +4080,6 @@ def api_open_terminal(body, days):
         cli, verb, target = "codex", "resume", sid.removeprefix("codex:")
     elif row["cli"] == "claude" and isinstance(job, str) and re.fullmatch(r"[0-9a-f]{8}", job):
         cli, verb, target = "claude", "attach", job
-        if row.get("running") is False:
-            with actions.session_lock(sid):
-                actions.prepare_permission(sid, job)
     else:
         raise ValueError("This Claude session has no background job to attach to.")
 
@@ -3548,6 +4091,22 @@ def api_open_terminal(body, days):
     if not executable:
         raise ValueError(f"Simmer could not find {cli} on its PATH.")
     command = f"cd -- {shlex.quote(cwd)} && {shlex.join([os.path.abspath(executable), verb, target])}"
+    if cli == "claude":
+        profile = session_profile(sid)
+        if row.get("account", "a") != profile.id:
+            raise ValueError("The session's Claude account changed. Refresh the session list and try again.")
+        env = profile.env()
+        variables = ["CLAUDE_CONFIG_DIR"]
+        if profile.id == "b":
+            actions.verify_b_job({"id": job}, profile, sid=sid)
+            variables.extend(claude_profiles.AUTH_OVERRIDES)
+            variables.append("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+        if row.get("running") is False:
+            actions.prepare_permission(sid, job, profile)
+        assignments = [f"{key}={env[key]}" for key in variables if key in env]
+        removals = [arg for key in variables if key not in env for arg in ("-u", key)]
+        command = f"cd -- {shlex.quote(cwd)} && " + shlex.join(
+            ["/usr/bin/env", *removals, *assignments, os.path.abspath(executable), verb, target])
     iterm = os.path.exists("/Applications/iTerm.app")
     app, script = ("iTerm", ITERM_OPEN) if iterm else ("Terminal", TERMINAL_OPEN)
     try:
@@ -3678,13 +4237,14 @@ def archive_one(body):
             if lr.get("status") not in ("idle", "shell"):
                 raise ValueError(f"it is {lr.get('status')}: archive it once it is idle")
             if lr.get("kind") not in (None, "interactive") and lr.get("jobId"):
-                stopped = actions.stop(lr["jobId"]) and f"background job {lr['jobId']} stopped"
+                stopped = stop_claude(sid, lr["jobId"]) and f"background job {lr['jobId']} stopped"
             else:
                 stopped = skills_api.require().stop_process(lr)
             _live_cache["at"] = 0
     state = "done" if archiving else "active"
     if STORE:
-        STORE.set_state(state, key=key, sid=sid, live={r["sessionId"] for r in live()})
+        STORE.set_state(state, key=key, sid=sid, live={r["sessionId"] for r in live()},
+                        path=transcript_of(sid) if not sid.startswith("codex:") else None)
     elif not sid.startswith("codex:"):
         skills_api.require()
     actions.DIALOGS.bump()
@@ -3739,7 +4299,8 @@ def api_new(body):
             return response
     skills_api.require()
     return actions.new_session(body.get("cwd", ""), body.get("prompt", ""), body.get("perm") or defaults.load()["new_session_permission"],
-                               body.get("name") or None, body.get("model") or None, create_folder=create_folder)
+                               body.get("name") or None, body.get("model") or None, create_folder=create_folder,
+                               **({"account": body["account"]} if "account" in body else {}))
 
 
 def api_codex_config(body):
@@ -4245,9 +4806,12 @@ def api_reveal(body):
     return {"ok": True, "path": p, "note": note}
 
 
-def cache_warm_until(facts, now, hold=None):
+def cache_warm_until(facts, now, hold, sid, launches=None):
     # Keepalive trusts a held, unchanged API-side prefix across a process restart.
     if facts.get("stripped") or not facts["req_sent"] or not (facts["fresh"] or (hold or 0) > now):
+        return None
+    moves = (actions.launched() if launches is None else launches).get(sid, {}).get("account_history", [])
+    if claude_profiles.transferring(sid) or (moves and facts["req_sent"] <= moves[-1]["at"]):
         return None
     expires = facts["req_sent"] + CACHE_TTL_MIN * 60
     return expires if expires > now else None
@@ -4271,7 +4835,7 @@ def keepalive_ready(sid, *, allow_running_turn=False):
         return False
     path = transcript_of(sid)
     facts = scan(path, rec["_proc_start"])
-    if cache_warm_until(facts, time.time(), SKILLS.load_holds().get(sid)):
+    if cache_warm_until(facts, time.time(), SKILLS.load_holds().get(sid), sid):
         return True
     return allow_running_turn and (request_running(rec, facts) or (rec.get("status") == "busy" and not main_turn_ended(path)))
 
@@ -4411,6 +4975,545 @@ def api_keepalive(body):
     return {"ok": True}
 
 
+# The transcript can still show the last turn's old permission mode until another prompt.
+_restart_modes = {}
+
+
+_menu_auth = {}
+
+
+def account_destination(account, *, menu=False):
+    profiles = claude_profiles.configured()
+    if account not in ("a", "b") or not claude_profiles.shared(profiles):
+        raise ValueError("Configure Claude B and share the projects folder before switching accounts.")
+    target = profiles[1 if account == "a" else 0]
+    # Only menu hints can use cached credentials readiness. Every preview
+    # and launch invalidates the hint before running its own fresh check.
+    if menu:
+        target.env()
+        expires, reason = _menu_auth.get(target, (0, None))
+        if time.monotonic() >= expires:
+            reason = actions.account_unavailable(target)
+            _menu_auth[target] = (time.monotonic() + 15, reason)
+    else:
+        _menu_auth.pop(target, None)
+        reason = actions.account_unavailable(target)
+    if reason:
+        raise ValueError(reason)
+    return target
+
+
+def switch_idle(sid, path, rec, stop_work=False):
+    """stop_work: the user chose "Stop it and continue": a running turn, background work, a waiting dialog and
+    unsent messages don't block (the stop ends them; unsent messages move with the session). A terminal still does."""
+    if rec and (rec.get("kind") != "bg" or not rec.get("jobId")):
+        raise ValueError("A terminal holds this session. Close it before switching accounts.")
+    if stop_work:
+        return scan(path, rec["_proc_start"] if rec else 0)
+    # "shell" can outlive its background commands; the checks below refuse when any real background work remains.
+    if session_dialog(sid) or rec and rec.get("status") not in ("idle", "shell"):
+        raise ValueError("Wait for the turn to finish and answer any dialog first.")
+    if outbox.for_session(sid):
+        raise ValueError("Resolve the session's outbox before switching accounts.")
+    facts = scan(path, rec["_proc_start"] if rec else 0)
+    if rec:
+        activity = transcript_activity(sid, path)
+        if (facts["pending"] or mod_bridge.turn_running(sid) or activity.get("in_flight")
+                or activity.get("background_tasks") or activity.get("tasks")
+                or any(not a["finished"] for a in activity["agents"])
+                or any(not w.get("ended") and w["finished"] < w["total"] for w in activity["workflows"])):
+            raise ValueError("Wait for background work to finish before switching accounts.")
+    return facts
+
+
+def commit_transfer(sid, marker, pending):
+    """Replay the verified move after interruption without appending history twice."""
+    rec = live_rec(sid)
+    if rec and (rec.get("account") != pending["target"] or resume_quote_holder(rec) != pending["holder"]):
+        raise ValueError("Account change pending. Close the conflicting Claude process before continuing.")
+    move = pending["verified"]
+    with actions.edit_json(actions.LAUNCHED, {}) as launches:
+        entry = launches.setdefault(sid, {})
+        entry.update(job=pending["job"], cwd=pending["cwd"], account=pending["target"],
+                     folder=pending["folder"], at=pending["at"])
+        history = launches.get(move["sid"], {}).get("account_history", [])
+        if move not in entry.get("account_history", []):
+            entry["account_history"] = [*history, move]
+    claude_profiles.remember(sid, pending["target"], commit=True)
+    if move["sid"] != sid:
+        skills_api.require().STORE.link_continuation(move["sid"], sid, account_move=move)
+        move_keepalive(move["sid"], sid)
+    actions.rebind_claude(move["sid"], sid, pending["job"])
+    marker.unlink()
+
+
+def resolve_transfer(sid):
+    """A stopped row predating a timed-out wake is not proof the new worker exited."""
+    if not claude_profiles.transferring(sid):
+        return
+    marker = claude_profiles.transfer_file(sid)
+    pending = json.loads(marker.read_text())
+    target = claude_profiles.get(pending["target"])
+    if str(target.home) == pending["home"]:
+        if pending.get("verified"):
+            commit_transfer(sid, marker, pending)
+            return
+        rec = live_rec(sid)
+        if (rec and rec.get("account") == target.id and rec.get("jobId")
+                and rec.get("_proc_start", 0) >= int(pending["at"])):
+            # An uncertain launch may finally have appeared after the CLI timeout.
+            pending.update(job=rec["jobId"], holder=resume_quote_holder(rec))
+            actions.atomic_json(marker, pending, mode=0o600)
+        if not rec and pending.get("holder"):
+            row = actions.jobs(fresh=True, profile=target).get(sid)
+            if (row and row.get("id") == pending["job"] and not row.get("pid")
+                    and row.get("state") in ("stopped", "failed", "done") and not live_rec(sid)):
+                # The registry and daemon can both show stopped before exit.
+                # Conservatively keep blocking even if the PID was reused.
+                try:
+                    os.kill(pending["holder"][1], 0)
+                except ProcessLookupError:
+                    marker.unlink()
+                    return
+    raise ValueError(f"Account change pending. Check and stop the Claude {target.id.upper()} job "
+                     "before sending or waking this session.")
+
+
+def saved_destination(profile, sid, job, cwd, model):
+    if not job:
+        return {}, None
+    try:
+        options = actions.transfer_options(profile, sid, job)
+    except ValueError as error:
+        return {}, str(error)
+    if options["cwd"] != cwd or (job.get("cwd") and job["cwd"] != cwd):
+        return options, "The saved job uses a different folder. Choose a fork."
+    flags = options["flags"]
+    selected = None
+    for i, flag in enumerate(flags):
+        if flag == "--":
+            break
+        if flag == "--model" and i + 1 < len(flags):
+            selected = flags[i + 1]
+        elif flag.startswith("--model="):
+            selected = flag.split("=", 1)[1]
+    if not selected or selected != model:
+        return options, "The saved job's model differs or is unknown. Choose a fork."
+    return options, None
+
+
+def verify_account_launch(sid, job, target, cwd, marker, pending):
+    """Observe the destination. Never type through a trust or account ownership question."""
+    rec = restart_holder(sid, target, job)
+    if not rec:
+        raise ValueError("The destination job exited before Claude was ready.")
+    pending.update(job=job, holder=resume_quote_holder(rec))
+    actions.atomic_json(marker, pending, mode=0o600)
+    try:
+        if rec.get("cwd") != cwd:
+            raise ValueError("Claude opened a different folder on the destination.")
+        if target.id == "b":
+            actions.verify_b_job({"id": job}, target, sid=sid)
+        terminal = driver.Attached(job, profile=target)
+        try:
+            if terminal.wait_ready():
+                composer, dialog = terminal.view()
+                if composer and not dialog and not terminal.interruptible():
+                    latest = restart_holder(sid, target, job)
+                    if (latest and resume_quote_holder(latest) == pending["holder"] and latest.get("cwd") == cwd
+                            and latest.get("status") != "waiting"):
+                        return
+            raise ValueError("Claude did not show a ready prompt. Check for an account question in Claude.")
+        finally:
+            terminal.close()
+    except Exception:
+        latest = restart_holder(sid, target, job)
+        if latest and resume_quote_holder(latest) == pending["holder"]:
+            stop_for_restart(target, job, rec["pid"])
+        raise
+
+
+def destination_trust(cwd, profile):
+    """Claude checks the workspace and its ancestors, and prompts at the repository root."""
+    folder = Path(cwd)
+    parents = (folder, *folder.parents)
+    try:
+        projects = json.loads(profile.config.read_text()).get("projects", {})
+    except FileNotFoundError:
+        projects = {}
+    if any(projects.get(str(path), {}).get("hasTrustDialogAccepted") is True for path in parents):
+        return None
+    root = str(next((path for path in parents if (path / ".git").exists()), folder))
+    identity = actions.workspace_identity(root)
+    if not identity:
+        raise ValueError("The destination workspace changed. Reopen the account choices.")
+    return dict(cwd=root, identity=identity, ticket=workspace_trust_ticket(root, identity, profile))
+
+
+def fork_revision(path, size):
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        digest = hashlib.sha256()
+        left = size
+        while left:
+            chunk = stream.read(min(left, 1024 * 1024))
+            if not chunk:
+                raise ValueError("The new fork was truncated.")
+            digest.update(chunk)
+            left -= len(chunk)
+        return info.st_dev, info.st_ino, size, digest.digest()
+
+
+def unused_fork(path, revision):
+    before = stat_key(path)
+    size = revision[2]
+    if not before or fork_revision(path, size) != revision:
+        return False
+    # Claude may append startup metadata before refusing the composer.
+    # Reject partial writes, queued input and all unknown record types.
+    with path.open("rb") as stream:
+        stream.seek(size)
+        for line in stream:
+            if not line.endswith(b"\n"):
+                return False
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                return False
+            if row.get("type") == "queue-operation" and row.get("operation") == "dequeue":
+                continue
+            if row.get("type") not in ("custom-title", "last-prompt", "agent-name", "agent-color"):
+                return False
+    return stat_key(path) == before
+
+
+def archive_failed_transfer(fork, path, revision, target, pending):
+    """The caller holds the fork lock. Never hide a fork another process used."""
+    if not revision or claude_profiles.transferring(fork) or live_rec(fork):
+        return False
+    try:
+        for profile in claude_profiles.configured():
+            job = actions.jobs(fresh=True, profile=profile).get(fork)
+            if job and (profile != target or not pending.get("holder") or job.get("id") != pending.get("job")
+                        or job.get("pid") or job.get("state") not in ("stopped", "failed", "done")):
+                return False
+        if (fork in actions.launched() or outbox.for_session(fork) or live_rec(fork)
+                or not unused_fork(path, revision)):
+            return False
+        skills_api.require().STORE.set_state("done", key=fork)
+        return True
+    except (OSError, RuntimeError, ValueError, driver.DriverError, subprocess.SubprocessError):
+        return False
+
+
+@contextmanager
+def transfer_destination(sid, dest, path, target):
+    pending = {}
+    if dest == sid:
+        yield pending
+        return
+    fork_path = Path(path).with_name(dest + ".jsonl")
+    revision = stat_key(fork_path)
+    with actions.session_lock(dest):
+        if (not revision or stat_key(fork_path) != revision or dest in actions.launched()
+                or live_rec(dest) or outbox.for_session(dest) or claude_profiles.transferring(dest)):
+            raise ValueError("The new fork changed. Check it before retrying.")
+        revision = fork_revision(fork_path, revision[1])
+        claude_profiles.remember(dest, target.id, commit=True)
+        skills_api.require().STORE.stage_account_copy(dest)
+        try:
+            yield pending
+        except (OSError, RuntimeError, ValueError, driver.DriverError, subprocess.SubprocessError) as error:
+            if pending.get("verified"):
+                raise
+            if archive_failed_transfer(dest, fork_path, revision, target, pending):
+                note = f"Fork {dest[:8]} is stopped and archived."
+            else:
+                note = f"Could not verify that fork {dest[:8]} stopped and is unused. Check it before retrying."
+            raise ValueError(f"{note} {error}") from error
+
+
+def continue_context(body, *, menu=False):
+    """menu: whether Continue can be offered at all. Running work never blocks it (the dialog offers to stop it)."""
+    sid, account = body.get("sid"), body.get("account")
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
+        raise ValueError("Choose a Claude session.")
+    if menu:
+        if claude_profiles.transferring(sid):
+            raise ValueError("Account change pending.")
+        distill_guard(sid)
+    target = account_destination(account, menu=menu)
+    path = transcript_of(sid)
+    if not path or Path(path).stem != sid or not Path(path).resolve().is_relative_to((target.home / "projects").resolve()):
+        raise ValueError("This transcript is not in the shared projects folder.")
+    source = session_profile(sid, path)
+    if source.id != account or (not menu and body.get("target") != target.id):
+        raise ValueError("The account changed. Reopen the session menu.")
+    source.env()
+    for profile in (source, target):
+        job = actions.jobs(fresh=not menu, profile=profile).get(sid) or {}
+        if job.get("pid") or job.get("state") in ("starting", "working", "queued"):
+            if profile == target or not restart_holder(sid, source, job.get("id")):
+                raise ValueError("A Claude job is still starting or running.")
+    target_job = job
+    rec = live_rec(sid)
+    facts = switch_idle(sid, path, rec, stop_work=menu or body.get("stop_work") is True)
+    head = head_facts(path)
+    cwd = actions.session_folder(sid, (rec or {}).get("cwd") or head.get("cwd"))
+    folder = actions.workspace_identity(cwd)
+    if not folder:
+        raise ValueError("The session folder is unavailable.")
+    return target, source, path, target_job, rec, facts, head, cwd, folder
+
+
+@locked_session
+def api_continue_account(body):
+    sid, account, keep = body.get("sid"), body.get("account"), body.get("keep", 10)
+    mode = body.get("mode")
+    if type(keep) is not int or not 1 <= keep <= 200 or mode not in (None, "asis", *slim.MODES):
+        raise ValueError("Choose a Slim option and keep between 1 and 200 prompts.")
+    stop_work = body.get("stop_work") is True
+    target, source, path, target_job, rec, facts, head, cwd, folder = continue_context(body)
+    revision = stat_key(path)
+    holder = resume_quote_holder(rec or {})
+    model = wake_model(head, facts)
+    options, reuse_error = saved_destination(target, sid, target_job, cwd, model)
+    owner = claude_profiles.login_owner(target)
+    # Claude refuses to go on with another login's session, and offers only a copy. So does As is.
+    copy = claude_profiles.needs_copy(path, sid, target, owner)
+    if copy:
+        options, reuse_error = {}, None
+    # A running turn keeps writing the transcript: "Stop it and continue" binds the holder, not the revision.
+    binding = ["continue", sid, account, str(source.home), str(target.home), cwd, folder, str(path),
+               None if stop_work else revision, holder, keep, options, reuse_error, model, stop_work, owner, copy]
+    ticket = hmac.digest(TOKEN.encode(), json.dumps(binding).encode(), "sha256").hex()
+    trust = destination_trust(cwd, target)
+    if mode is None:
+        if body.get("asis_only") is True:
+            # Release the session lock before the UI fetches slower fork estimates.
+            pin, _ = skills_api.require().prices(facts["model"])
+            ctx = facts["ctx"]
+            estimate = {"modes": {"asis": {"ctx": ctx, "cost": round(ctx * pin * 2 / 1e6, 2)}}}
+        else:
+            estimate = slim_estimate(sid, keep)
+        if reuse_error:
+            estimate["modes"]["asis"]["error"] = reuse_error
+        return {**estimate, "ticket": ticket, "workspace": trust, "copy": copy,
+                "reuse": bool(target_job and not reuse_error and not copy)}
+    if not revision or body.get("ticket") != ticket:
+        raise ValueError("The session changed. Reopen the account choices to check the new estimate.")
+    resume_cost_choice(body)  # validate the preview, which is an estimate
+    if (mode != "asis" or copy) and not hasattr(skills_api.require().STORE, "stage_account_copy"):
+        raise ValueError("Simmer's copy of the sess skills is too old for this. Update Simmer, then continue with Slim.")
+    if mode == "asis" and reuse_error:
+        raise ValueError(reuse_error)
+    if mode == "smart" and not skills_api.require().tool_outputs(path, slim.SMART_MIN_CHARS):
+        raise ValueError("No large inline text tool results to summarize.")
+    if trust:
+        if body.get("trust_ticket") != trust["ticket"]:
+            raise ValueError("Claude needs folder trust. Reopen the account choices to review the folder.")
+        actions.trust_workspace(trust["cwd"], trust["identity"], account=target.id, profile=target)
+        if destination_trust(cwd, target) or account_destination(account) != target:
+            raise ValueError("Could not verify workspace trust on the destination. No session was moved.")
+    title = resume_title(sid, path, rec)
+    latest = live_rec(sid)
+    switch_idle(sid, path, latest, stop_work)
+    if (resume_quote_holder(latest or {}) != holder or (latest and latest.get("account") != account)
+            or (not stop_work and stat_key(path) != revision) or actions.workspace_identity(cwd) != folder):
+        raise ValueError("The source changed. Check the session and try again.")
+    dest = sid
+    stopped = False
+    try:
+        if latest:
+            stop_for_restart(source, latest["jobId"], latest["pid"])
+            stopped = True
+        if stop_work:
+            revision = stat_key(path)       # what the stopped turn left; nothing may be added after this
+            if not revision:
+                raise ValueError("The transcript is unavailable after stopping the session.")
+        if (live_rec(sid) or distill_prompts_after(path, revision[1])
+                or (not stop_work and outbox.for_session(sid))):
+            raise ValueError("The source received new work during the switch.")
+        if stop_work:
+            # The stopped turn may have written the first owner row, or a restriction, after the preview.
+            copy = claude_profiles.needs_copy(path, sid, target, owner)
+        if mode != "asis":
+            if account_destination(account) != target:
+                raise ValueError("The destination changed before slimming.")
+            dest, _ = slim.slim(path, mode, keep, summary_profile=target, owner=owner)
+        elif copy:
+            dest = slim.copy_whole(path, f"{title or 'Session ' + sid[:8]} (Branch)", owner)
+        if dest != sid:
+            actions.remember_permission(dest, actions.session_permission(sid))
+            PATHS.pop(dest, None)
+        with transfer_destination(sid, dest, path, target) as pending:
+            if (account_destination(account) != target or claude_profiles.login_owner(target) != owner
+                    or live_rec(sid) or session_profile(sid, path) != source
+                    or actions.workspace_identity(cwd) != folder or (not stop_work and outbox.for_session(sid))
+                    or distill_prompts_after(path, revision[1])):
+                raise ValueError("The source or destination changed. Check the session before retrying.")
+            marker = claude_profiles.transfer_file(dest)
+            marker.parent.mkdir(exist_ok=True)
+            if marker.exists():
+                raise ValueError("This session already has a pending account change.")
+            started = time.time()
+            pending.update(home=str(target.home), target=target.id, at=started, cwd=cwd, folder=folder)
+            actions.atomic_json(marker, pending, mode=0o600)
+            try:
+                result = actions.resume(dest, cwd, head.get("perm"), None, model,
+                                        same_session=True, profile=target,
+                                        transfer=options if dest == sid else {})
+                verify_account_launch(dest, result["job"], target, cwd, marker, pending)
+            except actions.ResumeNotStarted:
+                marker.unlink()
+                raise
+            except actions.WorkspaceNotTrusted:
+                # The CLI explicitly refused this launch without creating a job.
+                marker.unlink()
+                raise ValueError("Claude still requires folder trust. Reopen the account choices.") from None
+            except Exception as error:
+                try:
+                    resolve_transfer(dest)
+                except Exception as unresolved:
+                    raise ValueError(f"{error} {unresolved}") from error
+                raise
+            pending["verified"] = dict(sid=sid, title=title, account=account, target=target.id,
+                                       at=started, mode=mode)
+            actions.atomic_json(marker, pending, mode=0o600)
+            commit_transfer(dest, marker, pending)
+        if stop_work and dest != sid:
+            outbox.carry(sid, dest)         # unsent messages go on in the new session
+        # Continuing consents to the first send on this exact destination. A fork has
+        # its own dispatch timestamp and calibrated context after stripping.
+        acknowledge_resume(sid, result, None, facts if dest == sid else None)
+        return {**result, "account": target.id, "fork": dest if dest != sid else None}
+    except (OSError, RuntimeError, ValueError, driver.DriverError, subprocess.SubprocessError) as error:
+        note = "The original was stopped. " if stopped else ""
+        raise ValueError(note + str(error)) from error
+    finally:
+        _live_cache["at"] = 0
+        actions.DIALOGS.bump()
+
+
+def restart_preview(sid, profile, job, flags, rec):
+    facts = scan(transcript_of(sid), rec["_proc_start"]) if rec else {}
+    dialogs = [d for d in actions.DIALOGS.pending() if d["sid"] == sid]
+    risks = []
+    if rec and (rec.get("status") in ("busy", "shell", "working") or request_running(rec, facts)):
+        risks.append("the current turn")
+    if dialogs or rec and rec.get("status") == "waiting":
+        risks.append("the waiting dialog")
+    if facts.get("pending"):
+        risks.append("background work")
+    binding = ["restart", sid, profile.id, str(profile.home), job, flags, risks,
+               [(rec or {}).get(k) for k in ("pid", "_proc_start", "status", "statusUpdatedAt", "cwd")],
+               [d["id"] for d in dialogs], sorted(facts.get("pending_tasks", {}))]
+    return {"ticket": hmac.digest(TOKEN.encode(), json.dumps(binding).encode(), "sha256").hex(), "risks": risks}
+
+
+def restart_holder(sid, profile, job):
+    rec = live_rec(sid)
+    if rec and (rec.get("account") != profile.id or rec.get("jobId") != job or rec.get("kind") != "bg"):
+        raise ValueError("This session is no longer in the selected Claude background job.")
+    return rec
+
+
+def current_permission(sid, job, rec, flags):
+    if not rec:
+        return actions.permission_flags(flags)[0]
+    # Shift+Tab can change permissions after the last prompt. Neither the saved
+    # flags nor the latest transcript entry proves the live mode.
+    return driver.permission_mode(sid, job, rec["pid"])
+
+
+def stop_for_restart(profile, job, pid):
+    actions.stop(job, profile=profile)
+    actions._wait_for_end(job, profile=profile)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return
+    raise ValueError("The Claude process is still running. Check the session before sending.")
+
+
+@locked_session
+def api_restart(body):
+    sid, job = body.get("sid"), body.get("job")
+    if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
+        raise ValueError("Choose a Claude session")
+    profile = session_profile(sid)
+    if profile.id != body.get("account"):
+        raise ValueError("This session's account changed. Refresh and retry.")
+    profile.env()  # Check B's login routing and Remote Control policy before stopping anything.
+    _, saved = actions.restart_state(profile, job, sid)
+    flags = saved["respawnFlags"]
+    row = actions.jobs(fresh=True, profile=profile).get(sid)
+    rec = restart_holder(sid, profile, job)
+    if not row or row.get("id") != job or (row.get("pid") or None) != (rec or {}).get("pid"):
+        raise ValueError("Claude's background job changed. Refresh and retry.")
+    if not rec and row.get("state") in ("starting", "working", "queued"):
+        raise ValueError("Wait until the Claude job finishes starting.")
+    cwd = actions.session_folder(sid, (rec or {}).get("cwd") or row.get("cwd") or saved.get("cwd"))
+    if not cwd or not os.path.isdir(cwd):
+        raise ValueError("The session folder is unavailable.")
+    if "mode" not in body:
+        current = current_permission(sid, job, rec, flags)
+        return {**restart_preview(sid, profile, job, flags, rec), "current": current}
+    mode = body["mode"]
+    if mode not in actions.RESTART_MODES:
+        raise ValueError("Choose a supported permission mode")
+    _, updated = actions.permission_flags(flags, mode)
+    preview = restart_preview(sid, profile, job, flags, rec)
+    if body.get("ticket") != preview["ticket"] or (preview["risks"] and body.get("confirm") is not True):
+        raise ValueError("The session changed or needs confirmation. Reopen Restart with… to review it.")
+    if outbox.for_session(sid):
+        raise ValueError("Resolve this session's queued messages before restarting.")
+    if rec:
+        latest = restart_holder(sid, profile, job)
+        if not latest or restart_preview(sid, profile, job, flags, latest)["ticket"] != preview["ticket"]:
+            raise ValueError("The session changed. Reopen Restart with… to review it.")
+        stop_for_restart(profile, job, rec["pid"])
+    if live_rec(sid) or session_profile(sid) != profile:
+        raise ValueError("The session changed during restart. No permissions changed.")
+    path, stopped = actions.restart_state(profile, job, sid)
+    if stopped["respawnFlags"] != flags or stopped.get("state") in ("starting", "working", "queued"):
+        raise ValueError("The saved job changed during restart. No permissions changed.")
+    actions.atomic_json(path, {**stopped, "respawnFlags": updated})
+    expected = None
+    try:
+        result = actions.resume(sid, cwd, same_session=True, profile=profile, required_job=job)
+        new = restart_holder(sid, profile, job)
+        if result["sid"] != sid or result["job"] != job or not new or new["pid"] == (rec or {}).get("pid"):
+            raise ValueError("Claude did not restart the same job.")
+        expected = (new["pid"], new["_proc_start"])
+        actual = driver.permission_mode(sid, job, new["pid"])
+        latest = restart_holder(sid, profile, job)
+        if actual != mode or not latest or (latest["pid"], latest["_proc_start"]) != expected:
+            raise ValueError("Could not verify the requested mode in Claude.")
+        transcript_path = transcript_of(sid)
+        actions.remember_permission(sid, actual)
+        _restart_modes[sid] = (new["pid"], actual, stat_key(transcript_path) if transcript_path else None)
+        return {"ok": True, "sid": sid, "mode": actual}
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as error:
+        # Never stop a different process to compensate for a failed verification.
+        holder = restart_holder(sid, profile, job)
+        if holder and expected == (holder["pid"], holder["_proc_start"]):
+            stop_for_restart(profile, job, holder["pid"])
+        if not live_rec(sid):
+            _, failed = actions.restart_state(profile, job, sid)
+            # Claude can move --model to the end of the saved options on wake.
+            # Only undo the permission change, leaving any other updates intact.
+            failed_mode, remaining = actions.permission_flags(failed["respawnFlags"])
+            if failed.get("state") in ("stopped", "done", "failed") and failed_mode == mode:
+                original_mode, original_rest = actions.permission_flags(flags)
+                restored = flags if remaining == original_rest else actions.permission_flags(remaining, original_mode)[1]
+                actions.atomic_json(path, {**failed, "respawnFlags": restored})
+                raise ValueError(f"Restart failed. Restored the saved permissions. {error}") from error
+        raise ValueError(f"Restart could not be verified. Check Claude before sending. {error}") from error
+    finally:
+        _live_cache["at"] = 0
+        actions.DIALOGS.bump()
+
+
 @locked_session
 def api_stop(body):
     sid = body.get("sid", "")
@@ -4425,10 +5528,10 @@ def api_stop(body):
             return "codex: closed (unloaded from the daemon, still listed; your next message reopens it)"
         return "codex: closed in Simmer, but the daemon still reports it loaded"
     rec = driver.registry_record(sid)
-    job = (rec or {}).get("jobId") or (actions.jobs(fresh=True).get(sid) or {}).get("id")
+    job = (rec or {}).get("jobId") or (actions.jobs(fresh=True, profile=session_profile(sid)).get(sid) or {}).get("id")
     if not job:
         raise ValueError("not a background session")
-    return actions.stop(job)
+    return stop_claude(sid, job)
 
 
 def stop_edit_prompt(sid, pos, *, wake=False, earlier=False):
@@ -4491,7 +5594,7 @@ def stop_through_mod(sid, job, path, candidates, just_sent=None):
             return None             # no turn the mod knows of: a command, compaction, or it loaded mid-turn
     except (mod_bridge.NotSent, mod_bridge.Unanswered):
         return None
-    driver.cancel_typing(job)
+    driver.cancel_typing(job, sid)
     result = {"stopped": True, "sent": "esc"}
     # Like Claude's own Esc: stopped before any answer, the message comes back for editing.
     prompt = unanswered_prompt(path, candidates)
@@ -4692,7 +5795,7 @@ def _apply_file(sid, path, rec, data, first, expected_size):
             raise ValueError("Claude didn't take the edited conversation: " + (answer.get("skip") or "no answer"))
         return "reloaded"
     if rec:
-        actions.stop(rec["jobId"])
+        stop_claude(sid, rec["jobId"])
         end = time.monotonic() + 30
         while driver.registry_record(sid) and time.monotonic() < end:
             time.sleep(0.25)
@@ -4856,7 +5959,9 @@ def api_parent(body):
         raise ValueError("which sessions?")
     store = skills_api.require().STORE
     store.set_parent(key, parent)   # refuses a session under itself or under its own worker
-    if parent:
+    if not parent and body.get("standalone") is True:
+        store.set_role(key, "session")
+    elif parent:
         store.set_role(key, None)   # an earlier "show as its own session" would hide the new nesting
     actions.DIALOGS.bump()
     return {"ok": True}
@@ -4925,7 +6030,7 @@ def review_plan(sid):
     if not sid or sid.startswith("codex:") or not re.fullmatch(r"[0-9a-f-]{36}", sid):
         return None
     # Claude Code 2.1.355 keeps it in <config>/plans/<sid>-drafts/; older versions in the temporary scratchpad.
-    homes = {actions.CLAUDE_HOME}
+    homes = {str(p.home) for p in claude_profiles.configured()}
     found = [f"{home}/plans/{sid}-drafts/plan-for-review.md" for home in sorted(homes)]
     found += glob.glob(f"/private/tmp/claude-{os.getuid()}/*/{sid}/scratchpad/plan-for-review.md")
     for path in sorted({os.path.realpath(p) for p in found if os.path.exists(p)},
@@ -5230,7 +6335,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        hook = u.path.startswith("/hook/")
+        # hooks and the sess CLI: token, no browser origin
+        hook = u.path.startswith(("/hook/", "/agent/"))
         body = self.body(hook=hook, require_object=u.path == "/api/open-terminal")
         if body is None:
             return
@@ -5271,6 +6377,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_rewind(body))
             if u.path == "/api/slim":
                 return self.send(200, api_slim_restart(body))
+            if u.path == "/api/auto-slim":
+                return self.send(200, api_auto_slim(body))
+            if u.path == "/agent/slim":
+                return self.send(200, api_agent_slim(body))
+            if u.path == "/agent/slim-status":
+                return self.send(200, api_agent_slim_status(body))
+            if u.path == "/agent/slim-cancel":
+                return self.send(200, api_agent_slim_cancel(body))
             if u.path == "/api/distill":
                 return self.send(200, api_distill(body))
             if u.path == "/api/stop-agent":
@@ -5289,6 +6403,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_resume(body))
             if u.path == "/api/trust-workspace":
                 return self.send(200, api_trust_workspace(body))
+            if u.path == "/api/continue-account":
+                return self.send(200, api_continue_account(body))
+            if u.path == "/api/continue-status":
+                try:
+                    continue_context(body, menu=True)
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as error:
+                    return self.send(200, {"reason": str(error)})
+                return self.send(200, {"reason": None})
+            if u.path == "/api/restart":
+                return self.send(200, api_restart(body))
             if u.path == "/api/stop":
                 return self.send(200, api_stop(body))
             if u.path == "/api/stop-edit":
@@ -5344,6 +6468,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_move_project(body))
             if u.path == "/api/archive":
                 return self.send(200, api_archive(body))
+            if u.path == "/api/claude-b-status":
+                profile = next(iter(claude_profiles.configured()[1:]), None)
+                return self.send(200, {"reason": actions.b_unavailable(profile)})
             if u.path == "/api/new":
                 return self.send(200, api_new(body))
             if u.path == "/api/setup":
@@ -5438,6 +6565,7 @@ def install(port):
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": 10,
+            "ProcessType": "Interactive",   # the default is throttled: under load the session list took 37 s
             "EnvironmentVariables": {"PATH": path, "HOME": HOME, "LANG": "en_US.UTF-8"},
             "StandardOutPath": log,
             "StandardErrorPath": log,
@@ -5456,12 +6584,29 @@ def uninstall():
     print(f"removed {LABEL}")
 
 
+def verify_isolated(port):
+    """Refuse an isolated server that could still address a normal A or Codex session."""
+    if port == primary_port():
+        raise ValueError("--isolated requires an alternate port")
+    default_claude = Path.home() / ".claude"
+    protected = (default_claude.resolve(), (Path.home() / ".codex").resolve())
+
+    def overlaps(path):
+        return any(path.is_relative_to(root) or root.is_relative_to(path) for root in protected)
+
+    for name in ("SESS_DIR", "SESS_CLAUDE_HOME", "CODEX_HOME", "AGENT_CHAT_HOME"):
+        folder = os.environ.get(name)
+        if not folder or overlaps(Path(folder).expanduser().resolve()):
+            raise ValueError(f"--isolated requires a separate {name}")
+
+
 def main():
     global TOKEN
     ap = argparse.ArgumentParser(description="sess web: session manager UI")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--days", type=float, default=7)
     ap.add_argument("--open", action="store_true")
+    ap.add_argument("--isolated", action="store_true", help="enable hooks and sends with a separate SESS_DIR on an alternate port")
     ap.add_argument("--dump", action="store_true", help="print /api/sessions JSON once and exit")
     ap.add_argument("--install", action="store_true", help="run as a launchd agent (starts at login)")
     ap.add_argument("--uninstall", action="store_true", help="remove the launchd agent")
@@ -5470,12 +6615,17 @@ def main():
         return install(a.port)
     if a.uninstall:
         return uninstall()
+    if a.isolated:
+        try:
+            verify_isolated(a.port)
+        except ValueError as error:
+            ap.error(str(error))
     load_agent_registrations()
     if skills_api.WARNING:
         print(skills_api.WARNING, file=sys.stderr)
     if STORE:
         try:
-            STORE.view(live={r["sessionId"] for r in live()})
+            STORE.view(live={r["sessionId"] for r in live()}, paths=extra_transcripts())
         except (OSError, ValueError) as e:
             print(f"Couldn't load sess preferences: {e}", file=sys.stderr)
     if a.dump:
@@ -5487,18 +6637,25 @@ def main():
     Handler.days, Handler.port = a.days, a.port
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
-    if a.port == primary_port():
-        first_start.refresh()
+    if a.isolated or a.port == primary_port():
+        if a.port == primary_port():
+            first_start.refresh()
+        stamp = actions.sync_b_settings()
+        threading.Thread(target=actions.watch_b_settings, args=(stamp,), daemon=True, name="settings-b").start()
         actions.write_hooks_settings()
         mod_bridge.start()
         conf = os.path.join(actions.SESS, "web.json")
         actions.atomic_json(conf, {"port": a.port, "token": TOKEN, "pid": os.getpid()})
         outbox.reset_sending()
         threading.Thread(target=outbox_loop, daemon=True, name="outbox").start()
-        threading.Thread(target=reconcile_loop, daemon=True, name="reconcile").start()
-        threading.Thread(target=facts_loop, args=(version,), daemon=True, name="facts").start()
-        if STORE:
-            threading.Thread(target=stuck_loop, daemon=True, name="stuck-warm").start()
+        agent_slim.reset_running()
+        threading.Thread(target=agent_slim_loop, daemon=True, name="agent-slim").start()
+        if not a.isolated:
+            threading.Thread(target=reconcile_loop, daemon=True, name="reconcile").start()
+            threading.Thread(target=claude_check.loop, args=(sys.modules[__name__],), daemon=True, name="claude-check").start()
+            threading.Thread(target=facts_loop, args=(version,), daemon=True, name="facts").start()
+            if STORE:
+                threading.Thread(target=stuck_loop, daemon=True, name="stuck-warm").start()
     url = f"http://127.0.0.1:{a.port}/"
     print(f"sess web on {url} (Ctrl+C to stop)")
     if a.open:

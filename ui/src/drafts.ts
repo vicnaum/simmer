@@ -23,6 +23,17 @@ export function draft(s: Session) {
   const current = drafts.get(s.key)
   if (current) return current
   let saved = load<Partial<Draft> | null>('sess.branch-draft.' + s.key, null)
+  // Older account switches saved drafts under a separate branch for the copy.
+  // Never overwrite the original draft (including a deliberate clear).
+  if (!saved && s.account_history?.length) {
+    for (const sid of [s.sid, ...(s.draft_sources || [])]) {
+      const copy = load<Partial<Draft> | null>('sess.branch-draft.' + sid, null)
+      if (copy?.text || copy?.attachments?.length) {
+        saved = copy
+        break
+      }
+    }
+  }
   for (const sid of [s.sid, ...(s.draft_sources || []), s.key]) saved ??= load('sess.draft.' + sid, null)
   const value: Draft = { text: '', attachments: [], ...saved }
   drafts.set(s.key, value)

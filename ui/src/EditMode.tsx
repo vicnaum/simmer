@@ -163,8 +163,8 @@ export function EditBar({ s }: { s: Session }) {
       {price && list.length > 0 && (
         <div className="edit-price">
           {price.reach
-            ? `Claude reads the ${tokens(price.before)} tokens before your first change from its cache and processes the ${tokens(price.after)} after it again: ≈${usd(price.warm)}`
-            : `${price.steps ? `Your first change is ${price.steps} steps back, further than Claude’s cache looks back (about 20)` : 'Your first change is at the start, before Claude’s first saved cache point'}, so the whole conversation (${tokens(price.tokens)} tokens) is processed again, once: ≈${usd(price.cold)}`}
+            ? `Claude reads the ${tokens(price.before)} tokens before your first change from its cache and processes the ${tokens(price.after)} after it again: ≈${usd(price.warm, s.account)}`
+            : `${price.steps ? `Your first change is ${price.steps} steps back, further than Claude’s cache looks back (about 20)` : 'Your first change is at the start, before Claude’s first saved cache point'}, so the whole conversation (${tokens(price.tokens)} tokens) is processed again, once: ≈${usd(price.cold, s.account)}`}
         </div>
       )}
       <div className="edit-actions">

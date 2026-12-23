@@ -1,4 +1,6 @@
 """The bridge to sess's mod, with a stand-in for the mod."""
+import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
+
 import http.client
 import json
 import os
@@ -118,6 +120,22 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(os.stat(module).st_mtime_ns, before)
         self.assertEqual(os.stat(mod_bridge.SOCKET).st_mode & 0o777, 0o600)
         self.assertEqual(mod_bridge.flags(), ["--plugin-dir", mod_bridge.MOD])
+
+
+class InstallTests(unittest.TestCase):
+    def test_finder_files_do_not_stop_the_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "mod")
+            os.makedirs(os.path.join(source, ".claude-plugin"))
+            with open(os.path.join(source, ".DS_Store"), "wb") as f:
+                f.write(b"\x00\xd1\x00")
+            with open(os.path.join(source, ".claude-plugin", "plugin.json"), "w") as f:
+                f.write("{}")
+            target = os.path.join(tmp, "installed")
+            with patch.object(mod_bridge, "HERE", tmp), patch.object(mod_bridge, "MOD", target):
+                mod_bridge.install()
+            self.assertEqual(os.listdir(target), [".claude-plugin"])
+            self.assertEqual(os.listdir(os.path.join(target, ".claude-plugin")), ["plugin.json"])
 
 
 class BoxTests(unittest.TestCase):
@@ -338,6 +356,7 @@ class EndingTests(unittest.TestCase):
     def setUp(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(actions, "CLAUDE_HOME", home))
+        self.enterContext(patch.dict(os.environ, {"SESS_CLAUDE_HOME": home}))
         self.enterContext(patch.dict(actions._ending, clear=True))
         os.makedirs(os.path.join(home, "sessions"))
         self.process = subprocess.Popen(["sleep", "30"])

@@ -1,3 +1,5 @@
+import unittest_sandbox  # noqa: F401 - isolate homes before importing Simmer's modules
+
 import os
 import plistlib
 import subprocess

@@ -7,7 +7,7 @@ import { draft, addFiles, persist, refresh, restore, release, lease } from './dr
 import { post, report, perform, notice } from './actions'
 import { enqueue, inTransit } from './delivery'
 import { interrupt, RewindCard } from './Edit'
-import { Slim } from './Slim'
+import { Slim, SlimNudge } from './Slim'
 import { FileChip } from './Outgoing'
 import { now, usd } from './format'
 import type { Session } from './types'
@@ -348,6 +348,7 @@ export function Composer({ s }: { s: Session }) {
         </button>
       )}
       <RewindCard s={s} blocked={blocked} />
+      {!confirmation && !slim && !terminal && <SlimNudge s={s} blocked={blocked} />}
       {(confirmation || slim) && (
         <Slim
           key={confirmation?.id || sid}
@@ -380,7 +381,7 @@ export function Composer({ s }: { s: Session }) {
           ) : cold ? (
             <>
               {s.bg_state ? 'continues its background job' : 'starts as a background session with Simmer hooks'}
-              {s.ctx ? ' · wake ≈ ' + usd(s.cost.turn_cold) : ''} ·{' '}
+              {s.ctx ? ' · wake ≈ ' + usd(s.cost.turn_cold, s.account) : ''} ·{' '}
               <a
                 href="#"
                 onClick={(e) => {
@@ -394,9 +395,9 @@ export function Composer({ s }: { s: Session }) {
           ) : terminal ? (
             ''
           ) : s.warm_until > now() ? (
-            'warm · ≈' + usd(s.cost.turn_warm)
+            'warm · ≈' + usd(s.cost.turn_warm, s.account)
           ) : (
-            'cold · ≈' + usd(s.cost.turn_cold)
+            'cold · ≈' + usd(s.cost.turn_cold, s.account)
           )}
         </span>
       </div>

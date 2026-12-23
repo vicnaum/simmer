@@ -1,3 +1,5 @@
+import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
+
 import json
 from pathlib import Path
 import tempfile

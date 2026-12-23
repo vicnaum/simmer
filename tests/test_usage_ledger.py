@@ -1,3 +1,5 @@
+import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
+
 import fcntl
 import json
 import os
@@ -36,8 +38,7 @@ def prompt(ts, **extra):
 
 class FixtureTests(unittest.TestCase):
     def setUp(self):
-        scratch = Path(os.environ.get("SESS_FIX23_FIXTURES", "/private/tmp/sess-fix23"))
-        self.addCleanup((temp := tempfile.TemporaryDirectory(dir=scratch if scratch.is_dir() else None)).cleanup)
+        self.addCleanup((temp := tempfile.TemporaryDirectory()).cleanup)
         self.home = Path(temp.name)
         self.claude = self.home / "claude"
         self.project = self.claude / "projects" / "project"
@@ -133,6 +134,74 @@ class FixtureTests(unittest.TestCase):
         expected = TokenCounts(input=143781, cache_read=1000, cache_unsplit=20, output=33)
         self.assertEqual(data.turns[0].tokens, expected)
         self.assertEqual(reader.read()["main"][1].tokens, expected)
+
+    def test_account_transfers_preserve_historical_requests_and_subagents(self):
+        b = self.home / "b"
+        b.mkdir()
+        (b / "projects").symlink_to(self.claude / "projects")
+        (self.sess / "settings.json").write_text(json.dumps(dict(claude_profile_b=str(b))))
+        sid = "55555555-5555-4555-8555-555555555555"
+        owner = self.sess / "claude-accounts" / sid
+        owner.parent.mkdir()
+        path = self.project / (sid + ".jsonl")
+        child = self.project / sid / "subagents" / "agent-test.jsonl"
+        child.parent.mkdir(parents=True)
+        append(path, assistant(10, "first", sessionId=sid))
+        append(child, assistant(12, "child"))
+        workflow = child.parent / "workflows/run/agent-work.jsonl"
+        workflow.parent.mkdir(parents=True)
+        append(workflow, assistant(24, "workflow"))
+        moves = []
+        ledger = Ledger(self.claude, self.codex, self.sess)
+        with ledger:
+            ledger.refresh()
+            for at, source, target in [(20, "a", "b"), (30, "b", "a")]:
+                moves.append(dict(at=at, account=source, target=target))
+                owner.write_text(target)
+                (self.sess / "launched.json").write_text(json.dumps({sid: dict(account_history=moves)}))
+                ledger.refresh()
+                append(path, assistant(at + 1, str(at), sessionId=sid))
+                ledger.refresh()
+            self.assertEqual([r.provider for r in ledger.read(0, 40).requests],
+                             ["claude", "claude", "claude-b", "claude-b", "claude"])
+            self.assertEqual(ledger.refresh()["changed"], 0)
+            for name in ("claude", "claude-b"):
+                ledger.conn.execute("INSERT INTO meters VALUES (?,?,?,?,?,?)",
+                                    (name, "weekly", "account", 35, 10, 7 * 86400))
+        costs = usage_ledger.SessionCostReader(ledger.db).read()
+        split = costs[sid][1].usd_by_provider
+        self.assertAlmostEqual(split["claude"], 2 * split["claude-b"])
+        self.assertAlmostEqual(sum(split.values()), costs[sid][1].usd)
+        self.assertEqual(ledger.read_period("claude", now=40)["requests"], 3)
+        self.assertEqual(ledger.read_period("claude-b", now=40)["requests"], 2)
+
+    def test_switched_session_fork_deduplicates_before_account_filter(self):
+        b = self.home / "b"
+        b.mkdir()
+        (b / "projects").symlink_to(self.claude / "projects")
+        (self.sess / "settings.json").write_text(json.dumps(dict(claude_profile_b=str(b))))
+        sid, fork = "a" * 36, "b" * 36
+        owners = self.sess / "claude-accounts"
+        owners.mkdir()
+        for name in (sid, fork):
+            (owners / name).write_text("b")
+        (self.sess / "launched.json").write_text(json.dumps({sid: dict(
+            account_history=[dict(account="a", target="b", at=20)])}))
+        old = dict(type="rate_limit_event", timestamp=11,
+                   rate_limits=dict(seven_day=dict(used_percentage=95, resets_at=7 * 86400)))
+        fresh = dict(type="rate_limit_event", timestamp=31,
+                     rate_limits=dict(seven_day=dict(used_percentage=6, resets_at=7 * 86400)))
+        append(self.project / (fork + ".jsonl"), assistant(10, "copied", sessionId=fork, forkedFrom={"sessionId": sid}),
+               old, assistant(30, "new", sessionId=fork), fresh)
+        append(self.project / (sid + ".jsonl"), assistant(10, "copied", sessionId=sid), old)
+        with Ledger(self.claude, self.codex, self.sess) as ledger:
+            ledger.refresh()
+            self.assertEqual(ledger.conn.execute("SELECT provider,used FROM meters ORDER BY ts").fetchall(),
+                             [("claude", 95), ("claude-b", 6)])
+        for name in ("claude", "claude-b"):
+            self.assertEqual(ledger.read_period(name, now=40)["requests"], 1)
+        totals = usage_ledger.SessionCostReader(self.sess / "usage" / "ledger.sqlite3").read()
+        self.assertEqual([totals[name][1].requests for name in (sid, fork)], [1, 1])
 
     def test_sidebar_costs_deduplicate_forks_and_price_token_types(self):
         append(self.path, prompt(10), assistant(11, "copied", usage={"output_tokens": 1}),

@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { Snapshot, Patch, Delta, Conversation, Transcript, Session, Project } from './types'
 import { groupFields, searchFields, type SessionFold } from './layout'
-import { setPlanValue, syncTime } from './format'
+import { setPlanValues, syncTime } from './format'
 
 export function load<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback
@@ -165,7 +165,7 @@ export function receive(event: 'snapshot' | 'patch', payload: Snapshot | Patch) 
       share(state.server.sessions, server.sessions)
       share(state.server.projects, server.projects)
     }
-    setPlanValue(server.plan_value)
+    setPlanValues(server.plan_value)
     // Prices are worked out while drawing, so a new plan value has to redraw every row.
     if (state.server && JSON.stringify(state.server.plan_value) !== JSON.stringify(server.plan_value)) {
       for (const rows of [server.sessions, server.projects] as Record<string, object>[])

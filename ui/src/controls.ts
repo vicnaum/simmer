@@ -7,9 +7,11 @@ import type { SessionFold } from './layout'
 import { drawer, href } from './common'
 import type { Session, Project, Transcript } from './types'
 export type Panel = {
-  kind: 'move-project' | 'archive' | 'hold' | 'stick' | 'move' | 'stop' | 'notes' | 'fork'
+  kind: 'move-project' | 'archive' | 'hold' | 'stick' | 'move' | 'stop' | 'notes' | 'fork' | 'restart' | 'continue-account'
   key: string
   target?: string
+  account?: 'a' | 'b'
+  detach?: boolean
   risk?: string
 }
 export type MenuState = {
@@ -88,6 +90,11 @@ export async function adopt(s: Session, lead: Session | null) {
       parent ? { parent, role: 'worker', parent_chosen: true } : { parent_chosen: false }, 'parent')
   await change(lead ? lead.key : null)
   if (lead) undoNotice(s.title, 'is now a worker of ' + lead.title, () => change(before))
+}
+// A spawn record can still nest the worker after clearing its manually chosen lead.
+export function detach(s: Session) {
+  return sessionAction(s, 'parent', { key: s.key, parent: null, standalone: true },
+    { parent_chosen: false, role: 'session' })
 }
 export function projectAction(p: Project, change: Partial<Project>) {
   const key = Object.keys(change)[0] + ':' + p.cwd
@@ -259,8 +266,9 @@ export function parkNotes(s: Session) {
       panel({ kind: 'notes', key: s.key, target: card })
   })
 }
+export const canOpenTerminal = (s: Session) => s.cli === 'codex' || Boolean(s.job)
 export const command = (s: Session) =>
-  s.cli === 'codex' ? 'codex resume ' + s.sid.slice(6) : s.job ? 'claude attach ' + s.job : ''
+  s.cli === 'codex' ? 'codex resume ' + s.sid.slice(6) : s.account !== 'b' && s.job ? 'claude attach ' + s.job : ''
 export const hasMove = (s: Session) => s.running && (s.cli === 'codex' ? s.codex_terminal : s.kind !== 'bg')
 export const canHold = (s: Session) => s.cli === 'claude' && s.running && !s.stripped && s.warm_until > now()
 export function terminal(s: Session) {
@@ -288,7 +296,7 @@ export function stick(s: Session, mode: boolean | 'when_warm' = !(s.stuck_warm |
     }
   })
 }
-export async function relocate(s: Session, cwd: string) {
+export async function relocate(s: Session, cwd: string, standalone = false) {
   const { data, prefs } = useStore.getState()
   if (!data || !cwd || s.cwd === cwd) return
   const contains = (p: string) => cwd === p || cwd.startsWith(p.replace(/\/$/, '') + '/')
@@ -306,6 +314,7 @@ export async function relocate(s: Session, cwd: string) {
       post('move-project', { sid: s.sid, cwd }),
     )
     report(s.sid, r)
+    if (standalone) await detach(s)
     panel()
   })
 }

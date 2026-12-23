@@ -42,6 +42,8 @@ const deadlines: Record<string, number> = {
   'outbox/now': 90,
   'outbox/retry': 90,
   'outbox/replace': 90,
+  restart: 240,
+  'continue-account': 900,
   slim: 240,
   rewind: 120,
   distill: 240,

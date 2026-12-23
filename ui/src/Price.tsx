@@ -18,9 +18,9 @@ export function Price({ s, mode = 'row' }: { s: Session; mode?: 'row' | 'branch'
   const full = matches(value) ? value?.api_cost : undefined
   const current = mode === 'current'
   const shown = current ? cost.current : cost
-  const label = apiCostLine(current ? 'This session' : 'Branch total', shown)
+  const label = apiCostLine(current ? 'This session' : 'Branch total', shown, s.account)
   const title = !full
-    ? label + (shown?.usd == null ? '' : '\n' + apiNote(shown.usd))
+    ? label + (shown?.usd == null ? '' : '\n' + apiNote(shown.usd, shown.usd_by_provider ?? s.account))
     : current
       ? apiCostTip(
           'This session since its last strip or fork',
@@ -49,7 +49,7 @@ export function Price({ s, mode = 'row' }: { s: Session; mode?: 'row' | 'branch'
   }
   return (
     <span className={mode === 'row' ? 'row-api-cost' : 'dock-api-' + mode} data-tip={title} onPointerEnter={hover}>
-      {mode === 'row' ? apiCostLabel(cost, true) : label}
+      {mode === 'row' ? apiCostLabel(cost, true, s.account) : label}
     </span>
   )
 }

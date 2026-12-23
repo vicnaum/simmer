@@ -1,3 +1,5 @@
+import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
+
 import json
 import os
 from pathlib import Path
@@ -16,8 +18,7 @@ SERVER = Path(__file__).resolve().parent.parent / "server"
 
 class ApiRequestFixtures(unittest.TestCase):
     def setUp(self):
-        scratch = Path("/private/tmp/sess-fix23")
-        temp = tempfile.TemporaryDirectory(dir=scratch if scratch.is_dir() else None)
+        temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         self.sess = self.home / "sess"

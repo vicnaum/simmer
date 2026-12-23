@@ -1,11 +1,17 @@
 """Live tests for disposable Claude Code Haiku jobs.
 
+Discovery clears inherited job selectors. For manual integration runs, create
+jobs inside the sandbox and set these variables after importing unittest_sandbox
+and before importing test_driver.
+
 Set SESS_FIX7_TEST_JOB to a newly created job named sess-fix7-test-*, and
 SESS_FIX7_BUSY_JOB to a second one named sess-fix7-busy-* that uses Bash to
 run 'sleep 20' on its first prompt (BUSY TEST SEED). Set SESS_FIX7_TEST_IMAGE
 to the path of a PNG file decoded from the PNG fixture below. Stop and
 remove both jobs after testing.
 """
+import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
+
 import base64
 from concurrent.futures import Future, ThreadPoolExecutor
 import json
@@ -285,6 +291,26 @@ class DialogTextTests(unittest.TestCase):
                 self.assertEqual(driver._workspace_trust_selection(None, "/demo"), "exit")
                 with self.assertRaises(driver.DriverError):
                     driver._workspace_trust_selection(None, "/other")
+
+    def test_trust_dialog_2_1_353(self):
+        for kind in ("folder", "repository"):
+            yes = f"Yes, I trust this {kind}"
+            rows = [f"Trust this {kind}?", "/demo",
+                    "Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions",
+                    "❯ No, exit", "  " + yes, "enter to confirm · esc to cancel"]
+            with patch.object(driver, "_visible_rows", return_value=rows):
+                self.assertEqual(driver._workspace_trust_selection(None, "/demo"), "exit")
+                rows[3:5] = ["  No, exit", "❯ " + yes]
+                self.assertEqual(driver._workspace_trust_selection(None, "/demo"), "trust")
+                with self.assertRaises(driver.DriverError):
+                    driver._workspace_trust_selection(None, "/demo/child")
+                other = "repository" if kind == "folder" else "folder"
+                for index, wrong in ((4, f"❯ Yes, I trust this {other}"), (2, "Quick safety check:"),
+                                     (2, f"Trust this {other}?"), (5, "enter to select")):
+                    with self.subTest(kind=kind, wrong=wrong), patch.object(
+                            driver, "_visible_rows", return_value=rows[:index] + [wrong] + rows[index + 1:]):
+                        with self.assertRaises(driver.DriverError):
+                            driver._workspace_trust_selection(None, "/demo")
 
 
 class InputBoxTextTests(unittest.TestCase):

@@ -145,7 +145,7 @@ export function Bubble({ s, item }: { s: Session; item: Item }) {
             : state === 'handed' && s.cli === 'codex'
               ? 'Handed to Codex · editing is closed'
               : labels[state]}
-          {item.error && state !== 'confirm' ? ' · ' + subPrices(item.error) : ''}
+          {item.error && state !== 'confirm' ? ' · ' + subPrices(item.error, s.account) : ''}
         </span>
         {editing !== undefined ? (
           <>

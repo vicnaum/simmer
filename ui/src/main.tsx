@@ -16,7 +16,7 @@ import { parseSearchHref } from './search'
 import { Sidebar } from './Sidebar'
 import { Conversation } from './Conversation'
 import { StatusDot, Menu, Warnings, href, drawer, initWidths } from './common'
-import { k } from './format'
+import { k, sessionTotal } from './format'
 import type { Session } from './types'
 import './style.css'
 
@@ -67,7 +67,7 @@ const Overview = memo(function Overview() {
       <Warnings />
       <h3>Need you ({need.length})</h3>
       {need.length ? need.map(row) : <div className="small">Nothing waiting.</div>}
-      <h3>Running ({run.length})</h3>
+      <h3 data-tip={sessionTotal(run)}>Running ({run.length})</h3>
       {run.map(row)}
     </div>
   )
@@ -89,7 +89,7 @@ function App() {
   const folder = useStore((st) => st.newFolder)
   const selected = useStore((s) => s.selected)
   const searchHit = useStore((s) => s.searchHit)
-  const provider = !searchHit && /^usage\/(claude|codex)$/.test(selected) ? selected.slice(6) : ''
+  const provider = !searchHit && /^usage\/(claude|claude-b|codex)$/.test(selected) ? selected.slice(6) : ''
   const original = !searchHit && selected.startsWith('distill:')
   const session = useStore((s) => resolve(s.data, selected))
   const ready = useStore((s) => !!s.data)

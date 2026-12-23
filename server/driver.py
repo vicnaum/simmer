@@ -28,6 +28,8 @@ import shutil
 import stat
 import struct
 import subprocess
+
+import claude_profiles
 import termios
 import threading
 import time
@@ -89,7 +91,8 @@ class _Job:
     restore_candidates: list = field(default_factory=list)
 
 
-def _job(job):
+def _job(job, sid):
+    job = (claude_profiles.for_session(sid).id, job)
     with _jobs_guard:
         if job not in _jobs:
             _jobs[job] = _Job()
@@ -97,8 +100,8 @@ def _job(job):
 
 
 @contextmanager
-def _terminal_action(job):
-    state = _job(job)
+def _terminal_action(job, sid=None):
+    state = _job(job, sid)
     with state.action_lock:
         with state.input_lock:
             if state.interrupt is not None:
@@ -116,18 +119,13 @@ def sanitize(text):
     return "".join(ch for ch in text if ch in "\n\t" or (ord(ch) >= 32 and ord(ch) != 127))
 
 
-def registry_candidates(session_id):
+def registry_candidates(session_id, profiles=None):
     if not session_id:
         return
-    claude_home = os.path.expanduser(os.environ.get("SESS_CLAUDE_HOME", "~/.claude"))
-    for f in glob.glob(os.path.join(claude_home, "sessions", "*.json")):
-        try:
-            with open(f) as stream:
-                r = json.load(stream)
-        except (OSError, ValueError):
-            continue
-        if isinstance(r, dict) and r.get("sessionId") == session_id:
-            yield f, r
+    for profile in profiles if profiles is not None else claude_profiles.configured():
+        for path, row in claude_profiles.records(profile):
+            if row.get("sessionId") == session_id:
+                yield path, {**row, "account": profile.id}
 
 
 def registry_record(session_id):
@@ -135,10 +133,10 @@ def registry_record(session_id):
 
     session_record = skills_api.require().session_record
     holders = []
-    for path, _ in registry_candidates(session_id):
+    for path, row in registry_candidates(session_id):
         rec = session_record(path)
         if rec and rec.get("sessionId") == session_id:
-            holders.append(rec)
+            holders.append({**rec, "account": row["account"]})
     if len(holders) > 1:
         raise DriverError("more than one live process holds this session")
     return holders[0] if holders else None
@@ -255,7 +253,7 @@ class Composer:
 class _Terminal:
     """Run and render a Claude CLI command in a PTY."""
 
-    def __init__(self, cmd, rows=45, cols=140, *, cwd=None):
+    def __init__(self, cmd, rows=45, cols=140, *, cwd=None, env=None):
         if pyte is None:
             raise DriverError("Claude terminal controls require pyte. Run .venv/bin/python -m pip install "
                               "-r requirements.txt and run Simmer with .venv/bin/python.")
@@ -270,7 +268,7 @@ class _Terminal:
             executable = shutil.which(cmd[0])
             if not executable:
                 raise DriverError("Claude terminal controls require the claude CLI")
-            env = dict(os.environ, TERM="xterm-256color")
+            env = dict(env if env is not None else os.environ, TERM="xterm-256color")
             # Avoid Python code between fork and exec. forkpty can deadlock in a worker thread.
             self.process = subprocess.Popen(
                 [executable, *cmd[1:]], stdin=slave, stdout=slave, stderr=slave,
@@ -335,8 +333,8 @@ MAX_ROWS = 5000
 class Attached(_Terminal):
     """Render a `claude attach` PTY and detach on close."""
 
-    def __init__(self, job, rows=45, cols=140):
-        super().__init__(["claude", "attach", job], rows, cols)
+    def __init__(self, job, rows=45, cols=140, *, profile=None):
+        super().__init__(["claude", "attach", job], rows, cols, env=(profile or claude_profiles.get()).env())
 
     def view(self):
         screen = self.screen
@@ -417,6 +415,15 @@ class Attached(_Terminal):
             # A failed renderer must not prevent reaping the attach process.
             pass
         super().close()
+
+
+def _attach(sid, job, **options):
+    profile = claude_profiles.for_session(sid)
+    if profile.id == "b":
+        import actions
+        actions.verify_b_job({"id": job}, profile, sid=sid)
+        options["profile"] = profile
+    return Attached(job, **options)
 
 
 def _check_holder(session_id, job):
@@ -588,9 +595,9 @@ def draft_error(draft):
 def press_enter(session_id, job, allow_busy, ready):
     """Submit what is in Claude's input box. ready(viewers): the last check, with the connection open, that the box holds
     exactly the message; it returns the transcript position. -> (that, when Enter was pressed)"""
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         _check_not_waiting(session_id, job)
-        a = Attached(job)
+        a = _attach(session_id, job)
         a.action = action
         try:
             if not a.pump(10, lambda: a.view()[0] is not None or a.view()[1] or a.unfold()):
@@ -689,6 +696,8 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
     """Paste into the composer and submit. Return the result, pre-Enter cursor and pasted text.
     known: messages sess sent before; replace: the user chose to overwrite what's in the box;
     set_aside(text): keep someone else's draft before it is cleared."""
+    if claude_profiles.transferring(session_id):
+        raise DriverError("Resolve the pending Claude account change before sending.")
     text, dropped_images = split_image_lines(sanitize(text or ""))
     image_paths = list(image_paths) + dropped_images
     if re.search(r"(?:^|\s)@\S+\Z", text):
@@ -700,9 +709,9 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
     # Leave room for soft wraps and Claude's conversation/status chrome.
     estimated_rows = sum(1 + len(line) // 64 for line in text.split("\n"))
     rows = min(65535, max(45, 2 * estimated_rows + 15))
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         _check_not_waiting(session_id, job)
-        a = Attached(job, rows=rows)
+        a = _attach(session_id, job, rows=rows)
         a.action = action
         typed = False
         typed_len = 0
@@ -796,9 +805,9 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
 def key(session_id, job, name):
     if name not in KEYS:
         raise DriverError(f"unknown key {name}")
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         _check_holder(session_id, job)
-        a = Attached(job)
+        a = _attach(session_id, job)
         a.action = action
         try:
             if not a.wait_ready():
@@ -853,7 +862,7 @@ def _interrupt(session_id, job, path, state):
     with state.input_lock:
         if state.action is not None:
             state.action.cancelled.set()
-    a = Attached(job)
+    a = _attach(session_id, job)
     try:
         # A separate attach works even if the cancelled action still owns its PTY.
         # Check the footer and live status: a stale busy registry must not send Esc to the idle picker.
@@ -891,9 +900,9 @@ def _interrupt(session_id, job, path, state):
         a.close()
 
 
-def cancel_typing(job):
+def cancel_typing(job, sid=None):
     """Stop was asked for: abandon a message that is still being typed."""
-    state = _job(job)
+    state = _job(job, sid)
     with state.input_lock:
         if state.action is not None:
             state.action.cancelled.set()
@@ -901,7 +910,7 @@ def cancel_typing(job):
 
 def interrupt(session_id, job, transcript_path, restore_candidates=()):
     """Deliver one priority Esc and share its confirmation with concurrent requests."""
-    state = _job(job)
+    state = _job(job, session_id)
     with state.input_lock:
         flight = state.interrupt
         leader = flight is None
@@ -930,9 +939,9 @@ def confirm_switch(session_id, job, title, wanted, what="model"):
     picked the value in its menu, so confirm it, but only after checking on the rendered screen that this exact
     dialog is open and option 1 ("Yes, switch to <wanted …>") is selected.
     -> the label Claude showed; raises if the screen is anything else."""
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         _check_holder(session_id, job)
-        a = Attached(job)
+        a = _attach(session_id, job)
         a.action = action
         try:
             if not a.wait_ready():
@@ -1031,9 +1040,9 @@ def _waiting(session_id, job):
 
 
 def read_screen_question(session_id, job):
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         _waiting(session_id, job)
-        a = Attached(job, rows=60)
+        a = _attach(session_id, job, rows=60)
         a.action = action
         try:
             if not a.wait_ready() or not a.pump(3, lambda: screen_question(_visible_rows(a)) is not None):
@@ -1046,9 +1055,9 @@ def read_screen_question(session_id, job):
 
 def answer_screen_question(session_id, job, fingerprint, choice):
     """Move to the chosen option, check on screen that exactly it is highlighted, then press Enter."""
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         _waiting(session_id, job)
-        a = Attached(job, rows=60)
+        a = _attach(session_id, job, rows=60)
         a.action = action
         try:
             if not a.wait_ready() or not a.pump(3, lambda: screen_question(_visible_rows(a)) is not None):
@@ -1119,10 +1128,10 @@ def stop_subagent(session_id, job, agent_type, age):
             a.pump(0.6)
         return not focused()
 
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         if _check_holder(session_id, job).get("status") == "waiting":
             raise DriverError("answer the open question first")
-        a = Attached(job, rows=60)
+        a = _attach(session_id, job, rows=60)
         a.action = action
         try:
             if not a.wait_ready():
@@ -1158,7 +1167,11 @@ def stop_subagent(session_id, job, agent_type, age):
             a.close()
 
 
-_TRUST_TITLE = "Accessing workspace:"
+_TRUST_DIALOGS = {
+    "Accessing workspace:": ("Yes, I trust this folder", "Quick safety check:"),
+    "Trust this folder?": ("Yes, I trust this folder", "Files here can run code without asking."),
+    "Trust this repository?": ("Yes, I trust this repository", "Files here can run code without asking."),
+}
 _TRUST_FOOTER = "enter to confirm · esc to cancel"
 
 
@@ -1168,24 +1181,26 @@ def _is_trust_footer(row):
 
 def _workspace_trust_selection(terminal, cwd):
     rows = [r.lstrip() for r in _visible_rows(terminal) if r.strip()]
-    if _TRUST_TITLE not in rows:
+    titles = [i for i, row in enumerate(rows) if row in _TRUST_DIALOGS]
+    if not titles:
         return None
-    title = rows.index(_TRUST_TITLE)
-    if (rows.count(_TRUST_TITLE) != 1 or rows[title + 1:title + 2] != [cwd]
-            or not any(r.startswith("Quick safety check:") for r in rows[title + 2:])
+    title = titles[0]
+    yes, notice = _TRUST_DIALOGS[rows[title]]
+    if (len(titles) != 1 or rows[title + 1:title + 2] != [cwd]
+            or not any(r.startswith(notice) for r in rows[title + 2:])
             or not _is_trust_footer(rows[-1])):
         raise DriverError("Claude's workspace trust dialog doesn't match the expected folder")
     choices = rows[-3:-1]
-    if choices == ["❯ No, exit", "Yes, I trust this folder"]:
+    if choices == ["❯ No, exit", yes]:
         return "exit"
-    if choices == ["No, exit", "❯ Yes, I trust this folder"]:
+    if choices == ["No, exit", "❯ " + yes]:
         return "trust"
     raise DriverError("Couldn't verify the options on Claude's workspace trust dialog")
 
 
-def _workspace_trust_saved(cwd):
+def _workspace_trust_saved(cwd, profile=None):
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    config = os.path.join(os.path.expanduser(config_dir or "~"), ".claude.json")
+    config = profile.config if profile else os.path.join(os.path.expanduser(config_dir or "~"), ".claude.json")
     try:
         with open(config) as stream:
             return json.load(stream)["projects"][cwd]["hasTrustDialogAccepted"] is True
@@ -1196,7 +1211,7 @@ def _workspace_trust_saved(cwd):
 HELPERS = set()     # pids of Claude processes that only answer the trust question: not sessions to show
 
 
-def trust_workspace(path, *, expected=None, empty=False):
+def trust_workspace(path, *, expected=None, empty=False, profile=None):
     """Use Claude's own trust dialog in a prompt-free interactive session."""
     cwd = os.path.realpath(os.path.expanduser(path))
     folder = expected or os.stat(cwd)
@@ -1209,13 +1224,32 @@ def trust_workspace(path, *, expected=None, empty=False):
     if any(unicodedata.category(char) in ("Cc", "Cs") for char in cwd) or cwd[-1].isspace():
         raise DriverError("Claude's workspace path cannot be verified on a single terminal line")
     verify_folder()
-    if _workspace_trust_saved(cwd):
+    if _workspace_trust_saved(cwd, profile):
         return False
     terminal = _Terminal(["claude", "--model", "haiku", "--safe-mode"],
-                         cwd=cwd, cols=max(140, wcswidth(cwd) + 4))
+                         cwd=cwd, cols=max(140, wcswidth(cwd) + 4), env=profile.env() if profile else None)
     HELPERS.add(terminal.process.pid)
     try:
-        if not terminal.pump(15, lambda: any(_is_trust_footer(r) for r in _visible_rows(terminal))):
+        def theme_prompt():
+            rows = _visible_rows(terminal)
+            return (any("Choose the text style that looks best with your terminal" in row for row in rows)
+                    and any(row.strip().startswith("❯ ✔ Auto (match terminal)") for row in rows))
+
+        def trust_prompt():
+            return any(_is_trust_footer(row) for row in _visible_rows(terminal))
+
+        def security_notes():
+            rows = _visible_rows(terminal)
+            return (any(row.strip() == "Security notes:" for row in rows)
+                    and any(row.strip() == "Press Enter to continue" for row in rows)
+                    and any("https://code.claude.com/docs/en/security" in row for row in rows))
+
+        if profile and profile.id == "b":
+            for gate in (theme_prompt, security_notes):
+                terminal.pump(5, lambda: trust_prompt() or gate() or security_notes())
+                if not terminal.closed and gate():
+                    terminal.write(b"\r")
+        if not terminal.pump(15, trust_prompt):
             message = "Claude exited before showing" if terminal.closed else "Timed out waiting for"
             raise DriverError(f"{message} the workspace trust dialog for {cwd}")
         # Claude can redraw and reset the initial selection after probing terminal capabilities.
@@ -1230,7 +1264,7 @@ def trust_workspace(path, *, expected=None, empty=False):
         if terminal.closed or _workspace_trust_selection(terminal, cwd) != "trust":
             raise DriverError("Claude's workspace trust selection changed")
         terminal.write(b"\r")
-        terminal.pump(5, lambda: _workspace_trust_saved(cwd))
+        terminal.pump(5, lambda: _workspace_trust_saved(cwd, profile))
         for _ in range(2):
             if terminal.closed:
                 break
@@ -1240,7 +1274,7 @@ def trust_workspace(path, *, expected=None, empty=False):
             terminal.pump(3)
         if not terminal.closed:
             raise DriverError("Timed out waiting for Claude to exit after the workspace trust dialog")
-        if not _workspace_trust_saved(cwd):
+        if not _workspace_trust_saved(cwd, profile):
             raise DriverError(f"Claude did not save workspace trust for {cwd}")
         return True
     finally:
@@ -1260,9 +1294,9 @@ def cancel_workspace_move(sid, job, cwd):
         return (rows[start + 1:start + 2] == [cwd]
                 and any(r.startswith("This session hasn't worked here before.") for r in rows[start + 2:]))
 
-    with _terminal_action(job) as action:
+    with _terminal_action(job, sid) as action:
         holder = _check_holder(sid, job)
-        a = Attached(job, cols=max(140, wcswidth(cwd) + 4))
+        a = _attach(sid, job, cols=max(140, wcswidth(cwd) + 4))
         a.action = action
         try:
             if not a.wait_ready() or a.closed or not verified(a):
@@ -1362,9 +1396,9 @@ def rewind_last(session_id, job, expected_text, *, require_idle=False, image_cou
         prefix = shown[:-len(text)]
         return composer.matches(" ".join(prefix.split()) + " " + expected_text)
 
-    with _terminal_action(job) as action:
+    with _terminal_action(job, session_id) as action:
         _check_not_waiting(session_id, job)
-        a = Attached(job, rows=rows)
+        a = _attach(session_id, job, rows=rows)
         a.action = action
         touched = False
         try:
@@ -1473,6 +1507,12 @@ def transcript_end(path):
         except FileNotFoundError:
             pass
     return None
+
+
+def validate_profile_input(profile, text):
+    first = next(iter(text.split(maxsplit=1)), "").lower()
+    if profile.id == "b" and first in ("/rc", "/remote-control", "/remote", "/login", "/logout", "/teleport"):
+        raise ValueError(f"{first} is unavailable for Claude B in Simmer.")
 
 
 def slash_command(text):
@@ -1598,3 +1638,32 @@ def delivered(transcript_path, offset, text, image_paths, timeout=10, *, command
             return "picker"
         time.sleep(max(0, min(0.5, end - time.monotonic())))
     return ""
+
+
+def permission_footer(rows):
+    """Only trust a mode indicator below the composer, never text in the conversation."""
+    bottom = max((i for i, row in enumerate(rows) if row.startswith("─" * 8)), default=-1)
+    if bottom >= 0:
+        for row in rows[bottom + 1:]:
+            text = row.strip().lstrip("⏸⏵▶︎️ ").casefold()
+            for label, mode in (("bypass permissions", "bypassPermissions"), ("accept edits", "acceptEdits"),
+                                ("plan mode", "plan"), ("auto mode", "auto"), ("manual mode", "default")):
+                if text.startswith(label + " on"):
+                    return mode
+    return None
+
+
+def permission_mode(sid, job, pid):
+    with _terminal_action(job, sid) as action:
+        if _check_holder(sid, job)["pid"] != pid:
+            raise DriverError("Claude restarted while checking permissions.")
+        terminal = _attach(sid, job)
+        terminal.action = action
+        try:
+            def mode():
+                return permission_footer(_visible_rows(terminal)) if terminal.view()[0] else None
+            terminal.pump(5, mode)
+            terminal.pump(0.25)
+            return mode()
+        finally:
+            terminal.close()

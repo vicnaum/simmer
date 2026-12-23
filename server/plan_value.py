@@ -1,7 +1,8 @@
-"""What usage costs this user: the price of their Claude plan against the API price of one full week of use.
+"""What usage costs this user: the price of their Claude plan against the API price of one full week of use,
+measured for each Claude account on its own (a second account can have another plan).
 
 Until a full weekly limit period has been measured, and for logins or plans without a known price, there is no
-value and sess shows API prices."""
+value and Simmer shows API prices."""
 import json
 import os
 import subprocess
@@ -9,6 +10,7 @@ import threading
 import time
 
 import actions
+import claude_profiles
 
 PATH = os.path.join(actions.SESS, "plan-value.json")
 MONTHLY = {"pro": 20, "max_5x": 100, "max_20x": 200}   # US dollars, by planTier (or subscriptionType for Pro)
@@ -25,8 +27,10 @@ def week_price(auth):
     return price * 12 * 7 / 365.25 if price else None
 
 
-def read_login():
-    r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=30)
+def read_login(account="a"):
+    profile = claude_profiles.get(account)
+    r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=30,
+                       env=profile.env(launching=False))
     return json.loads(r.stdout)
 
 
@@ -39,8 +43,11 @@ def measure(period, week):
 
 
 class PlanValue:
-    def __init__(self, ledger, login=read_login, path=None):
-        self.ledger, self.login, self.path = ledger, login, path or PATH
+    def __init__(self, ledger, login=read_login, path=None, account="a"):
+        self.ledger, self.account = ledger, account
+        self.login = (lambda: read_login(account)) if login is read_login else login
+        self.path = path or (PATH if account == "a" else os.path.join(actions.SESS, f"plan-value-{account}.json"))
+        self.provider = "claude" if account == "a" else f"claude-{account}"
         self.lock = threading.Lock()
         self.next = 0
         try:
@@ -62,9 +69,9 @@ class PlanValue:
         try:
             week = week_price(self.login())
             # A plan without a price has no value. A finished week that can't be measured keeps the last one.
-            value = measure(self.ledger.read_finished_period("claude"), week) if week else None
+            value = measure(self.ledger.read_finished_period(self.provider), week) if week else None
         except Exception as e:      # no Claude, no ledger yet, unreadable answer: keep what is known
-            print(f"sess: plan value not refreshed: {e}", flush=True)
+            print(f"plan value ({self.account}) not refreshed: {e}", flush=True)
             return
         with self.lock:
             if week and value is None:

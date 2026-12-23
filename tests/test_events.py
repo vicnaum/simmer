@@ -1,4 +1,6 @@
 """Loopback HTTP tests with fake sessions and isolated files."""
+import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
+
 import http.client
 import json
 from pathlib import Path
@@ -107,6 +109,19 @@ class StreamTest(unittest.TestCase):
         a.close()
         b.close()
         self.wait_idle()
+
+    def test_account_and_both_windows_reach_react(self):
+        self.row["account"] = "b"
+        self.data["usage"] = {"claude": {"week": 75}, "claude-b": {"week": 30, "five_hour": 42, "five_resets": 99}}
+        snapshot = events.normalize(self.data)
+        self.assertEqual(snapshot["sessions"]["branch"]["account"], "b")
+        self.assertEqual(snapshot["usage"], self.data["usage"])
+
+    def test_the_auto_slim_setting_reaches_react_and_patches(self):
+        self.assertIs(events.normalize(self.data)["auto_slim"], True)
+        before = events.normalize(self.data)
+        self.data["auto_slim"] = False
+        self.assertEqual(events.changes(before, events.normalize(self.data)), {"auto_slim": False})
 
     def test_idle_and_removal(self):
         self.data["usage"] = {"claude": {"week": 10, "pace": 1}}

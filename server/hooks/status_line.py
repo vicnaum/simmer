@@ -1,6 +1,8 @@
 """Claude Code status line for sessions started by sess.
 
-Saves what sess shows (context, model, plan limits), then prints the user's own status line, if they have one."""
+Saves what Simmer shows (context, model, plan limits), then prints the user's own status line, if they have one.
+Sessions of the second Claude account run it with the argument "b": their snapshots are marked as that account's, and
+the user's own status line comes from that account's Claude folder."""
 import json
 import os
 import re
@@ -10,6 +12,9 @@ import time
 
 CLAUDE_HOME = os.path.expanduser(os.environ.get("SESS_CLAUDE_HOME", "~/.claude"))
 SESS_DIR = os.path.expanduser(os.environ.get("SESS_DIR") or os.path.join(CLAUDE_HOME, "sess"))
+
+
+ACCOUNT = "b" if sys.argv[1:] == ["b"] else None
 
 
 def save(data):
@@ -24,15 +29,17 @@ def save(data):
         json.dump({"sid": sid, "model": part("model").get("display_name"), "model_id": part("model").get("id"),
                    "effort": part("effort").get("level"), "used": part("context_window").get("total_input_tokens"),
                    "size": part("context_window").get("context_window_size"),
-                   "rate_limits": data.get("rate_limits"), "ts": time.time()}, f)
-    os.replace(temp, os.path.join(folder, sid + ".json"))
+                   "rate_limits": data.get("rate_limits"), "ts": time.time(),
+                   **({"account": ACCOUNT} if ACCOUNT else {})}, f)
+    os.replace(temp, os.path.join(folder, (f"{ACCOUNT}-" if ACCOUNT else "") + sid + ".json"))
 
 
 def own_command(data):
     """The status line Claude Code would have used: project settings win over the user's."""
     project = (data.get("workspace") or {}).get("project_dir") or data.get("cwd")
     files = [os.path.join(project, ".claude", name) for name in ("settings.local.json", "settings.json")] if project else []
-    for path in files + [os.path.join(CLAUDE_HOME, "settings.json")]:
+    home = os.environ.get("CLAUDE_CONFIG_DIR") if ACCOUNT else None
+    for path in files + [os.path.join(home or CLAUDE_HOME, "settings.json")]:
         try:
             with open(path) as f:
                 line = json.load(f).get("statusLine")

@@ -5,11 +5,12 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
 } from 'react'
 import { useStore, preferences, needs } from './store'
 import { now } from './format'
-import { perform, notice } from './actions'
+import { failure, perform, notice, post } from './actions'
 import { configure } from './Settings'
 import { startEditing } from './EditMode'
 import {
@@ -26,6 +27,7 @@ import {
   toggleSessionFold,
   rename,
   terminal,
+  canOpenTerminal,
   command,
   hasMove,
   canHold,
@@ -109,6 +111,24 @@ export function MoreActions({ s }: { s: Session }) {
     </button>
   )
 }
+export function continueRestriction(s: Session, _waiting: boolean, busy: boolean) {
+  // Running work never blocks Continue: the dialog lists it and offers "Stop it and continue".
+  if (s.running && s.kind !== 'bg' || (s.holders || 0) > 1) return 'Close the terminal or other session holder first.'
+  if (busy) return 'Finish the pending action first.'
+  return ''
+}
+
+/** What "Stop it and continue" would stop: a turn, background work, a waiting dialog, unsent messages. */
+export function continueWork(s: Session, waiting: boolean) {
+  const unsent = (s.outbox || []).filter((m) => !['delivered', 'handed', 'cancelled'].includes(m.state)).length
+  return [
+    (s.in_flight || (s.running && !['idle', 'shell'].includes(s.status))) && 'the current turn',
+    s.pending?.length ? 'background work (' + s.pending.join(', ') + ')' : s.running && s.status === 'shell' && 'background commands',
+    waiting && 'a waiting dialog',
+    unsent && (unsent === 1 ? '1 unsent message' : unsent + ' unsent messages'),
+  ].filter((x): x is string => !!x)
+}
+
 export function Context() {
   const ctx = useStore((st) => st.context)
   const s = useStore((st) => (ctx?.session ? st.data?.sessions[ctx.session] : undefined))
@@ -119,6 +139,24 @@ export function Context() {
   const plan = useStore((st) => (s ? st.conversations[s.sid]?.activity?.plan : undefined))
   const busy = useStore((st) => s ? st.busy['life:' + s.key] ||
     st.busy['archive:' + s.key] || st.busy['archive-check:' + s.key] : false)
+  const waiting = useStore((st) => !!s && !!st.data && needs(s, st.data))
+  const pending = useStore((st) => !!s && !!(st.picker[s.sid] || st.busy['resume:' + s.sid] || st.busy['continue-account:' + s.key]))
+  const account = s?.account || 'a'
+  const destination = account === 'a' ? 'B' : 'A'
+  const checkSid = s?.cli === 'claude' ? s.sid : ''
+  const [check, setCheck] = useState<{ sid: string; account: string; reason?: string }>()
+  const restriction = s && (continueRestriction(s, waiting, !!busy || sending || pending)
+    || (check?.sid === s.sid && check.account === account ? check.reason : 'Checking Claude ' + destination + '…'))
+  useEffect(() => {
+    setCheck(undefined)
+    if (!checkSid) return
+    let active = true
+    post<{ reason?: string }>('continue-status', { account, sid: checkSid }).then(
+      ({ reason }) => { if (active) setCheck({ sid: checkSid, account, reason }) },
+      (e) => { if (active) setCheck({ sid: checkSid, account, reason: failure(e) }) },
+    )
+    return () => { active = false }
+  }, [checkSid, account])
   const ref = useRef<HTMLDivElement>(null)
   const close = () => useStore.setState({ context: undefined })
   useLayoutEffect(() => {
@@ -240,13 +278,25 @@ export function Context() {
               open(s)
               useStore.setState({ slim: s.sid })
             }, '', false, 'Make a smaller fork and resume it in the background')}
+          {s.cli === 'claude' &&
+            action('Continue on ' + destination + '…', () => {
+              open(s)
+              panel({ kind: 'continue-account', key: s.key, target: s.sid, account })
+            }, '', !!restriction, restriction || 'Choose how much conversation to carry over to Claude ' + destination)}
+          {s.cli === 'claude' &&
+            action('Restart with…', () => panel({ kind: 'restart', key: s.key, target: s.sid }), '',
+              !s.job || (s.running && s.kind !== 'bg') || !!busy || sending || (s.holders || 0) > 1,
+              !s.job || (s.running && s.kind !== 'bg') ? 'Requires a Claude background job'
+                : (s.holders || 0) > 1 ? 'Multiple processes hold this session'
+                : busy || sending ? 'Wait for the current action to finish'
+                : 'Restart this session with a different permission mode')}
           {plan &&
             action('Show plan', () => {
               open(s)
               useStore.setState((st) => ({ planShown: { ...st.planShown, [s.sid]: plan.born ?? plan.mtime } }))
             }, '', false, "Show the plan Claude wrote for review, also after it was started or hidden")}
-          {action('Open in terminal', () => terminal(s), '', !command(s),
-            command(s) ? 'Open this conversation in a separate terminal window' : 'This Claude session has no background job to attach to')}
+          {action('Open in terminal', () => terminal(s), '', !canOpenTerminal(s),
+            canOpenTerminal(s) ? 'Open this conversation in a separate terminal window' : 'This Claude session has no background job to attach to')}
           {command(s) && copy('Copy command', command(s), command(s))}
           {s.card && action('Park notes', () => parkNotes(s), '', false, 'Read the notes saved when this session was parked')}
           {s.cli === 'codex' && s.daybreak_availability === 'available' &&
@@ -270,7 +320,7 @@ export function Context() {
             : parent && action(s.role === 'worker' ? 'Show as its own session' : 'Show under "' + parent.title + '"',
                 () => relation(s), '', false, 'Change where this worker appears in the sidebar')}
           {copy('Copy session id', s.sid.replace(/^codex:/, ''))}
-          {s.cli !== 'codex' && !command(s) &&
+          {s.account !== 'b' && !canOpenTerminal(s) &&
             copy('Copy resume command', "cd '" + s.cwd.replaceAll("'", "'\\''") + "' && claude -r " + s.sid)}
           <div className="msep" />
           {action(s.state === 'done' ? 'Unarchive session' : 'Archive session', () => askArchive(s), '', busy,

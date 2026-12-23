@@ -7,7 +7,7 @@ import { useClock } from './common'
 import {
   archive,
   askArchive,
-  command,
+  canOpenTerminal,
   terminal,
   canHold,
   closeSession,
@@ -18,6 +18,8 @@ import {
   relocate,
 } from './controls'
 import { Stick } from './Row'
+import { Slim } from './Slim'
+import { Restart } from './Restart'
 import { ForkForTask } from './Fork'
 import type { Session } from './types'
 export function DockButtons({ s }: { s: Session }) {
@@ -45,8 +47,8 @@ export function DockButtons({ s }: { s: Session }) {
         </button>
       )}
       <button
-        data-tip={command(s) ? 'Open this conversation in a separate terminal window' : 'This Claude session has no background job to attach to'}
-        disabled={!command(s) || busy['terminal:' + key]}
+        data-tip={canOpenTerminal(s) ? 'Open this conversation in a separate terminal window' : 'This Claude session has no background job to attach to'}
+        disabled={!canOpenTerminal(s) || busy['terminal:' + key]}
         onClick={() => terminal(s)}
       >
         {busy['terminal:' + key] ? 'Opening…' : 'Open in terminal'}
@@ -176,7 +178,7 @@ export function DockPanel({ s, leading = false }: { s: Session; leading?: boolea
     return <Lifecycle key={state.kind} s={s} move={state.kind === 'move'} />
   return null
 }
-function MoveProject({ s, target, busy }: { s: Session; target?: string; busy: boolean }) {
+function MoveProject({ s, target, busy, standalone }: { s: Session; standalone?: boolean; target?: string; busy: boolean }) {
   const [filter, set] = useState('')
   const [selected, choose] = useState(target || '')
   const [folder, type] = useState('')
@@ -192,7 +194,7 @@ function MoveProject({ s, target, busy }: { s: Session; target?: string; busy: b
     <form
       onSubmit={(e) => {
         e.preventDefault()
-        if (!disabled) void relocate(s, cwd)
+        if (!disabled) void relocate(s, cwd, standalone)
       }}
     >
       <h2 id="move-project-title">Move to project</h2>
@@ -286,8 +288,8 @@ function Warm({ s, cold, busy }: { s: Session; cold: boolean; busy: boolean }) {
         <h2>Wake it to keep warm</h2>
         <p>Send a message to warm the cache. Simmer will then keep this session warm until you unstick it.</p>
         <p>
-          About {usd(price * 32)} per day at this context size. A ping reads the cached context at the
-          cache-read price about every 45 minutes. Your first message may cost about {usd(s.cost.turn_cold)}{' '}
+          About {usd(price * 32, s.account)} per day at this context size. A ping reads the cached context at the
+          cache-read price about every 45 minutes. Your first message may cost about {usd(s.cost.turn_cold, s.account)}{' '}
           to wake the cache.
         </p>
         <div className="row">
@@ -335,13 +337,13 @@ function Warm({ s, cold, busy }: { s: Session; cold: boolean; busy: boolean }) {
           : !(until > time)
             ? 'Choose a future time.'
             : '≈' +
-              usd(price * pings) +
+              usd(price * pings, s.account) +
               ' for ' +
               pings +
               (pings === 1 ? ' ping at ' : ' pings at ') +
-              usd(price) +
+              usd(price, s.account) +
               ' each · ≈' +
-              usd(s.cost.turn_cold) +
+              usd(s.cost.turn_cold, s.account) +
               ' for one cold wake. Pings are about 45 minutes apart while eligible.'}
       </p>
       <div className="row">
@@ -380,11 +382,20 @@ export function Modal() {
     <dialog
       ref={ref}
       id={state.kind}
-      aria-labelledby={state.kind === 'move-project' ? 'move-project-title' : state.kind === 'fork' ? 'fork-title' : undefined}
-      className={'keep-warm-dialog ' + (state.kind === 'move-project' ? 'move-project-dialog' : state.kind === 'fork' ? 'fork-wide' : '')}
+      aria-labelledby={state.kind === 'continue-account' ? 'continue-title' : state.kind === 'restart' ? 'restart-title' : state.kind === 'move-project' ? 'move-project-title' : state.kind === 'fork' ? 'fork-title' : undefined}
+      className={'keep-warm-dialog ' + (state.kind === 'move-project' ? 'move-project-dialog' : state.kind === 'fork' || state.kind === 'continue-account' ? 'fork-wide' : '')}
       onCancel={(e) => (busy ? e.preventDefault() : panel())}
     >
-      {state.kind === 'notes' ? (
+      {state.kind === 'continue-account' ? (
+        state.target !== s.sid || state.account !== (s.account || 'a') ? (
+          <button disabled={busy} onClick={() => panel()}>{busy ? 'Continuing…' : 'Session changed. Close'}</button>
+        ) : (
+          <Slim key={s.sid} s={s} destination={state.account === 'a' ? 'b' : 'a'} blocked={busy}
+            close={() => { if (useStore.getState().panel === state) panel() }} />
+        )
+      ) : state.kind === 'restart' ? (
+        <Restart key={state.target} s={s} busy={busy} />
+      ) : state.kind === 'notes' ? (
         <>
           <pre>{state.target}</pre>
           <button data-tip="Return to the conversation (Esc)" onClick={() => panel()}>Close</button>
@@ -392,12 +403,12 @@ export function Modal() {
       ) : state.kind === 'fork' ? (
         <ForkForTask s={s} />
       ) : state.kind === 'move-project' ? (
-        <MoveProject s={s} target={state.target} busy={busy} />
+        <MoveProject standalone={state.detach} s={s} target={state.target} busy={busy} />
       ) : (
         <Warm s={s} cold={state.kind === 'stick'} busy={busy} />
       )}
       {msg && <p role="alert">{msg}</p>}
-      {trust && (
+      {trust && state.kind !== 'continue-account' && (
         <button
           data-tip="Approve access to this workspace for Claude"
           onClick={() =>

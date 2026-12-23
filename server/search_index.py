@@ -17,6 +17,7 @@ import time
 import unicodedata
 from urllib.parse import quote
 
+import claude_profiles
 import transcript
 
 SESSION_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -100,15 +101,17 @@ def reader(path):
     return conn
 
 
-def _discover(claude, codex):
+def _discover(claude, codex, *, extra=()):
     files = {}
-    paths = [(claude / "projects", "*/*.jsonl", False),
+    paths = [(home / "projects", "*/*.jsonl", False) for home in (claude, *extra)
+             if home == claude or not (home / "projects").is_symlink()] + [
              (codex / "sessions", "**/rollout-*.jsonl*", True),
              (codex / "archived_sessions", "**/rollout-*.jsonl*", True)]
     for root, pattern, is_codex in paths:
         for path in root.glob(pattern):
             match = ROLLOUT.fullmatch(path.name) if is_codex else re.fullmatch(SESSION_ID, path.stem)
-            if not match or path.is_symlink():
+            if not match or path.is_symlink() or (not is_codex and root.parent in extra
+                                                  and not path.resolve().is_relative_to(root)):
                 continue
             sid = "codex:" + match[1] if is_codex else path.stem
             try:
@@ -285,7 +288,7 @@ def _update_file(conn, path, sid, branch, newest, st, hidden):
 
 
 def _update(path, claude, codex, sess):
-    files = _discover(claude, codex)
+    files = _discover(claude, codex, extra=tuple(p.home for p in claude_profiles.configured(home=claude, state=sess)[1:]))
     ids, facts, excluded = _topology(files, sess)
     with closing(sqlite3.connect(path, timeout=5)) as conn:
         conn.row_factory = sqlite3.Row

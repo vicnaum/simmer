@@ -196,6 +196,8 @@ def install():
         target = os.path.join(MOD, os.path.relpath(folder, os.path.join(HERE, "mod")))
         os.makedirs(target, exist_ok=True)
         for name in names:
+            if name.startswith("."):
+                continue        # Finder's .DS_Store is binary and stopped the server from starting
             with open(os.path.join(folder, name), encoding="utf-8") as f:
                 text = f.read().replace("'__SESS_SOCKET__'", json.dumps(SOCKET))
             path = os.path.join(target, name)

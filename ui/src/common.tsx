@@ -32,6 +32,13 @@ export function Elapsed({ started, ended }: { started?: number; ended?: number }
     </time>
   )
 }
+export function AccountPill({ s }: { s: Session }) {
+  if (s.account === 'a' && s.account_history?.length)
+    return <span className="tag tag-account" aria-label="Claude account A" data-tip="Claude account A">A</span>
+  return s.account === 'b' ? (
+    <span className="tag tag-account" aria-label="Claude account B" data-tip="Claude account B">B</span>
+  ) : null
+}
 export function AgentPill({ s }: { s: Session }) {
   if (s.agent)
     return (

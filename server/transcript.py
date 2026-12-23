@@ -51,6 +51,15 @@ PEER_SUFFIX = re.compile(r"\n*This came from another Claude session.*$", re.S)
 PASTE_WRAPPER = re.compile(r'<pasted_content id="([^"]+)">(.*?)</pasted_content id="\1">', re.S)
 
 
+SLIM_NOTE = re.compile(r"\A\[sess slim\] You were slimmed by (.{1,80}?) \((\d+)k → ~?(\d+)k\)")
+
+
+def slim_note(text):
+    """sess's message to a copy an agent slimmed (agent_slim.message) shows as a quiet divider."""
+    m = SLIM_NOTE.match(text or "")
+    return f"slimmed by {m.group(1)} · {m.group(2)}k → {m.group(3)}k" if m else None
+
+
 def _cut(s, n):
     s = s or ""
     return s if len(s) <= n else s[:n] + f"\n… [{len(s) - n:,} more characters]"
@@ -363,6 +372,8 @@ def rows_from_record(r, pos, *, sidechain=False):
             return []
         if text.startswith("[Request interrupted"):
             return [{**base, "k": "notify", "summary": "interrupted", "status": ""}]
+        if note := slim_note(text):
+            return [{**base, "k": "step", "text": note}]
         images = []
         if isinstance(content, list):
             for i, b in enumerate(content):
