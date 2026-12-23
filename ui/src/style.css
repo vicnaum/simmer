@@ -748,6 +748,9 @@ button.archgroup { border-top: 1px solid var(--line); }
 .setup-mark { color: var(--mute); font-weight: 600; text-align: center; }
 .setup-mark.ok { color: var(--ok); }
 .setup-fix { margin-top: 4px; }
+.setup-tool > div { min-width: 0; }
+.setup-second { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.setup-second input { flex: 1; min-width: 220px; }
 .setup-command { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .setup-command code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
 .setup-check { display: flex; align-items: center; gap: 12px; margin-top: 14px; }

@@ -15,6 +15,9 @@ A free Mac app for Claude Code and Codex.</p>
 - **Every subagent within reach.** See what each one is doing, write to it, or stop just that one.
 - **Slim down long conversations.** Cut out old tool output, or plan with the agent what to keep, and go on in a smaller
   copy. The original stays untouched.
+- **Two Claude accounts, if you have them.** Add a second Claude login in Settings, pick the account for each new
+  session, see both plans' usage, and continue a session on the other account
+  ([how](docs/second-account.md)).
 - **The hot pot keeps your cache warm.** 🍲 After an hour without a message, Claude Code has to read a long conversation
   again at full price. Switch on the pot, and small pings keep it warm until you're back.
 

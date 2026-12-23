@@ -51,6 +51,122 @@ function Command({ text }: { text: string }) {
   )
 }
 
+type SecondStatus = {
+  folder: string | null
+  home?: string
+  shared?: boolean
+  logged_in?: boolean
+  problem?: string | null
+  error?: string
+}
+
+/** An optional second Claude login (for example work and personal), in a Claude folder of its own. */
+export function SecondAccount() {
+  const [status, set] = useState<SecondStatus>()
+  const [folder, type] = useState('')
+  const [busy, work] = useState(false)
+  const [error, fail] = useState('')
+  const load = useCallback(async () => {
+    work(true)
+    fail('')
+    try {
+      const next = await get<SecondStatus>('/api/second-account')
+      set(next)
+      type((old) => old || next.folder || '')
+    } catch (e) {
+      fail(failure(e))
+    } finally {
+      work(false)
+    }
+  }, [])
+  useEffect(() => void load(), [load])
+  async function use(value: string) {
+    work(true)
+    fail('')
+    try {
+      const next = await post<SecondStatus>('second-account', { folder: value })
+      set(next)
+      type(next.folder || '')
+      useStore.setState({})
+    } catch (e) {
+      fail(failure(e))
+    } finally {
+      work(false)
+    }
+  }
+  const home = status?.home || status?.folder || folder || '<folder>'
+  const changed = folder.trim() !== (status?.folder || '')
+  return (
+    <>
+      <h3>Second Claude account</h3>
+      <p className="small">
+        Optional: a second Claude subscription next to your usual one, for example for work. It keeps its login in a
+        folder of its own. New sessions then let you choose the account, the sidebar shows both accounts’ plan usage,
+        and a session can continue on the other account. A new, empty folder shares your conversations with the first
+        account; a folder that already has its own sessions is used as it is.
+      </p>
+      <div className="setup-second">
+        <input
+          type="text"
+          value={folder}
+          placeholder="~/.claude-work"
+          aria-label="Folder for the second Claude account"
+          onChange={(e) => type(e.target.value)}
+        />
+        <button
+          type="button"
+          disabled={busy || !folder.trim() || !changed}
+          data-tip="Use this folder for the second Claude account (made if it doesn’t exist)"
+          onClick={() => void use(folder)}
+        >
+          {busy && changed ? 'Saving…' : 'Use this folder'}
+        </button>
+        {status?.folder && (
+          <button
+            type="button"
+            disabled={busy}
+            data-tip="Stop using a second account. Its folder and login stay where they are."
+            onClick={() => void use('')}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+      {status?.folder && (
+        <div className="setup-tool">
+          <span className={'setup-mark' + (status.logged_in && !status.problem ? ' ok' : '')} aria-hidden="true">
+            {busy ? '…' : status.logged_in && !status.problem ? '✓' : '–'}
+          </span>
+          <div>
+            <b>Claude B</b>{' '}
+            <span className="small">
+              {busy
+                ? 'Checking…'
+                : status.error || (status.logged_in ? status.problem || 'ready' : 'not logged in')}
+              {!busy && !status.error && (status.shared ? ' · shares conversations with your first account'
+                : ' · keeps its own conversations')}
+            </span>
+            {!busy && !status.error && !status.logged_in && (
+              <div className="setup-fix">
+                <span className="small">Log in with the second account: run in Terminal, then Check again:</span>
+                <Command text={'CLAUDE_CONFIG_DIR=' + home + ' claude auth login'} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {status?.folder && (
+        <div className="setup-check">
+          <button type="button" disabled={busy} data-tip="Check the second account’s login again" onClick={load}>
+            {busy ? 'Checking…' : 'Check again'}
+          </button>
+        </div>
+      )}
+      {error && <div className="new-error">{error}</div>}
+    </>
+  )
+}
+
 /** Live switch: agent sessions slim themselves when their context is nearly full. */
 export function SlimSetting() {
   const on = useStore((st) => st.data?.auto_slim !== false)
@@ -223,6 +339,7 @@ export function Setup() {
         {error && <span className="new-error">{error}</span>}
       </div>
       {!first && <SlimSetting />}
+      {!first && <SecondAccount />}
     </div>
   )
 }

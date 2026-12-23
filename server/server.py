@@ -53,6 +53,7 @@ import first_start
 import outbox
 import plan_value
 import search_index
+import second_account
 import skills_api
 import slim
 import agent_slim
@@ -6323,6 +6324,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, distill_status(sid, quote=q.get("quote") == "1"))
             if u.path == "/api/setup":
                 return self.send(200, first_start.status())
+            if u.path == "/api/second-account":
+                return self.send(200, second_account.status())
             if u.path == "/api/screen-question":
                 return self.send(200, api_screen_question(sid))
             if u.path == "/api/send-progress":
@@ -6475,6 +6478,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_new(body))
             if u.path == "/api/setup":
                 return self.send(200, first_start.save(body))
+            if u.path == "/api/second-account":
+                return self.send(200, second_account.choose(body.get("folder")))
             if u.path == "/api/keepalive":
                 return self.send(200, api_keepalive(body))
             if u.path == "/api/draft-uploads":
