@@ -58,20 +58,38 @@ function ChatFrame({
   footer?: ReactNode
   children: ReactNode
 }) {
-  const [zoom, setZoom] = useState('')
+  // The open picture and its neighbours, so the arrow keys can step through them.
+  const [gallery, setGallery] = useState<{ list: string[]; at: number }>()
+  const zoom = gallery ? gallery.list[gallery.at] : ''
+  const open = (img: HTMLImageElement) => {
+    const scope = img.closest('.conv') ? box.current : document
+    const all = Array.from(scope?.querySelectorAll<HTMLImageElement>(
+      img.closest('.conv') ? 'img' : 'img[data-act="zoom"]') ?? [])
+      .filter((x) => !x.closest('#lightbox, button') && x.src)
+      .map((x) => x.src)
+    const list = all.filter((src, i) => src !== all[i - 1])
+    const at = list.indexOf(img.src)
+    setGallery(at < 0 ? { list: [img.src], at: 0 } : { list, at })
+  }
   useEffect(() => {
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setZoom('')
+    const keys = (e: KeyboardEvent) => {
+      if (!document.getElementById('lightbox')) return
+      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key]
+      if (e.key === 'Escape') setGallery(undefined)
+      else if (step) setGallery((g) => g && { ...g, at: Math.min(g.list.length - 1, Math.max(0, g.at + step)) })
+      else return
+      e.preventDefault()
+      e.stopPropagation()
     }
     // Pictures outside the conversation (your message bubbles, the input box's attachments) open large too.
     const click = (e: MouseEvent) => {
       const img = (e.target as HTMLElement).closest?.('img[data-act="zoom"]') as HTMLImageElement | null
-      if (img && !img.closest('#lightbox, .conv')) setZoom(img.src)
+      if (img && !img.closest('#lightbox, .conv')) open(img)
     }
-    window.addEventListener('keydown', escape)
+    window.addEventListener('keydown', keys, true)
     document.addEventListener('click', click)
     return () => {
-      window.removeEventListener('keydown', escape)
+      window.removeEventListener('keydown', keys, true)
       document.removeEventListener('click', click)
     }
   }, [])
@@ -83,7 +101,7 @@ function ChatFrame({
         onClick={(e) => {
           const target = e.target as HTMLElement
           if (target.closest('.fpath')) e.preventDefault()
-          if (target instanceof HTMLImageElement) setZoom(target.src)
+          if (target instanceof HTMLImageElement) open(target)
           if (target instanceof HTMLButtonElement && target.matches('.copy-code')) void copy(target)
         }}
       >
@@ -97,8 +115,14 @@ function ChatFrame({
         <Edge side="right" />
       </div>
       {zoom && (
-        <div id="lightbox" onClick={() => setZoom('')}>
+        // Only a click beside the picture closes it: a click on it lets macOS select its text.
+        <div id="lightbox" onClick={(e) => e.target === e.currentTarget && setGallery(undefined)}>
           <img alt="image" src={zoom} />
+          {gallery && gallery.list.length > 1 && (
+            <span className="lightbox-count">
+              {gallery.at + 1} / {gallery.list.length}
+            </span>
+          )}
         </div>
       )}
     </div>
