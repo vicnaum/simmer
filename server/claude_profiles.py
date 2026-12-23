@@ -114,6 +114,16 @@ def configured(*, home=None, state=None):
     return a, b
 
 
+def mirrors_settings(state=None):
+    """Whether the second account's settings.json follows the first one's. Simmer turns it off for a folder that
+    already had settings of its own when it was chosen: those are never replaced."""
+    try:
+        settings = json.loads((Path(state or state_home()) / "settings.json").read_text())
+    except (OSError, ValueError):
+        return True
+    return not isinstance(settings, dict) or settings.get("claude_profile_b_mirror") is not False
+
+
 def get(account="a"):
     if account == "a":
         return Profile("a", default_home())

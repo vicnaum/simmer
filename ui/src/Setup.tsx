@@ -3,6 +3,7 @@ import { useStore } from './store'
 import { Menu } from './common'
 import { get } from './stream'
 import { failure, post } from './actions'
+import { shellPath } from './format'
 
 type Tool = { found: boolean; version?: string; logged_in?: boolean }
 type Status = {
@@ -58,6 +59,7 @@ type SecondStatus = {
   logged_in?: boolean
   problem?: string | null
   error?: string
+  own_settings?: boolean
 }
 
 /** An optional second Claude login (for example work and personal), in a Claude folder of its own. */
@@ -66,11 +68,14 @@ export function SecondAccount() {
   const [folder, type] = useState('')
   const [busy, work] = useState(false)
   const [error, fail] = useState('')
-  const load = useCallback(async () => {
+  const load = useCallback(async (retry = false) => {
     work(true)
     fail('')
     try {
-      const next = await get<SecondStatus>('/api/second-account')
+      // Check again also retries what an open session of the account held up (turning Remote Control off).
+      const next = retry
+        ? await post<SecondStatus>('second-account', { check: true })
+        : await get<SecondStatus>('/api/second-account')
       set(next)
       type((old) => old || next.folder || '')
     } catch (e) {
@@ -103,7 +108,9 @@ export function SecondAccount() {
         Optional: a second Claude subscription next to your usual one, for example for work. It keeps its login in a
         folder of its own. New sessions then let you choose the account, the sidebar shows both accounts’ plan usage,
         and a session can continue on the other account. A new, empty folder shares your conversations with the first
-        account; a folder that already has its own sessions is used as it is.
+        account; a folder that already has its own sessions is used as it is. A folder without its own settings.json
+        follows your first account’s settings; one with its own keeps them. Either way Simmer turns Remote Control and
+        Claude’s non-essential network traffic off for this account.
       </p>
       <div className="setup-second">
         <input
@@ -145,11 +152,12 @@ export function SecondAccount() {
                 : status.error || (status.logged_in ? status.problem || 'ready' : 'not logged in')}
               {!busy && !status.error && (status.shared ? ' · shares conversations with your first account'
                 : ' · keeps its own conversations')}
+              {!busy && !status.error && (status.own_settings ? ' · keeps its own settings' : ' · settings follow your first account')}
             </span>
             {!busy && !status.error && !status.logged_in && (
               <div className="setup-fix">
                 <span className="small">Log in with the second account: run in Terminal, then Check again:</span>
-                <Command text={'CLAUDE_CONFIG_DIR=' + home + ' claude auth login'} />
+                <Command text={'CLAUDE_CONFIG_DIR=' + shellPath(home) + ' claude auth login'} />
               </div>
             )}
           </div>
@@ -157,7 +165,7 @@ export function SecondAccount() {
       )}
       {status?.folder && (
         <div className="setup-check">
-          <button type="button" disabled={busy} data-tip="Check the second account’s login again" onClick={load}>
+          <button type="button" disabled={busy} data-tip="Check the second account’s login again" onClick={() => void load(true)}>
             {busy ? 'Checking…' : 'Check again'}
           </button>
         </div>

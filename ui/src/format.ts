@@ -141,3 +141,10 @@ export function weeklyPace(used: number, resets: number, time: number) {
 
 /** Simmer can name vague sessions with Haiku. Every other name is the user's. */
 export const namedBy = (s: Pick<Session, 'named_by'>) => (s.named_by === 'haiku' ? 'named by Haiku' : 'named by you')
+
+/** A path as one shell word, for a command the user pastes into Terminal. ~/ stays unquoted so the shell expands it. */
+export function shellPath(path: string) {
+  const home = path.startsWith('~/') ? '~/' : ''
+  const rest = home ? path.slice(2) : path
+  return home + (/^[\w@%+=:,./-]+$/.test(rest) ? rest : "'" + rest.replace(/'/g, "'\\''") + "'")
+}

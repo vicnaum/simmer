@@ -6,6 +6,7 @@ something broke twice in a row."""
 import glob
 import mmap
 import json
+from pathlib import Path
 import os
 import re
 import shutil
@@ -100,8 +101,13 @@ def until(test, seconds, what):
 
 
 def defaults():
-    with open(actions.CLAUDE_SETTINGS) as f:
-        settings = json.load(f)
+    try:
+        with open(actions.CLAUDE_SETTINGS) as f:
+            settings = json.load(f)
+    except FileNotFoundError:       # a user who never changed a setting has no settings file
+        settings = {}
+    if not isinstance(settings, dict):
+        settings = {}
     return {k: settings.get(k) for k in ("model", "effortLevel", "modelSettings")}
 
 
@@ -195,7 +201,8 @@ class Check:
     def start(self):
         os.makedirs(FOLDER, exist_ok=True)
         profile = claude_profiles.get("a")
-        driver.trust_workspace(FOLDER, profile=profile)
+        if not trusted_above(FOLDER, profile):     # under a trusted folder Claude asks nothing
+            driver.trust_workspace(FOLDER, profile=profile)
         command = ["claude", "--bg", *actions._launch_flags("default", "Simmer checks Claude", None), "--model", "haiku", "--",
                    KEEP_OUT + "\nRemember the code word: papaya. Reply with just the word: ready"]
         r = subprocess.run(command, cwd=FOLDER, capture_output=True, text=True, timeout=60, env=profile.env())
@@ -331,6 +338,9 @@ class Check:
 
     def trust_question(self):
         os.makedirs(UNTRUSTED, exist_ok=True)
+        if trusted_above(UNTRUSTED, claude_profiles.get("a")):
+            print("claude check: the trust question is skipped, a folder above it is trusted", flush=True)
+            return
         terminal = driver._Terminal(["claude", "--model", "haiku", "--safe-mode"], cwd=UNTRUSTED, cols=160,
                                     env=claude_profiles.get("a").env())
         driver.HELPERS.add(terminal.process.pid)
@@ -377,6 +387,29 @@ class Check:
         return self.failed
 
 
+def trusted_above(folder, profile):
+    """Whether Claude already trusts this folder or one above it (then it shows no trust question there)."""
+    try:
+        projects = json.loads(profile.config.read_text()).get("projects", {})
+    except (OSError, ValueError, AttributeError):
+        return False
+    path = Path(folder).resolve()
+    return isinstance(projects, dict) and any(
+        (projects.get(str(p)) or {}).get("hasTrustDialogAccepted") is True for p in (path, *path.parents))
+
+
+def ready_to_check():
+    """Only after the user finished the setup page, and only with a working login: a logged-out Claude would make
+    every step fail and look like a broken update."""
+    import defaults as settings
+    if not settings.load()["setup_done"]:
+        return False
+    problem = actions.account_unavailable(claude_profiles.get("a"))
+    if problem:
+        raise Inconclusive(problem)
+    return True
+
+
 def due(state, version, now):
     return bool(version) and (version != state.get("version") or now >= (state.get("again_at") or float("inf")))
 
@@ -394,6 +427,8 @@ def once(server):
         return None
     attempts = state.get("attempts", 0) if version == state.get("version") else 0
     try:
+        if not ready_to_check():
+            return None
         failed = Check(server).run()
     except Inconclusive as e:
         save(version=version, at=time.time(), failed=[], attempts=attempts, again_at=time.time() + 3600, note=str(e))

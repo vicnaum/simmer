@@ -1,4 +1,4 @@
-// Which slim to preselect, and why: rules R1-R5, drawn from a month of real slims (30 Nov - 22 Dec 2026).
+// Which slim to preselect, and why: rules R1-R5, drawn from real slims.
 
 /** The default Smart distill instruction. The goal goes after the last line. */
 export const DISTILL_INSTRUCTION =
@@ -9,7 +9,7 @@ export const DISTILL_INSTRUCTION =
   'subagent per era. 100-250k tokens after the distill is fine: don\'t squeeze below that if it loses decisions.\n' +
   'Next goal: '
 
-/** Context after a Smart distill, for the cost figures only: measured distills ended at 66k-279k, median 110k. */
+/** Context after a Smart distill, for the cost figures only: distills typically end at 66k-279k, median 110k. */
 export const DISTILL_AFTER = 175_000
 export const NUDGE_AT = 0.85 // R2: the card on the session
 export const STUCK_AT = 0.97 // the "Prompt is too long" cluster sits at 974k-977k of 1M
@@ -93,8 +93,8 @@ export function recommend(f: Facts): Advice {
   if (f.place === 'cold' || f.place === 'continue') {
     // R3: As is stays the default; a slim is preselected only when it saves $1 or more on this cold wake.
     const saving = (f.ctx - afterOf(mode, f)) * f.write
-    if (saving >= COLD_SAVING) return { mode, reason: reason + ' Saves about $' + saving.toFixed(2) + ' on this wake.' }
-    return { mode: 'asis', reason: 'A slim would save under $' + COLD_SAVING + ' on this wake.' }
+    if (saving >= COLD_SAVING) return { mode, reason: reason + ' Saves about $' + saving.toFixed(2) + ' at API prices on this wake.' }
+    return { mode: 'asis', reason: 'A slim would save under $' + COLD_SAVING + ' at API prices on this wake.' }
   }
   // R4: a warm session that isn't near the wall: slim only when the fresh cache write pays back soon.
   if (f.warm && f.window && f.ctx < NUDGE_AT * f.window) {

@@ -23,6 +23,8 @@ class CheckTests(unittest.TestCase):
         self.version = self.enterContext(patch.object(claude_check, "installed", return_value="2.2.0"))
         self.removed = self.enterContext(patch.object(claude_check, "remove"))
         self.check = self.enterContext(patch.object(claude_check, "Check"))
+        self.real_ready = claude_check.ready_to_check
+        self.ready = self.enterContext(patch.object(claude_check, "ready_to_check", return_value=True))
         self.result([])
 
     def result(self, value):
@@ -34,6 +36,42 @@ class CheckTests(unittest.TestCase):
 
     def later(self):
         claude_check.save(again_at=1)
+
+    def test_waits_for_the_setup_page_and_a_login(self):
+        self.ready.return_value = False
+        claude_check.once(None)
+        self.assertEqual(self.runs(), 0)
+        self.assertIsNone(claude_check.load().get("version"))       # asked again later, nothing recorded
+        self.ready.side_effect = claude_check.Inconclusive("Not logged in.")
+        claude_check.once(None)
+        self.assertEqual(self.runs(), 0)
+        self.assertEqual(claude_check.load()["failed"], [])
+
+    def test_ready_needs_setup_done_and_a_working_login(self):
+        self.enterContext(patch.object(claude_check, "ready_to_check", self.real_ready))
+        import defaults
+        with patch.object(defaults, "load", return_value={"setup_done": False}):
+            self.assertFalse(claude_check.ready_to_check())
+        with (patch.object(defaults, "load", return_value={"setup_done": True}),
+              patch.object(actions, "account_unavailable", return_value="Not logged in. Sign in to Claude A.")):
+            with self.assertRaises(claude_check.Inconclusive):
+                claude_check.ready_to_check()
+        with (patch.object(defaults, "load", return_value={"setup_done": True}),
+              patch.object(actions, "account_unavailable", return_value=None)):
+            self.assertTrue(claude_check.ready_to_check())
+
+    def test_no_settings_file_means_no_saved_defaults(self):
+        with patch.object(actions, "CLAUDE_SETTINGS", os.path.join(claude_check.HOME, "absent.json")):
+            self.assertEqual(claude_check.defaults(), {"model": None, "effortLevel": None, "modelSettings": None})
+
+    def test_trust_steps_skip_under_a_trusted_folder(self):
+        config = Path(claude_check.HOME) / "claude.json"
+        work = Path(claude_check.HOME).resolve() / "a" / "b"
+        profile = SimpleNamespace(config=config)
+        self.assertFalse(claude_check.trusted_above(work, profile))
+        config.write_text(json.dumps({"projects": {str(work.parent): {"hasTrustDialogAccepted": True}}}))
+        self.assertTrue(claude_check.trusted_above(work, profile))
+        self.assertFalse(claude_check.trusted_above(Path(claude_check.HOME).resolve(), profile))
 
     def test_once_per_version(self):
         claude_check.once(None)

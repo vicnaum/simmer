@@ -146,6 +146,8 @@ def sync_b_settings(previous=None):
     if not b.home.is_dir():
         return None
     ensure_b_hooks(b)
+    if not claude_profiles.mirrors_settings():
+        return guard_b_settings(target)
     with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:b"):
         raw = source.read_bytes() if source.exists() else b"{}"
         stamp = (target, hashlib.sha256(raw).digest())
@@ -189,13 +191,32 @@ def sync_b_settings(previous=None):
         return stamp
 
 
+def guard_b_settings(target):
+    """A second account with settings of its own: keep them, and only make sure Remote Control, push notifications
+    and Claude's non-essential traffic stay off for it."""
+    with session_lock("claude-user-settings:b"):
+        local = read_claude_settings(target) if target.exists() else {}
+        env = local.get("env", {})
+        if not isinstance(env, dict):
+            raise ValueError("Claude settings env must be an object")
+        wanted = {**local, "remoteControlAtStartup": False, "agentPushNotifEnabled": False,
+                  "env": {**env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}}
+        if wanted != local:
+            atomic_json(target, wanted, indent=2)
+    return (target, b"own settings")
+
+
 def watch_b_settings(previous):
+    said = None
     while True:
         time.sleep(3)
         try:
             previous = sync_b_settings(previous)
+            said = None
         except (OSError, ValueError) as error:
-            print(f"Claude B settings sync failed: {error}", file=sys.stderr)
+            if str(error) != said:      # once per problem, not every 3 seconds
+                said = str(error)
+                print(f"Claude B settings sync failed: {error}", file=sys.stderr, flush=True)
 
 
 def _restore_key(target, before, key):

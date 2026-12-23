@@ -461,6 +461,18 @@ USAGE_PERIODS = {p: UsagePeriodCache(USAGE_LEDGER, p) for p in ("claude", "claud
 PLAN_VALUES = {account: plan_value.PlanValue(USAGE_LEDGER, account=account) for account in ("a", "b")}
 
 
+def api_second_account(body):
+    """Settings: {"check": true} looks again (and retries what an open session held up); {"folder": ...} chooses."""
+    if body.get("check"):
+        return second_account.status(retry=True)
+    before = claude_profiles.configured()[1:]
+    result = second_account.choose(body.get("folder"))
+    if claude_profiles.configured()[1:] != before:
+        with PLAN_VALUES["b"].lock:         # the old login's measured value doesn't apply to the new one
+            PLAN_VALUES["b"].value, PLAN_VALUES["b"].next = None, 0
+    return result
+
+
 def plan_values():
     """Each configured Claude account's measured plan value (None until a full week was measured)."""
     return {p.id: PLAN_VALUES[p.id].get() for p in claude_profiles.configured()}
@@ -6479,7 +6491,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/setup":
                 return self.send(200, first_start.save(body))
             if u.path == "/api/second-account":
-                return self.send(200, second_account.choose(body.get("folder")))
+                return self.send(200, api_second_account(body))
             if u.path == "/api/keepalive":
                 return self.send(200, api_keepalive(body))
             if u.path == "/api/draft-uploads":
@@ -6645,7 +6657,11 @@ def main():
     if a.isolated or a.port == primary_port():
         if a.port == primary_port():
             first_start.refresh()
-        stamp = actions.sync_b_settings()
+        try:
+            stamp = actions.sync_b_settings()
+        except (OSError, ValueError) as error:      # e.g. a broken settings.json: the watcher tries again
+            print(f"Claude B settings sync failed: {error}", file=sys.stderr, flush=True)
+            stamp = None
         threading.Thread(target=actions.watch_b_settings, args=(stamp,), daemon=True, name="settings-b").start()
         actions.write_hooks_settings()
         mod_bridge.start()

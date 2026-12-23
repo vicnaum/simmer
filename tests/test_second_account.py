@@ -67,6 +67,54 @@ class SecondAccountTest(unittest.TestCase):
             self.assertFalse((self.state / "settings.json").exists() and self.saved())
         self.assertFalse((self.a / "inside").exists())
 
+    def test_existing_settings_are_kept(self):
+        b = self.root / "own"
+        (b / "projects" / "p").mkdir(parents=True)
+        own = {"model": "haiku", "permissions": {"deny": ["Bash(rm *)", "Read(./secret)"]},
+               "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "guard"}]}]}}
+        (b / "settings.json").write_text(json.dumps(own))
+        (self.a / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(*)"]}, "model": "opus"}))
+        status = second_account.choose(str(b))
+        self.assertTrue(status["own_settings"])
+        for _ in range(2):          # at choosing, and again as the watcher and every start do
+            kept = json.loads((b / "settings.json").read_text())
+            self.assertEqual({k: kept[k] for k in own}, own)
+            self.assertIs(kept["remoteControlAtStartup"], False)
+            self.assertEqual(kept["env"], {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+            actions.sync_b_settings()
+        # A folder without settings of its own follows the first account's.
+        second_account.choose(str(self.root / "fresh"))
+        self.assertEqual(json.loads((self.root / "fresh" / "settings.json").read_text())["permissions"],
+                         {"allow": ["Bash(*)"]})
+
+    def test_only_a_running_session_holds_up_remote_control(self):
+        b = self.root / "own"
+        (b / "projects").mkdir(parents=True)
+        (b / "sessions").mkdir()
+        (b / "sessions" / "1.json").write_text(json.dumps({"pid": 999999, "sessionId": "x"}))
+        second_account.choose(str(b))
+        self.assertIs(json.loads((b / ".claude.json").read_text())["remoteControlAtStartup"], False)
+        (b / ".claude.json").write_text("{}")
+        (b / "sessions" / "2.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "y"}))
+        status = second_account.status(retry=True)
+        self.assertIn("Close them, then Check again", status["problem"])
+        self.assertEqual(json.loads((b / ".claude.json").read_text()), {})
+        (b / "sessions" / "2.json").unlink()
+        second_account.status(retry=True)
+        self.assertIs(json.loads((b / ".claude.json").read_text())["remoteControlAtStartup"], False)
+
+    def test_a_new_folder_forgets_the_old_plan_value(self):
+        second_account.choose(str(self.root / "work"))
+        value = self.state / "plan-value-b.json"
+        value.write_text('{"ratio": 40, "week": 23, "resets": 1, "ledger_version": 2}')
+        second_account.choose(str(self.root / "work"))
+        self.assertTrue(value.exists())
+        second_account.choose(str(self.root / "other"))
+        self.assertFalse(value.exists())
+        value.write_text("{}")
+        second_account.choose("")
+        self.assertFalse(value.exists())
+
     def test_remove_keeps_the_folder(self):
         b = self.root / "work"
         second_account.choose(str(b))

@@ -7,7 +7,10 @@ as `claude_profile_b` in its settings.json, where claude_profiles reads it.
 A new, empty folder is set up to share conversations with the first account: its projects, history, plans, tasks and
 similar folders are links to the first account's. Then a session can continue on either account. A folder that
 already holds its own work is used as it is (its sessions show, but they can't move to the other account); moving
-existing work over is share_claude_work.py's job and is not done from the page."""
+existing work over is share_claude_work.py's job and is not done from the page.
+
+A folder without a settings.json of its own follows the first account's settings (actions.sync_b_settings). One that
+already has its own keeps them; Simmer only turns Remote Control, push notifications and non-essential traffic off."""
 import json
 import os
 from pathlib import Path
@@ -30,8 +33,9 @@ def _folder():
     return value if isinstance(value, str) and value else None
 
 
-def status():
-    """What the settings page shows. The login check runs Claude, so this takes a moment."""
+def status(*, retry=False):
+    """What the settings page shows. The login check runs Claude, so this takes a moment. With retry (Check again)
+    it first tries again to turn Remote Control off, which an open session of the account can hold up."""
     folder = _folder()
     if not folder:
         return {"folder": None}
@@ -42,9 +46,19 @@ def status():
     if len(profiles) < 2:
         return {"folder": folder}
     profile = profiles[1]
+    blocked = False
+    if retry:
+        try:
+            blocked = not _remote_control_off(profile)
+        except (OSError, ValueError) as error:
+            return {"folder": folder, "error": str(error)}
+    problem = actions.account_unavailable(profile)
+    if blocked or (problem and "Remote Control" in problem and _open_sessions(profile)):
+        problem = ("Remote Control at startup has to be off for this account, and Simmer can only change that while "
+                   "none of its sessions is open. Close them, then Check again.")
     return {"folder": folder, "home": str(profile.home), "shared": claude_profiles.shared(profiles),
-            "logged_in": profile.config.is_file() and _logged_in(profile),
-            "problem": actions.account_unavailable(profile)}
+            "own_settings": not claude_profiles.mirrors_settings(),
+            "logged_in": profile.config.is_file() and _logged_in(profile), "problem": problem}
 
 
 def _logged_in(profile):
@@ -69,11 +83,27 @@ def _share(a, b):
         (b / name).symlink_to(a / name)
 
 
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OverflowError, TypeError, ValueError):
+        return isinstance(pid, int) and pid > 0
+    return True
+
+
+def _open_sessions(profile):
+    """Running Claude processes of this account (a record left by a process that ended doesn't count)."""
+    return [row for _, row in claude_profiles.records(profile) if isinstance(row.get("pid"), int) and _alive(row["pid"])]
+
+
 def _remote_control_off(profile):
     """The second account starts without Remote Control (claude_profiles refuses to launch it otherwise). Claude
-    rewrites its config file while it runs, so only change it when no session of this account is open."""
-    if any(True for _ in claude_profiles.records(profile)):
-        return
+    rewrites its config file while it runs, so only change it when no session of this account is open.
+    Returns False when an open session held it up."""
+    if _open_sessions(profile):
+        return False
     path = profile.config
     try:
         config = json.loads(path.read_text())
@@ -83,6 +113,15 @@ def _remote_control_off(profile):
         raise ValueError(f"{path} is not a Claude config file")
     if config.get("remoteControlAtStartup") is not False:
         actions.atomic_json(path, {**config, "remoteControlAtStartup": False}, indent=2)
+    return True
+
+
+def _forget_plan_value():
+    """The measured plan value belongs to the login that was measured: a new folder starts over."""
+    try:
+        os.unlink(claude_profiles.state_home() / "plan-value-b.json")
+    except FileNotFoundError:
+        pass
 
 
 def choose(folder):
@@ -95,6 +134,8 @@ def choose(folder):
     if not folder:
         with actions.edit_json(str(path), {}) as settings:
             settings.pop("claude_profile_b", None)
+            settings.pop("claude_profile_b_mirror", None)
+        _forget_plan_value()
         actions.write_hooks_settings()
         actions.DIALOGS.bump()
         return status()
@@ -108,11 +149,15 @@ def choose(folder):
     if home == a or a in home.parents or home in a.parents:
         raise ValueError("The second account needs its own folder, apart from Claude's usual one.")
     created = not home.exists()
+    # Settings the folder already has are kept as they are; only a folder without them follows the first account's.
+    own_settings = not created and (home / "settings.json").exists()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if created or _fresh(home):
         _share(a, home)
     with actions.edit_json(str(path), {}) as settings:
+        old_mirror = settings.get("claude_profile_b_mirror")
         settings["claude_profile_b"] = str(home)
+        settings["claude_profile_b_mirror"] = not own_settings
     try:
         profiles = claude_profiles.configured()
         if len(profiles) < 2:
@@ -123,9 +168,13 @@ def choose(folder):
         with actions.edit_json(str(path), {}) as settings:
             if previous:
                 settings["claude_profile_b"] = previous
+                settings["claude_profile_b_mirror"] = old_mirror if old_mirror is not None else True
             else:
                 settings.pop("claude_profile_b", None)
+                settings.pop("claude_profile_b_mirror", None)
         raise
+    if previous != str(home):
+        _forget_plan_value()
     actions.write_hooks_settings()
     actions.DIALOGS.bump()
     return status()
