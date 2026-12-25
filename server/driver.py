@@ -20,6 +20,7 @@ from itertools import groupby
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import select
 import signal
@@ -1208,6 +1209,20 @@ def _workspace_trust_saved(cwd, profile=None):
         return False
 
 
+def _workspace_trusted(cwd, profile=None):
+    """Whether Claude already trusts cwd: it inherits trust from any trusted parent folder and shows no dialog then."""
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    config = profile.config if profile else os.path.join(os.path.expanduser(config_dir or "~"), ".claude.json")
+    try:
+        with open(config) as stream:
+            projects = json.load(stream).get("projects") or {}
+    except (OSError, TypeError, ValueError):
+        return False
+    folder = Path(cwd)
+    return any(isinstance(projects.get(str(path)), dict) and projects[str(path)].get("hasTrustDialogAccepted") is True
+               for path in (folder, *folder.parents))
+
+
 HELPERS = set()     # pids of Claude processes that only answer the trust question: not sessions to show
 
 
@@ -1224,7 +1239,7 @@ def trust_workspace(path, *, expected=None, empty=False, profile=None):
     if any(unicodedata.category(char) in ("Cc", "Cs") for char in cwd) or cwd[-1].isspace():
         raise DriverError("Claude's workspace path cannot be verified on a single terminal line")
     verify_folder()
-    if _workspace_trust_saved(cwd, profile):
+    if _workspace_trusted(cwd, profile):
         return False
     terminal = _Terminal(["claude", "--model", "haiku", "--safe-mode"],
                          cwd=cwd, cols=max(140, wcswidth(cwd) + 4), env=profile.env() if profile else None)

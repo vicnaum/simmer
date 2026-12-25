@@ -193,6 +193,20 @@ class TrustFolderTests(unittest.TestCase):
         self.assertTrue(all(len(pids) == 1 for pids in seen))       # hidden from the list while it runs
         self.assertEqual(driver.HELPERS, set())
 
+    def test_a_trusted_parent_folder_needs_no_dialog(self):
+        # Claude inherits trust from a trusted parent and shows no dialog for a new subfolder, so waiting for one
+        # timed out (new session in ~/github/laws while ~/github was trusted).
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root / "config").mkdir()
+        (root / "repos/laws").mkdir(parents=True)
+        (root / "config/.claude.json").write_text(json.dumps(
+            {"projects": {str(root / "repos"): {"hasTrustDialogAccepted": True},
+                          str(root / "repos/laws"): {"hasTrustDialogAccepted": False}}}))
+        with (patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(root / "config")}),
+              patch.object(driver, "_Terminal", side_effect=AssertionError("no trust dialog expected"))):
+            self.assertFalse(driver.trust_workspace(str(root / "repos/laws")))
+            self.assertFalse(driver._workspace_trusted(str(root / "elsewhere")))
+
 
 class PicturesOnlyTests(unittest.TestCase):
     def test_large_photos_that_claude_shrank_are_recognised_by_their_file_names(self):
