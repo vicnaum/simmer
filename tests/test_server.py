@@ -2290,6 +2290,26 @@ class ChosenParentTests(unittest.TestCase):
 
 
 class EditMessagesTest(unittest.TestCase):
+    def test_a_message_sent_while_claude_was_working_can_be_read_and_edited(self):
+        # Claude keeps it as an attachment with the text in prompt, not as a user message.
+        lines = [
+            {"type": "assistant", "uuid": "a1", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "working"}]}},
+            {"type": "attachment", "uuid": "q1", "parentUuid": "a1", "attachment": {
+                "type": "queued_command", "prompt": "RUN the paste command", "commandMode": "prompt",
+                "origin": {"kind": "human"}}},
+        ]
+        data = ("\n".join(json.dumps(r, separators=(",", ":")) for r in lines) + "\n").encode()
+        pos = data.index(b'{"type":"attachment"')
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, "c.jsonl")
+            with open(path, "wb") as f:
+                f.write(data)
+            self.assertEqual(transcript.texts(path, pos), ["RUN the paste command"])
+        new, first = transcript.edited(data, [(pos, "RUN the paste command", "Please run the paste command")])
+        self.assertEqual(first, pos)
+        self.assertEqual(new, data.replace(b"RUN the paste", b"Please run the paste"))
+
     def test_edits_change_only_that_text_and_keep_every_other_byte(self):
         lines = [
             {"type": "user", "uuid": "u1", "message": {"role": "user", "content": "my mother is Anna"}},

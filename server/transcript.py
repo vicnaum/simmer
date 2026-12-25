@@ -1281,6 +1281,9 @@ def texts(path, pos):
         f.seek(pos)
         record = json.loads(f.readline())
     content = (record.get("message") or {}).get("content")
+    queued = record.get("attachment") or {}
+    if record.get("type") == "attachment" and queued.get("type") == "queued_command":
+        content = queued.get("prompt")   # a message sent while Claude was working
     return [b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text"] if isinstance(
         content, list) else [content] if isinstance(content, str) else []
 
@@ -1311,11 +1314,16 @@ def edited(data, edits):
         end = len(data) if end < 0 else end
         record = json.loads(data[pos:end])
         message = record.get("message") or {}
-        content = message.get("content")
-        if record.get("type") not in ("user", "assistant") or record.get("isSidechain"):
+        key = "content"
+        queued = record.get("attachment") or {}
+        if record.get("type") == "attachment" and queued.get("type") == "queued_command" and not record.get(
+                "isSidechain"):
+            message, key = queued, "prompt"   # a message sent while Claude was working keeps its text here
+        elif record.get("type") not in ("user", "assistant") or record.get("isSidechain"):
             raise ValueError("only your messages and Claude's answers can be edited")
+        content = message.get(key)
         if isinstance(content, str) and content == old:
-            message["content"] = new
+            message[key] = new
         else:
             block = next((b for b in content if isinstance(b, dict) and b.get("type") == "text"
                           and b.get("text") == old), None) if isinstance(content, list) else None
