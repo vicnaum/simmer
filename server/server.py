@@ -4658,12 +4658,12 @@ def api_resolve_path(body):
     best_parent = None
     tried = set()
 
-    def probe(base):
+    def probe(base, rel=expanded):
         nonlocal best_parent
-        if base in tried:
+        if (base, rel) in tried:
             return None
-        tried.add(base)
-        joined = os.path.join(base, expanded)
+        tried.add((base, rel))
+        joined = os.path.join(base, rel)
         try:
             candidate = _allowed_session_path(joined, project)
         except ValueError:
@@ -4692,6 +4692,12 @@ def api_resolve_path(body):
     for base in (*work_dirs, project):
         if candidate := probe(base):
             return _path_result(candidate)
+    # A path written from the folder above repeats the project's own name: "edeon/edeon-site/x" in ~/github/edeon.
+    head, _, rest = wanted.partition(os.sep)
+    if has_prefix and rest:
+        for base in dict.fromkeys((cwd, project)):
+            if head == os.path.basename(base) and (candidate := probe(base, rest)):
+                return _path_result(candidate)
     if has_prefix:
         # A workspace may contain sibling repos or ordinary project folders the session has not touched yet.
         for root in dict.fromkeys((cwd, project)):

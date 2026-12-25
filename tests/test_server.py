@@ -1216,6 +1216,24 @@ class FilePathTest(unittest.TestCase):
                                  {"kind": "missing", "parent": str(parent)})
             index.assert_not_called()
 
+    def test_path_that_repeats_the_project_folder_name_resolves_inside_it(self):
+        # "edeon/edeon-site/draft/out/index.html" written from ~/github while the session runs in ~/github/edeon,
+        # which also has an unrelated edeon/ subfolder: the literal path pointed there and showed "Not created yet".
+        name = self.cwd.name
+        page = self.cwd / "site" / "out" / "index.html"
+        page.parent.mkdir(parents=True)
+        page.write_text("<html>")
+        (self.cwd / name).mkdir()
+        with patch.object(server, "_project_path_index", return_value=[]):
+            found = server.api_resolve_path({"sid": "fixture", "path": f"{name}/site/out/index.html"})
+        self.assertEqual(found["path"], str(page))
+        literal = self.cwd / name / "site" / "out" / "index.html"
+        literal.parent.mkdir(parents=True)
+        literal.write_text("<html>")
+        with patch.object(server, "_project_path_index", return_value=[]):
+            found = server.api_resolve_path({"sid": "fixture", "path": f"{name}/site/out/index.html"})
+        self.assertEqual(found["path"], str(literal))     # a literal match still wins
+
     def test_codex_tool_root_gets_its_own_path_index(self):
         nested = self.cwd / "trainers"
         tool_dir = nested / "tools"
