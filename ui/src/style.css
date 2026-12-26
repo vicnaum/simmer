@@ -806,6 +806,26 @@ button.archgroup { border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: reduce) {
   .ph.unread, .session-fold-toggle.unread { animation: none; background-color: color-mix(in srgb, var(--ok) 16%, transparent); box-shadow: inset 3px 0 var(--ok); }
 }
+/* Stopped: it can't go on by itself. Red = an error ended its turn, yellow = it waits for the user's permission or
+   answer. Faster than the green glow, and it never fades out completely. */
+.item.failed { --alarm: #e5383b; } .item.waits { --alarm: #e8b400; }
+@keyframes alarm {
+  0%, 100% { background-color: color-mix(in srgb, var(--alarm) 14%, transparent);
+    box-shadow: inset 4px 0 var(--alarm), 0 0 0 0 transparent; }
+  50% { background-color: color-mix(in srgb, var(--alarm) 38%, transparent);
+    box-shadow: inset 4px 0 var(--alarm), 0 0 12px 1px color-mix(in srgb, var(--alarm) 60%, transparent); }
+}
+.item.failed, .item.waits { animation: alarm 1.4s ease-in-out infinite; position: relative; z-index: 1; }
+.item.failed .t, .item.waits .t { font-weight: 600; color: var(--ink); }
+.dot.failed { background: #e5383b; animation: failed-flash 1.4s ease-in-out infinite; }
+@keyframes failed-flash { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, #e5383b 45%, transparent); } }
+.fam .needs.stuck { margin-left: 6px; }
+.needs.stuck { background: #d92c30; color: #fff; margin-right: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .dot.failed { animation: none; }
+  .item.failed, .item.waits { animation: none; box-shadow: inset 4px 0 var(--alarm);
+    background-color: color-mix(in srgb, var(--alarm) 26%, transparent); }
+}
 /* The open session: the only row with a solid fill. Everything in it turns white, so no tint, glow or tag
    of the other rows looks anything like it. After the unread rules, because it wins over them. */
 .item.sel, .item.sel:hover { --side-text: #dfe9ff; --side-warm-text: #fff; --ink: #fff; --agent-tag-ink: #fff;

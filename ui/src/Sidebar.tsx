@@ -149,7 +149,7 @@ const Header = memo(function Header({
   const archiving = useStore((st) => st.busy['archived:' + path])
   const badge = useStore((s) => s.sidebar.badges[path])
   if (!p || !badge) return null
-  const { last, need, busy, idle, times } = badge
+  const { last, need, failed, busy, idle, times } = badge
   const toggleProject = () => preferences({
     projectClosed: { ...useStore.getState().prefs.projectClosed, [path]: !closed },
   })
@@ -191,8 +191,14 @@ const Header = memo(function Header({
       </span>
       <span className="pr">
         {asks > 0 && <AskCount n={asks} />}
-        {!!(need || busy || idle || times) && (
+        {!!(failed || need || busy || idle || times) && (
           <span className="pstat">
+            {failed > 0 && (
+              <span className="pst">
+                <span className="dot failed" data-tip={failed + ' stopped by an error'} />
+                {failed}
+              </span>
+            )}
             {need > 0 && (
               <span className="pst">
                 <span className="dot waiting" data-tip={need + ' waiting for you'} />

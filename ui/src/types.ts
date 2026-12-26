@@ -66,6 +66,9 @@ export type Session = {
   daybreak_availability?: string
   daybreak_enabled?: boolean
   waiting_for?: string
+  /** an error ended its latest turn and nothing happened since: it can't go on by itself */
+  failed?: 'context' | 'limit' | 'login' | 'error' | null
+  failed_text?: string | null
   card?: boolean
   stripped?: boolean
   codex_terminal?: boolean

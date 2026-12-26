@@ -56,6 +56,7 @@ export function AgentPill({ s }: { s: Session }) {
   ) : null
 }
 const statusLabels: Record<string, string> = {
+  failed: 'stopped by an error',
   busy: 'Working',
   waiting: 'Waiting for you',
   idle: 'Open and idle',

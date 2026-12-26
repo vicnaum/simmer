@@ -1,4 +1,4 @@
-import { organize, sessionFoldNames, type Group, type LayoutInput, type Order, type SessionFold } from './layout'
+import { organize, sessionFoldNames, stuck, type Group, type LayoutInput, type Order, type SessionFold } from './layout'
 import type { Preferences } from './store'
 import { now } from './format'
 
@@ -13,12 +13,13 @@ export type Entry =
       count: number
       busy: number
       need: number
+      failed: number
       open: boolean
       foldable: boolean
       flat?: boolean
     }
   | { parent: string; stopped: number; open: boolean }
-type Badge = { last: number; need: number; busy: number; idle: number; times: string }
+type Badge = { last: number; failed: number; need: number; busy: number; idle: number; times: string }
 type Section = {
   path: string
   closed: boolean
@@ -52,6 +53,7 @@ export function headerStats(data: LayoutInput, parents: Map<string, string | und
     const p = data.projects[path]
     let last = p.last || 0,
       need = 0,
+      failed = 0,
       busy = 0,
       idle = 0
     const warm: number[] = []
@@ -60,15 +62,17 @@ export function headerStats(data: LayoutInput, parents: Map<string, string | und
       if (!row) continue
       const needs = row.status === 'waiting' || waiting.has(row.sid)
       if (needs) need++
+      else if (stuck(row)) failed++
       if (row.status === 'busy') busy++
       else if (row.running && !needs) idle++
       if (row.warm_until > time) warm.push(row.warm_until)
       last = Math.max(last, row.last_activity || 0)
     }
     for (let parent: string | undefined = path; parent; parent = parents.get(parent)) {
-      const badge = (badges[parent] ??= { last: 0, need: 0, busy: 0, idle: 0, times: '' })
+      const badge = (badges[parent] ??= { last: 0, failed: 0, need: 0, busy: 0, idle: 0, times: '' })
       badge.last = Math.max(badge.last, last)
       badge.need += need
+      badge.failed += failed
       badge.busy += busy
       badge.idle += idle
       if (warm.length) badge.times += (badge.times ? ',' : '') + warm.join(',')
@@ -82,23 +86,24 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
   const { searching, filtering, kids, needsYou, familyLive, selectedFamily, parents, homes } = view
   const groups: SidebarPlan['groups'] = {}
   const badges = headerStats(data, parents, homes)
-  const counts = new Map<string, { size: number; busy: number; need: number }>()
+  const counts = new Map<string, { size: number; busy: number; need: number; failed: number }>()
   function family(s: Row) {
     const cached = counts.get(s.key)
     if (cached) return cached
-    const info = { size: 1, busy: Number(s.status === 'busy'), need: Number(needsYou(s)) }
+    const info = { size: 1, busy: Number(s.status === 'busy'), need: Number(needsYou(s)), failed: Number(stuck(s)) }
     for (const child of kids.get(s.key) || []) {
       const sub = family(child)
       info.size += sub.size
       info.busy += sub.busy
       info.need += sub.need
+      info.failed += sub.failed
     }
     counts.set(s.key, info)
     return info
   }
   function append(entries: Entry[], s: Row, kid = false, selectionOnly = false) {
     const children = kids.get(s.key) || []
-    const { size, busy, need } = family(s)
+    const { size, busy, need, failed } = family(s)
     const open = !selectionOnly && (searching || (expansion.workers[s.key] ?? filtering))
     entries.push({
       branch: s.key,
@@ -107,6 +112,7 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
       count: size - 1,
       busy: busy - Number(s.status === 'busy'),
       need: need - Number(needsYou(s)),
+      failed: failed - Number(stuck(s)),
       open,
       foldable: children.length > 0 && !searching,
     })
@@ -170,7 +176,7 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
     return path
   }
   const needs = view.needsRows.map((s): Entry => ({
-    branch: s.key, kid: false, waiting: true, count: 0, busy: 0, need: 0, open: false, flat: true, foldable: false,
+    branch: s.key, kid: false, waiting: true, count: 0, busy: 0, need: 0, failed: 0, open: false, flat: true, foldable: false,
   }))
   const open = view.open.map((p) => project(p))
   const recent = view.recent.map((p) => project(p))

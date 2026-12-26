@@ -1345,6 +1345,29 @@ class FilePathTest(unittest.TestCase):
                 server.api_reveal({"path": str(self.docs)})
 
 
+class StoppedByErrorTest(unittest.TestCase):
+    def ends(self, *rows):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "s.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return server.transcript.stopped_by_error(str(path), server.stat_key(str(path)))
+
+    def test_only_an_error_nothing_came_after(self):
+        def said(text, **more):
+            return dict(type="assistant", message=dict(role="assistant", content=[dict(type="text", text=text)]), **more)
+        def asked(text, **more):
+            return dict(type="user", message=dict(role="user", content=text), **more)
+        full = said("Prompt is too long", isApiErrorMessage=True, error="invalid_request")
+        self.assertEqual(self.ends(asked("go"), full), ("context", "Prompt is too long"))
+        self.assertEqual(self.ends(full, dict(type="system", content="x"), asked("note", isMeta=True),
+                                   said("sub", isSidechain=True))[0], "context")
+        self.assertEqual(self.ends(said("You've hit your limit", isApiErrorMessage=True, error="rate_limit"))[0], "limit")
+        self.assertEqual(self.ends(said("Please run /login", isApiErrorMessage=True, error="authentication_failed"))[0], "login")
+        self.assertEqual(self.ends(said("API Error: 500", isApiErrorMessage=True))[0], "error")
+        self.assertIsNone(self.ends(full, asked("continue")))
+        self.assertIsNone(self.ends(full, asked("continue"), said("Going on.")))
+        self.assertIsNone(self.ends(said("The error was: Prompt is too long")))
+
+
 class NewSessionFolderTest(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

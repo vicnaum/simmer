@@ -8,7 +8,7 @@ import { memo, useState, useLayoutEffect, useRef } from 'react'
 import { useStore } from './store'
 import { ago, namedBy, now, k, lvl, usd, warmPerDay } from './format'
 import { StatusDot, AccountPill, AgentPill, Countdown, Chev, drawer, href } from './common'
-import { working } from './layout'
+import { stuck, working } from './layout'
 import type { Session } from './types'
 
 const tagTips: Record<string, string> = {
@@ -96,6 +96,7 @@ type Props = {
   count: number
   busy: number
   need: number
+  failed: number
   open: boolean
   foldable: boolean
   flat?: boolean
@@ -108,6 +109,7 @@ export const SessionRow = memo(function SessionRow({
   count,
   busy,
   need,
+  failed,
   open,
   foldable,
   flat,
@@ -121,6 +123,7 @@ export const SessionRow = memo(function SessionRow({
   const moving = useStore((st) => st.busy['move-project:' + branch])
   const keeping = useStore((st) => st.busy['keep:' + branch])
   const showTask = useStore((st) => st.prefs.onlyWorking)
+  const broken = !!s && !waiting && stuck(s)
   const project = useStore((st) => flat && s ? st.data?.projects[s.cwd]?.name : undefined)
   const node = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -172,6 +175,7 @@ export const SessionRow = memo(function SessionRow({
       ? [4, 8, 16, 24, 30, 35].filter((t) => (age || 0) >= t).length
       : 'cold'
     : undefined
+  const stopped = failed > 0 && <span className="needs stuck" data-tip="Workers an error stopped: open the list to see them">{failed} stopped</span>
   const workers = count > 0 && [
     count + (count === 1 ? ' worker' : ' workers'),
     busy ? busy + ' busy' : '',
@@ -184,7 +188,7 @@ export const SessionRow = memo(function SessionRow({
       draggable={!moving}
       onDragStart={(e) => startDrag(e, s, kid)}
       onContextMenu={(e) => menu(e, { session: s.key })}
-      className={['item', !s.running && 'closed', selected && 'sel', kid && 'kid', unread && 'unread'].filter(Boolean).join(' ')}
+      className={['item', !s.running && 'closed', selected && 'sel', kid && 'kid', broken ? 'failed' : waiting ? 'waits' : unread && 'unread'].filter(Boolean).join(' ')}
       data-sid={s.sid}
       data-branch={s.key}
       data-stick-tone={tone}
@@ -209,7 +213,7 @@ export const SessionRow = memo(function SessionRow({
             <i className={lvl(pct)} style={{ height: Math.max(pct, 4) + '%' }} />
           </span>
         )}
-        <StatusDot status={s.running ? s.status : 'closed'} />
+        <StatusDot status={broken ? 'failed' : s.running ? s.status : 'closed'} />
       </span>
       <div>
         <div className="t">
@@ -257,6 +261,11 @@ export const SessionRow = memo(function SessionRow({
               <>
                 <span className="needs" data-tip="Waiting for your input">needs you</span>{' '}
               </>
+            )}
+            {broken && (
+              <span className="needs stuck" data-tip={s.failed_text || 'An error ended its last turn'}>
+                {{ context: 'full', limit: 'limit', login: 'logged out', error: 'error' }[s.failed!]}
+              </span>
             )}
             {asks > 0 && <AskCount n={asks} />}
             {!kid && !s.agent_only && (
@@ -307,11 +316,11 @@ export const SessionRow = memo(function SessionRow({
       {workers && (foldable ? (
         <button className="fam" data-tip={open ? 'Fold these workers into the summary' : 'Show the workers under this session'}
           aria-expanded={open} onClick={() => toggle(branch, !open)}>
-          <Chev open={open} /> {workers}
+          <Chev open={open} /> {workers}{stopped}
         </button>
       ) : (
         <span className="fam worker-count" data-tip="Workers belonging to this session">
-          {workers}
+          {workers}{stopped}
         </span>
       ))}
     </div>

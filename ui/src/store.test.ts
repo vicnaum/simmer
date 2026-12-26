@@ -82,6 +82,23 @@ test('nested worktree, workers of a sleeping or archived lead, and search', () =
   // its folder is a project of its own, below the lead's
   expect(own.open.flatMap((p) => [p, ...p.children]).some((p) => p.top.includes(data.sessions.worker))).toBe(true)
 })
+test('a session stopped by an error is counted in the header and under its lead, until it works again or is archived', () => {
+  const data = snapshot(), { worker } = data.sessions
+  const counted = () => {
+    const p = plan(data, { prefs: useStore.getState().prefs, query: '', expansion: { workers: {}, stopped: {} }, selected: '' } as never)
+    return [Object.values(p.badges).reduce((n, b) => Math.max(n, b.failed), 0),
+      Object.values(p.groups).flatMap((g) => g.top).reduce((n, r) => n + ('failed' in r ? r.failed : 0), 0)]
+  }
+  expect(counted()).toEqual([0, 0])
+  Object.assign(worker, { failed: 'context', running: true, status: 'idle', agent_only: true })
+  expect(counted()).toEqual([1, 1])
+  worker.status = 'busy'
+  expect(counted()).toEqual([0, 0])
+  Object.assign(worker, { status: 'closed', running: false })
+  expect(counted()).toEqual([0, 0]) // a closed worker is just over
+  Object.assign(worker, { status: 'idle', running: true, state: 'done' })
+  expect(counted()).toEqual([0, 0])
+})
 test('incremental windows retain history, errors keep cursor, rewind invalidates earlier requests', () => {
   const row = { k: 'text', pos: 1, text: 'hi', ts: 0 }
   const first = append(undefined, { rows: [row], start: 42, end: 'a:1' })

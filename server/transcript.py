@@ -856,6 +856,41 @@ _CONTEXT_ERROR = re.compile(
 )
 
 
+FAILED_WITHIN = 48 * 3600
+
+
+@lru_cache(maxsize=2048)
+def stopped_by_error(path, key):
+    """What ended the main conversation's latest turn, if it was an error and nothing came after it:
+    ("context" | "limit" | "login" | "error", message). key is the file's stat key, so a result lasts until it grows."""
+    try:
+        with open(path, "rb") as stream:
+            cursor = _line_boundary(stream, os.fstat(stream.fileno()).st_size)
+            for _ in range(4):      # an error is one of the last records; don't read a long tail for sessions without one
+                lower = _line_boundary(stream, max(0, cursor - WINDOW))
+                for _, record in reversed(_parse(stream, lower, cursor)):
+                    if (not isinstance(record, dict) or record.get("isSidechain") or record.get("isMeta")
+                            or record.get("type") not in ("assistant", "user")):
+                        continue
+                    message = record.get("message") or {}
+                    text = text_of(message.get("content")).strip()
+                    if record["type"] == "user":
+                        if local_command(record) or command_output(record) is not None:
+                            continue
+                        return None
+                    if not record.get("isApiErrorMessage"):
+                        return None
+                    kind = ("context" if _CONTEXT_ERROR.search(text) else "limit" if record.get("error") == "rate_limit"
+                            else "login" if record.get("error") == "authentication_failed" else "error")
+                    return kind, text[:200]
+                if not lower:
+                    return None
+                cursor = lower
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 @lru_cache(maxsize=256)
 def distill_context_error(path, through, key, start=0):
     """Whether the latest turn stopped at Claude's context limit."""

@@ -297,6 +297,7 @@ def codex_rows(days, kept, names, wait=False, *, paths=None):
             first_prompt=(t.get("preview") or "")[:600],
             cost=dict(turn_warm=0, turn_cold=0), hold_until=None, keepalive=None, job=None, bg_state=None,
             waiting_for="approval" if waiting else None, perm=None, sess_hooks=True, cli="codex",
+            failed="error" if typ == "systemError" and not t.get("_archived") else None,
             parent=("codex:" + t["parentThreadId"]) if t.get("parentThreadId") else None,
             role=t.get("agentRole"), forked_from=t.get("forkedFromId"), effort=settings["reasoning_effort"],
             daybreak_enabled=settings["daybreak_enabled"],
@@ -1475,6 +1476,9 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     verified = _restart_modes.get(cur)
     if verified and rec and rec.get("pid") == verified[0] and (stat_key(paths[cur]) if paths[cur] else None) == verified[2]:
         perm = verified[1]
+    failed = None
+    if state != "done" and (rec or {}).get("status") != "busy" and time.time() - heads[cur]["mtime"] < transcript.FAILED_WITHIN:
+        failed = transcript.stopped_by_error(paths[cur], stat_key(paths[cur])) if paths[cur] else None
     job = bgjobs.get(cur) or {}
     if job.get("account", "a") != account:
         job = {}
@@ -1507,6 +1511,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
         bg_state=job.get("state"), waiting_for=(rec or {}).get("waitingFor"),
         perm=perm, sess_hooks=cur in launched_by_sess,
         box_saved=(outbox.box_saved().get(cur) or [None])[-1],
+        failed=failed and failed[0], failed_text=failed and failed[1],
     )
 
 
