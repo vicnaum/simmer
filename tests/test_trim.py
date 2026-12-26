@@ -22,11 +22,11 @@ def answers(*texts):
 
 class Trim(unittest.TestCase):
     def test_only_ranges_count_as_an_answer(self):
-        self.assertEqual(trim.ranges("2-3\n 7 \n"), [(2, 3), (7, 7)])
-        self.assertEqual(trim.ranges("none"), [])
-        for bad in ("Delete 2-3", "5-2", "2-3, 5"):
+        self.assertEqual(trim.ranges("2-3\n 7 \n", 1, 9), [(2, 3), (7, 7)])
+        self.assertEqual(trim.ranges("None.", 1, 9), [])
+        for bad in ("Delete 2-3", "5-2", "2-3, 5", "", "none\n2-3", "1-99999999999", "0"):
             with self.assertRaises(ValueError):
-                trim.ranges(bad)
+                trim.ranges(bad, 1, 9)
 
     def test_second_reader_brings_lines_back_and_users_lines_never_go(self):
         with answers("1-6", "3") as run:
@@ -38,6 +38,8 @@ class Trim(unittest.TestCase):
     def test_a_bad_answer_is_asked_again_then_fails(self):
         with answers("Sure! 2-3", "none"):
             self.assertEqual(trim.read_part(BLOCKS, PROFILE), (set(), 0.5))
+        with answers("2", "", ""), self.assertRaises(RuntimeError):
+            trim.read_part(BLOCKS, PROFILE)
         with answers("no idea", "no idea"), self.assertRaises(RuntimeError):
             trim.read_part(BLOCKS, PROFILE)
 

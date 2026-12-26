@@ -28,18 +28,21 @@ Another reader marked lines for deletion with "-" before the number. Check that 
 RANGE = re.compile(r"^\s*(\d+)(?:\s*-\s*(\d+))?\s*$")
 
 
-def ranges(answer):
-    """The reader's answer -> [(first, last)]. Anything but ranges or "none" is an error: a half-read answer must not
-    count as a decision."""
+def ranges(answer, first_line, last_line):
+    """The reader's answer -> [(first, last)] inside the part it read. Either the word "none" alone or only ranges:
+    an empty, mixed or half-read answer must not count as a decision."""
+    lines = [line for line in answer.strip().strip("`").splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("empty answer")
+    if len(lines) == 1 and lines[0].strip().lower().rstrip(".") == "none":
+        return []
     out = []
-    for line in answer.strip().strip("`").splitlines():
-        if not line.strip() or line.strip().lower().rstrip(".") == "none":
-            continue
+    for line in lines:
         match = RANGE.match(line)
         if not match:
             raise ValueError(f"unexpected answer {line.strip()[:80]!r}")
         first, last = int(match[1]), int(match[2] or match[1])
-        if first > last:
+        if not first_line <= first <= last <= last_line:
             raise ValueError(f"unexpected range {line.strip()!r}")
         out.append((first, last))
     return out
@@ -71,19 +74,20 @@ def render(part, marked=None):
     return "\n".join(lines)
 
 
-def ask(system, text, profile):
+def ask(system, part, profile, marked=None):
     command = ["claude", "-p", "--model", MODEL, "--tools", "", "--no-session-persistence", "--strict-mcp-config",
                "--setting-sources", "", "--settings", '{"disableAllHooks":true}', "--system-prompt", system,
                "--output-format", "json"]
-    error = ""
+    text, error = render(part, marked), ""
+    first, last = part[0]["start"], part[-1]["start"] + part[-1]["text"].count("\n")
     for _ in range(2):
         result = subprocess.run(command, capture_output=True, text=True, timeout=600, input=text, env=profile.env())
         try:
             answer = json.loads(result.stdout)
             if result.returncode or answer.get("is_error"):
                 raise ValueError(str(answer.get("result") or result.stderr)[-300:])
-            return ranges(answer.get("result") or ""), answer.get("total_cost_usd") or 0
-        except ValueError as e:
+            return ranges(answer.get("result") or "", first, last), answer.get("total_cost_usd") or 0
+        except (ValueError, AttributeError) as e:
             error = str(e) or (result.stderr or result.stdout).strip()[-300:]
     raise RuntimeError("Trim reader failed: " + error)
 
@@ -93,11 +97,11 @@ def read_part(part, profile):
     allowed = {n for b in part if "from" in b for n in range(b["from"], b["start"] + b["text"].count("\n") + 1)}
     if not allowed:
         return set(), 0
-    named, first_cost = ask(DELETE, render(part), profile)
+    named, first_cost = ask(DELETE, part, profile)
     marked = {n for a, b in named for n in range(a, b + 1)} & allowed
     if not marked:
         return marked, first_cost
-    back, second_cost = ask(RESTORE, render(part, marked), profile)
+    back, second_cost = ask(RESTORE, part, profile, marked)
     return marked - {n for a, b in back for n in range(a, b + 1)}, first_cost + second_cost
 
 

@@ -100,3 +100,12 @@ test('a weak repeat strip leads to Trim dialogue when it can run, else to Smart 
   facts.modes.trim = { error: 'nothing to trim' }
   expect(recommend(facts).mode).toBe('sdistill')
 })
+
+test('the readers of Trim count against what it saves on a cold wake', () => {
+  const facts = {
+    place: 'cold' as const, ctx: 500_000, window: 1_000_000, slims: 1, warm: false, write: 8 / 1e6, read: 0, distill: true,
+    modes: { strip: { ctx: 450_000 }, trim: { ctx: 200_000, extra: 1 } },
+  }
+  expect(recommend(facts)).toMatchObject({ mode: 'trim', reason: expect.stringContaining('$1.40') })
+  expect(recommend({ ...facts, modes: { ...facts.modes, trim: { ctx: 200_000, extra: 2 } } }).mode).toBe('asis')
+})

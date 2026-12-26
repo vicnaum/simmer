@@ -471,7 +471,7 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
               onChange={() => choose(m)}
             />{' '}
             {label}
-            {m !== 'sdistill' && est?.modes?.[mail.mode(m)]?.ctx != null && <span className="hint"> → {k(est.modes[mail.mode(m)].ctx)}</span>}
+            {m !== 'sdistill' && est?.modes?.[mail.mode(m)]?.ctx != null && <span className="hint"> → {k(est.modes[mail.mode(m)].ctx)}{m === 'trim' && est.modes.trim.extra ? ', ' + usd(est.modes.trim.extra, s.account || 'a') + ' to read it' : ''}</span>}
           </label>
         ))}
       </div>

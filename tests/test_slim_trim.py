@@ -42,8 +42,34 @@ class TrimMode(unittest.TestCase):
         with patch.object(slim.trim, "trim", side_effect=RuntimeError("reader")), self.assertRaises(RuntimeError):
             slim.slim(self.path, "trim", summary_profile=Mock())
         self.assertTrue(self.api.strip_all.call_args.kwargs["mail"])
-        self.assertFalse(fork.exists())
+        self.assertEqual([p.name for p in self.root.glob("*")], ["one.jsonl"])
         self.assertEqual(self.path.read_text(), "{}\n")
+
+    def test_the_unfinished_fork_is_out_of_sight_while_the_readers_read(self):
+        fork = self.root / "two.jsonl"
+        fork.write_text("{}\n")
+        self.api.strip_all.return_value = {"fork": "two", "path": str(fork)}
+
+        def readers(api, path, profile):
+            self.assertFalse(fork.exists())
+            self.assertEqual(len(list(self.root.glob("*.jsonl"))), 1)
+            path.write_text("trimmed\n")
+            return {"cost": 1}
+        with patch.object(slim.trim, "trim", side_effect=readers):
+            self.assertEqual(slim.slim(self.path, "trim", summary_profile=Mock()), ("two", {"mode": "trim", "trim": {"cost": 1}}))
+        self.assertEqual(fork.read_text(), "trimmed\n")
+        self.assertEqual(sorted(p.name for p in self.root.glob("*")), ["one.jsonl", "two.jsonl"])
+
+    def test_an_original_opened_meanwhile_goes_on_and_the_copy_is_set_aside(self):
+        fork = self.root / "two.jsonl"
+        fork.write_text("{}\n")
+        with (patch.object(server, "transcript_of", side_effect=lambda sid: str(self.root / f"{sid}.jsonl")),
+              patch.object(server.driver, "registry_record", side_effect=[None, {"pid": 1}]),
+              patch.object(server.slim, "slim", return_value=("two", {})),
+              patch.object(server, "move_keepalive") as moved, self.assertRaises(ValueError)):
+            server.slim_into_fork("one", "trim", 10)
+        moved.assert_not_called()
+        self.assertEqual(sorted(p.name for p in self.root.glob("*")), ["one.jsonl", "two.jsonl.failed"])
 
     def test_agents_and_the_automatic_slim_never_start_it(self):
         with self.assertRaises(ValueError):

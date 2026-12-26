@@ -3701,6 +3701,10 @@ def slim_into_fork(sid, mode, keep):
     if driver.registry_record(sid):
         raise ValueError("the source session is still running")
     fork, _ = slim.slim(path, mode, int(keep or 10), **slim_options(mode))
+    if driver.registry_record(sid):     # readers can take minutes: someone may have opened the original since
+        made = transcript_of(fork) or os.path.join(os.path.dirname(path), fork + ".jsonl")
+        os.rename(made, os.path.splitext(made)[0] + ".jsonl.failed")
+        raise ValueError("the original was opened again while it was being slimmed, so it goes on and the copy was set aside")
     claude_profiles.inherit(sid, fork, path)
     actions.remember_permission(fork, actions.session_permission(sid))
     PATHS.pop(fork, None)

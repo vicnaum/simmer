@@ -17,6 +17,7 @@ from functools import lru_cache, partial
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -242,12 +243,15 @@ def slim(path, mode, keep=10, *, summary_profile=None, owner=None, agents=None):
         result = api.strip_all(path)
     fork, fp = result["fork"], Path(result["path"])
     try:
+        trimmed = _trim_aside(api, fp, profile) if mode == "trim" else None
         info = _finish(api, fp, mode, keep, profile)
         if mode == "smart":
             count = result["tool"]["persisted_count"]
             if count != len(summaries):
                 raise RuntimeError("the stripper did not persist every summarized tool result")
             info["summarized_results"] = count
+        if trimmed:
+            info["trim"] = trimmed
         if owner:
             claude_profiles.claim_copy(fp, fork, owner)
         if _signature(path) != original:
@@ -260,6 +264,25 @@ def slim(path, mode, keep=10, *, summary_profile=None, owner=None, agents=None):
         except OSError:
             pass
         raise
+
+
+def _trim_aside(api, fp, profile):
+    """The readers take minutes: meanwhile the unfinished fork waits in a folder no session list looks into, so
+    nobody opens it and nothing writes to it. It comes back under its name only when it is whole."""
+    aside = Path(tempfile.mkdtemp(prefix=".trim-", dir=fp.parent))
+    files = [fp, Path(str(fp) + ".stripper.json")]
+    try:
+        for file in files:
+            if file.exists():
+                file.rename(aside / file.name)
+        stats = trim.trim(api, aside / fp.name, profile=profile)
+        api.verify(aside / fp.name)
+        for file in reversed(files):        # the transcript last: with it the fork exists
+            if (aside / file.name).exists():
+                (aside / file.name).rename(file)
+        return stats
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
 
 
 def copy_whole(path, title, owner):
@@ -284,8 +307,6 @@ def copy_whole(path, title, owner):
 
 def _finish(api, fp, mode, keep, profile):
     info = {"mode": mode}
-    if mode == "trim":
-        info["trim"] = trim.trim(api, fp, profile=profile)
     if mode in ("offload", "distill"):
         chain = api.chain_of(fp)
         cut = cut_position(chain, keep)

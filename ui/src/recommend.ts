@@ -19,7 +19,7 @@ const PAYBACK_LIMIT = 50 // R4: turns
 const BIG = 700_000 // R5
 const MAX_GOAL = 4000
 
-export type Mode = { mail?: number; count?: number; ctx?: number; cost?: number; error?: string; results?: number }
+export type Mode = { extra?: number; mail?: number; count?: number; ctx?: number; cost?: number; error?: string; results?: number }
 export type Place = 'slim' | 'cold' | 'continue' | 'card'
 export type Facts = {
   place: Place
@@ -97,7 +97,7 @@ export function recommend(f: Facts, mail = mailDefault(f.modes?.stripmail)): Adv
   if (f.place === 'card') return { mode, reason }
   if (f.place === 'cold' || f.place === 'continue') {
     // R3: As is stays the default; a slim is preselected only when it saves $1 or more on this cold wake.
-    const saving = (f.ctx - afterOf(mode === 'strip' && mail ? 'stripmail' : mode, f)) * f.write
+    const saving = (f.ctx - afterOf(mode === 'strip' && mail ? 'stripmail' : mode, f)) * f.write - (f.modes?.[mode]?.extra ?? 0)
     if (saving >= COLD_SAVING) return { mode, reason: reason + ' Saves about $' + saving.toFixed(2) + ' at API prices on this wake.' }
     return { mode: 'asis', reason: 'A slim would save under $' + COLD_SAVING + ' at API prices on this wake.' }
   }
