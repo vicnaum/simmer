@@ -72,7 +72,7 @@ class EstimateTests(unittest.TestCase):
         with patch.dict(server._snapshot, result={"projects": [{"sessions": rows}]}):
             opts = server.slim_options("stripmail")
         preview = api.slim_preview(path, 4000, **opts)
-        choice = slim.estimate(path, preview["tokens_before"], 10, 5, **opts)["modes"]["stripmail"]
+        choice = slim.estimate(path, preview["tokens_before"], 0, 5, **opts)["modes"]["stripmail"]
         fork, _ = slim.slim(path, "stripmail", **opts)
         copy = path.with_name(fork + ".jsonl")
         self.assertIn("review | running", copy.read_text())

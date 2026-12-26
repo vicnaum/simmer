@@ -48,11 +48,11 @@ class Trim(unittest.TestCase):
         self.assertLess(len(trim.render(BLOCKS)), 1000)
 
     def test_applies_what_both_readers_left(self):
-        api = SimpleNamespace(trim_rows=lambda path: {"digest": "d", "lines": 6, "blocks": BLOCKS}, trim_apply=mock.Mock(
+        api = SimpleNamespace(trim_rows=lambda path, keep_prompts=0: {"digest": "d", "lines": 6, "blocks": BLOCKS}, trim_apply=mock.Mock(
             return_value={"deleted_lines": 2, "refused_lines": 0, "removed_records": 1}))
         with answers("2\n6", "none"):
             result = trim.trim(api, "x.jsonl", profile=PROFILE)
-        api.trim_apply.assert_called_once_with("x.jsonl", "d", [[2, 2], [6, 6]])
+        api.trim_apply.assert_called_once_with("x.jsonl", "d", [[2, 2], [6, 6]], keep=())
         self.assertEqual(result["cost"], 1.0)
 
 

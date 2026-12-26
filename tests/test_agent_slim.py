@@ -168,7 +168,7 @@ class RunnerTest(Sandboxed):
         self.assertEqual(agent_slim.get(self.entry["id"])["reason"], "its turn is still running")
         self.rec["status"] = "idle"
         server.run_agent_slims()
-        self.restart.assert_called_once_with(SID, "strip", 10)
+        self.restart.assert_called_once_with(SID, "strip", 10, untouched=False)
         done = agent_slim.get(self.entry["id"])
         self.assertEqual((done["state"], done["fork"], done["before"], done["after"]), ("done", FORK, 600_000, 90_000))
         fork, text = self.sent.call_args.args

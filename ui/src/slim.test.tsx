@@ -1,7 +1,7 @@
 import { MailOption, useMailOption } from './MailOption'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
-import { Slim, nudgeDue } from './Slim'
+import { Slim, keepNumber, nudgeDue } from './Slim'
 import { getSlimEstimate } from './stream'
 import type { Session } from './types'
 
@@ -77,4 +77,8 @@ test('mail option hides without mail and selects the quoted mode above a third',
   expect(html).toContain('checked')
   expect(html).toContain('stripmail')
   expect(renderToStaticMarkup(<Example count={5} mail={.3} />)).not.toContain('checked')
+})
+
+test('the box for untouched prompts: empty means Simmer chooses, 0 slims everything', () => {
+  expect([keepNumber(''), keepNumber('0'), keepNumber('4'), keepNumber('999'), keepNumber('x')]).toEqual(['auto', 0, 4, 200, 'auto'])
 })

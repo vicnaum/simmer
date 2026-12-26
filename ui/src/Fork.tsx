@@ -9,6 +9,7 @@ import type { Session } from './types'
 
 type Estimate = {
   ctx: number
+  keep?: number
   modes?: Record<string, { mail?: number; count?: number; ctx: number; cost: number; error?: string }>
   error?: string
 }
@@ -32,7 +33,7 @@ export function ForkForTask({ s }: { s: Session }) {
     [error, fail] = useState(''),
     [busy, work] = useState(false)
   useEffect(() => {
-    getSlimEstimate<Estimate>(s.sid, 10)
+    getSlimEstimate<Estimate>(s.sid, 'auto')
       .then(set)
       .catch((e) => set({ ctx: s.ctx, error: e.message }))
     get<{ choices?: Record<string, { cost: number }> }>(
@@ -68,7 +69,7 @@ export function ForkForTask({ s }: { s: Session }) {
         name: name.trim(),
         cwd: cwd.trim(),
         start,
-        keep: 10,
+        keep: estimate?.keep ?? 0,
         ...(mode === 'smart' ? { cost: smart } : {}),
       })
       panel()

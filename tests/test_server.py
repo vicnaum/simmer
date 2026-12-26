@@ -750,7 +750,7 @@ class ColdSlimSendTest(unittest.TestCase):
             code, result = server.api_send({**body, "confirm_cold": {"sid": self.source, "cost": quote["cost"]}})
             self.assertEqual(code, 200)
             self.assertEqual((result["sid"], result["fork"], result["woke"]), (self.fork, self.fork, "resumed"))
-            make_fork.assert_called_once_with(f"{self.dir}/source.jsonl", "strip", 3)
+            make_fork.assert_called_once_with(f"{self.dir}/source.jsonl", "strip", 3, untouched=True)
             self.move_hold.assert_called_once_with(self.source, self.fork)
             self.assertEqual(server.outbox.find_request(self.source, self.message)[1]["receipt"]["sid"], self.fork)
             self.assertNotIn((self.source, self.message), server._send_progress)

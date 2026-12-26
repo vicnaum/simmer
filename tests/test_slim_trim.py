@@ -32,6 +32,31 @@ class TrimMode(unittest.TestCase):
         self.assertEqual(modes["trim"]["ctx"], 200_000 - 20_000 - 15_000)
         self.assertAlmostEqual(modes["trim"]["extra"], 1.03, 2)
 
+    def test_the_untouched_range(self):
+        chain = [message("assistant", "a" * 100_000), message("user", "now"), message("assistant", "b" * 100_000)]
+        self.api.slim_preview.return_value = dict(chain=chain, tokens_saved=0, tool_lengths=[],
+                                                  kept=dict(prompts=1, tokens=30_000, from_pos=1))
+        slim._estimate.cache_clear()
+        result = slim.estimate(self.path, 200_000, "auto", 4)
+        self.assertEqual((result["keep"], result["kept"]), (1, 30_000))
+        self.assertEqual(result["modes"]["trim"]["ctx"], 200_000 - 15_000)
+        self.assertEqual(self.api.slim_preview.call_args.kwargs, {"keep_prompts": "auto"})
+        slim.estimate(self.path, 200_000, 10, 4, untouched=False)       # an agent's slim and the automatic one
+        self.assertEqual(self.api.slim_preview.call_args.kwargs, {})
+
+    def test_every_kind_of_slim_leaves_the_range_alone(self):
+        for mode in ("strip", "stripmail", "trim"):
+            for untouched, expected in ((True, {"keep_prompts": 2}), (False, {})):
+                fork = self.root / "two.jsonl"
+                fork.write_text("{}\n")
+                self.api.strip_all.return_value = {"fork": "two", "path": str(fork)}
+                with patch.object(slim.trim, "trim", return_value={}) as readers:
+                    slim.slim(self.path, mode, 2, summary_profile=Mock(), untouched=untouched)
+                flags = self.api.strip_all.call_args.kwargs
+                self.assertEqual({k: v for k, v in flags.items() if k == "keep_prompts"}, expected)
+                if mode == "trim":
+                    self.assertEqual({k: v for k, v in readers.call_args.kwargs.items() if k == "keep_prompts"}, expected)
+
     def test_little_text_is_not_worth_the_readers(self):
         self.assertIn("error", self.estimate([message("assistant", "short")])["trim"])
 

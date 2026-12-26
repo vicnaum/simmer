@@ -120,7 +120,7 @@ export async function earlier(key: string, query: string) {
   }
 }
 
-export async function getSlimEstimate<T>(sid: string, keep: number): Promise<T> {
+export async function getSlimEstimate<T>(sid: string, keep: number | 'auto'): Promise<T> {
   const signal = AbortSignal.timeout(300000)
   try {
     return await get<T>('/api/slim-estimate?' + new URLSearchParams({ sid, keep: String(keep) }), signal)

@@ -115,9 +115,9 @@ def as_ranges(numbers):
     return out
 
 
-def trim(api, path, *, profile=None):
+def trim(api, path, *, profile=None, keep_prompts=0):
     """Trim the fork at `path` in place. -> {"deleted_lines", "cost", ...}"""
-    view = api.trim_rows(path)
+    view = api.trim_rows(path, keep_prompts=keep_prompts)
     profile = profile or claude_profiles.get()
     with ThreadPoolExecutor(MAX_WORKERS) as executor:
         try:
@@ -126,6 +126,6 @@ def trim(api, path, *, profile=None):
             executor.shutdown(wait=True, cancel_futures=True)
             raise
     drop = set().union(*(numbers for numbers, _ in results)) if results else set()
-    stats = api.trim_apply(path, view["digest"], as_ranges(drop))
+    stats = api.trim_apply(path, view["digest"], as_ranges(drop), keep=view.get("keep") or ())
     return {**{k: stats[k] for k in ("deleted_lines", "refused_lines", "removed_records")},
             "cost": round(sum(cost for _, cost in results), 2)}

@@ -10,7 +10,9 @@
   smart    summarize large inline text tool results with Haiku; keep each full result in the fork's tool-results
            directory and preserve the dialogue and smaller tool results
 
-The cut always lands on the start of one of the user's prompts, so no tool call / result pair is split.
+The cut always lands on the start of one of the user's prompts, so no tool call / result pair is split. What the user
+starts leaves everything from his Nth last prompt on untouched, tool calls and agent mail included (`keep`; 0: nothing).
+A slim an agent asked for, or the automatic one, treats that range like the rest: many workers have one prompt only.
 """
 from copy import deepcopy
 from functools import lru_cache, partial
@@ -92,7 +94,19 @@ def slims_before(path, limit=50):
     return count
 
 
-def estimate(path, ctx, keep, price_in, *, agents=None):
+KEEP = range(0, 201)
+
+
+def keep_ok(keep):
+    return type(keep) is int and keep in KEEP
+
+
+def _untouched(api, keep, untouched=True):
+    """The keep_prompts argument for the stripper, when it knows it and there is something to keep."""
+    return {"keep_prompts": keep} if untouched and keep and getattr(api, "KEEP_PROMPTS", False) else {}
+
+
+def estimate(path, ctx, keep, price_in, *, agents=None, untouched=True):
     """estimated context after each mode, its wake cost, and the Haiku cost of distilling"""
     path = Path(path).absolute()
     stat = path.stat()
@@ -100,14 +114,14 @@ def estimate(path, ctx, keep, price_in, *, agents=None):
     haiku_in, _ = api.prices(HAIKU)
     # Account previews annotate individual choices. Never share those edits.
     roster = json.dumps(agents, sort_keys=True) if agents and getattr(api, "MAIL_PREVIEW", False) else None
-    return deepcopy(_estimate(path, stat.st_size, stat.st_mtime_ns, keep, ctx, price_in, haiku_in, roster))
+    return deepcopy(_estimate(path, stat.st_size, stat.st_mtime_ns, keep, ctx, price_in, haiku_in, roster, untouched))
 
 
 @lru_cache(maxsize=128)
-def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
+def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster, untouched):
     api = skills_api.require()
     if hasattr(api, "slim_preview"):
-        options = {"agents": json.loads(roster)} if roster else {}
+        options = {**({"agents": json.loads(roster)} if roster else {}), **_untouched(api, keep, untouched)}
         preview = api.slim_preview(path, SMART_MIN_CHARS, **options)
     else:
         preview = {"tokens_saved": api.strip_all(path, dry_run=True)["tokens_saved"], "chain": api.chain_of(path)}
@@ -117,7 +131,10 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
             preview["tool_error"] = str(e)
     after_strip = max(ctx - preview["tokens_saved"], 0)
     chain = preview["chain"]
-    cut = cut_position(chain, keep)
+    kept = preview.get("kept")
+    if keep == "auto":
+        keep = kept["prompts"] if kept else 0
+    cut = cut_position(chain, max(keep, 1))
     fixed = min(38_000, int(after_strip * 0.8))   # system prompt, tools, skills, memory: stays whatever we do
     if cut is None:
         offload = distill = after_strip
@@ -127,6 +144,8 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
         tail = len(dialogue(chain, cut, len(chain)))
         frac = tail / max(head + tail, 1)
         offload = fixed + int((after_strip - fixed) * frac) + 1_500
+        if kept and kept["tokens"]:
+            offload = fixed + kept["tokens"] + 1_500
         distill = offload + 3_500
         head_chars = head
     cost = lambda t: round(t * price_in * 2 / 1e6, 2)    # cold wake = cache write of the whole context
@@ -141,7 +160,7 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
         after_mail = max(after_strip - mail["tokens_saved"], 0)
         modes["stripmail"] = dict(ctx=after_mail, cost=cost(after_mail), mail=mail["share"], count=mail["count"])
     if hasattr(api, "trim_rows"):
-        cut_chars, read_chars = trim_sizes(chain)
+        cut_chars, read_chars = trim_sizes(chain, kept.get("from_pos") if kept else None)
         after_trim = max((modes.get("stripmail") or modes["strip"])["ctx"] - int(cut_chars / TRIM_CHARS_PER_TOKEN), 0)
         modes["trim"] = ({"ctx": after_trim, "cost": cost(after_trim), "extra": round(read_chars * trim.COST_PER_CHAR, 2)}
                          if cut_chars >= TRIM_MIN_CUT else {"error": "Little of the agent's own text to trim"})
@@ -153,7 +172,7 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
         # Allow for prompt overhead and output in the approximate Haiku quote.
         extra = round(sum(n / 4 + 1_500 for n in lengths) * haiku_in / 1e6, 3)
         modes["smart"] = {"ctx": smart_ctx, "cost": cost(smart_ctx), "extra": extra, "results": len(lengths)}
-    return {"ctx": ctx, "prompts": prompts, "keep": keep, "cut": cut,
+    return {"ctx": ctx, "prompts": prompts, "keep": keep, "cut": cut, "kept": kept["tokens"] if kept else 0,
             "modes": modes}
 
 
@@ -163,12 +182,14 @@ TRIM_CHARS_PER_TOKEN = 3
 TRIM_MIN_CUT = 18_000
 
 
-def trim_sizes(chain):
-    """(characters the readers will probably delete, characters they get)"""
+def trim_sizes(chain, stop=None):
+    """(characters the readers will probably delete, characters they get); nothing goes from position `stop` on"""
     cut = read = 0
-    for o in chain:
+    for i, o in enumerate(chain):
         text = _text(o)
-        if o.get("type") == "assistant":
+        if stop is not None and i >= stop:
+            read += len(text)
+        elif o.get("type") == "assistant":
             cut, read = cut + TRIM_CUT * len(text), read + len(text)
         elif text.startswith("<persisted-range") or o.get("isCompactSummary"):
             cut, read = cut + TRIM_SUMMARY_CUT * len(text), read + len(text)
@@ -215,7 +236,7 @@ def _signature(path):
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
-def slim(path, mode, keep=10, *, summary_profile=None, owner=None, agents=None):
+def slim(path, mode, keep=0, *, summary_profile=None, owner=None, agents=None, untouched=True):
     """-> (fork session id, info). The original transcript is not modified. owner: the login the fork is for,
     when it isn't the source's (claude_profiles.login_owner)."""
     if mode not in MODES:
@@ -238,12 +259,12 @@ def slim(path, mode, keep=10, *, summary_profile=None, owner=None, agents=None):
             raise ValueError("the source transcript changed during summarization")
         result = api.persist_tool_summaries(path, summaries)
     elif mode in ("stripmail", "trim"):
-        result = api.strip_all(path, mail=True, agents=agents)
+        result = api.strip_all(path, mail=True, agents=agents, **_untouched(api, keep, untouched))
     else:
-        result = api.strip_all(path)
+        result = api.strip_all(path, **_untouched(api, keep, untouched))
     fork, fp = result["fork"], Path(result["path"])
     try:
-        trimmed = _trim_aside(api, fp, profile) if mode == "trim" else None
+        trimmed = _trim_aside(api, fp, profile, _untouched(api, keep, untouched)) if mode == "trim" else None
         info = _finish(api, fp, mode, keep, profile)
         if mode == "smart":
             count = result["tool"]["persisted_count"]
@@ -266,7 +287,7 @@ def slim(path, mode, keep=10, *, summary_profile=None, owner=None, agents=None):
         raise
 
 
-def _trim_aside(api, fp, profile):
+def _trim_aside(api, fp, profile, untouched):
     """The readers take minutes: meanwhile the unfinished fork waits in a folder no session list looks into, so
     nobody opens it and nothing writes to it. It comes back under its name only when it is whole."""
     aside = Path(tempfile.mkdtemp(prefix=".trim-", dir=fp.parent))
@@ -275,7 +296,7 @@ def _trim_aside(api, fp, profile):
         for file in files:
             if file.exists():
                 file.rename(aside / file.name)
-        stats = trim.trim(api, aside / fp.name, profile=profile)
+        stats = trim.trim(api, aside / fp.name, profile=profile, **untouched)
         api.verify(aside / fp.name)
         for file in reversed(files):        # the transcript last: with it the fork exists
             if (aside / file.name).exists():
@@ -309,7 +330,7 @@ def _finish(api, fp, mode, keep, profile):
     info = {"mode": mode}
     if mode in ("offload", "distill"):
         chain = api.chain_of(fp)
-        cut = cut_position(chain, keep)
+        cut = cut_position(chain, max(keep, 1))
         if cut is not None:
             summary = None
             if mode == "distill":

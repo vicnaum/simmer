@@ -307,13 +307,13 @@ async function progress(sid: string, id: string) {
     await delay(500)
   }
 }
-export async function drain(session: Session, mode?: string, keep = 10) {
+export async function drain(session: Session, mode?: string, keep = 0) {
   const work = () => drainOwned(session, mode, keep)
   if (typeof navigator !== 'undefined' && navigator.locks)
     return navigator.locks.request('sess.send.' + session.sid, work)
   return work()
 }
-async function drainOwned(session: Session, mode?: string, keep = 10) {
+async function drainOwned(session: Session, mode?: string, keep = 0) {
   const { sid } = session
   const item = local(sid).find(
     (i) => ['waiting', 'confirm', 'sending', 'unconfirmed'].includes(i.state) && !i.source,
