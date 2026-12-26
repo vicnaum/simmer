@@ -598,9 +598,16 @@ class Ledger:
         pool = {"claude": "account", "claude-b": "account", "codex": "codex"}[provider]
         with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
             conn.execute("BEGIN")
-            meter = conn.execute("""SELECT ts,used,resets FROM meters
-                WHERE provider=? AND window='weekly' AND pool=? AND resets<=? AND ts<resets
-                ORDER BY ts DESC, resets DESC, used DESC LIMIT 1""", (provider, pool, now)).fetchone()
+            # An account's weeks don't overlap. A reading of the other account's meter can be filed here by mistake,
+            # so of overlapping weeks only the one with the most readings counts.
+            weeks = conn.execute("""SELECT resets,count(*) FROM meters
+                WHERE provider=? AND window='weekly' AND pool=? AND resets IS NOT NULL
+                GROUP BY resets ORDER BY resets DESC""", (provider, pool)).fetchall()
+            week = next((resets for resets, readings in weeks if resets <= now and not any(
+                more > readings and abs(other - resets) < _WEEK for other, more in weeks)), None)
+            meter = week and conn.execute("""SELECT ts,used,resets FROM meters
+                WHERE provider=? AND window='weekly' AND pool=? AND resets=? AND ts<resets
+                ORDER BY ts DESC, used DESC LIMIT 1""", (provider, pool, week)).fetchone()
             if not meter:
                 return None
             measured, used, resets = meter

@@ -88,6 +88,16 @@ class PlanValueTest(unittest.TestCase):
             period = ledger.read_finished_period("claude", now=week + 20)
         self.assertEqual((period["used_pct"], period["resets"]), (80, week))
 
+    def test_a_stray_reading_of_the_other_account_is_not_the_finished_week(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with Ledger(root / "claude", root / "codex", root / "sess") as ledger:
+            week = 7 * 86400
+            for ts, used, resets in ((week - 20, 98, week), (week - 10, 99, week), (week + 500, 66, week + 1000)):
+                ledger.conn.execute("INSERT INTO meters VALUES ('claude','weekly','account',?,?,?)", (ts, used, resets))
+            ledger.conn.commit()
+            period = ledger.read_finished_period("claude", now=week + 2000)
+        self.assertEqual((period["used_pct"], period["resets"]), (99, week))
+
 
 class StatusLineTest(unittest.TestCase):
     sid = "7" * 8 + "-7777-7777-7777-777777777777"

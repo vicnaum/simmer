@@ -708,14 +708,16 @@ def take_resume_quote(sid):
             return quotes.pop(sid, None)
 
 
-def write_hooks_settings():
+def hook_command(name, *args):
     # A Mac without developer tools has no working python3, so use the one Simmer runs on.
-    def hook(name, *args):
-        command = shlex.join([sys.executable, "-B", os.path.join(HERE, "hooks", name), *args])
-        # Claude runs hooks in its own environment, which doesn't know about Simmer's state folder (a second
-        # account's sessions also have their own Claude folder), so always say where it is.
-        return f"SESS_DIR={shlex.quote(SESS)} {command}"
+    command = shlex.join([sys.executable, "-B", os.path.join(HERE, "hooks", name), *args])
+    # Claude runs hooks in its own environment, which doesn't know about Simmer's state folder (a second
+    # account's sessions also have their own Claude folder), so always say where it is.
+    return f"SESS_DIR={shlex.quote(SESS)} {command}"
 
+
+def write_hooks_settings():
+    hook = hook_command
     cmd = hook("sess_hook.py")
     settings = {"statusLine": {"type": "command", "command": hook("status_line.py")}, "hooks": {
         "PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 3600}]}],
@@ -1170,8 +1172,42 @@ def verify_b_job(existing, profile, *, sid=None):
         raise ValueError("The saved Claude B job has options for Remote Control or an account switch.")
 
 
+def _own_command(command, account):
+    """The hook command as it is now, if this is one of Simmer's own from another place."""
+    try:
+        name = next((os.path.basename(word) for word in shlex.split(command)
+                     if os.path.basename(word) in ("sess_hook.py", "status_line.py", "claude_status.py")), None)
+    except ValueError:
+        return command
+    if not name:
+        return command
+    return hook_command("sess_hook.py") if name == "sess_hook.py" else (
+        hook_command("status_line.py", *(["b"] if account == "b" else [])))
+
+
+def refresh_hooks(options, account="a"):
+    """Workers of the second account are started with the hook settings written out in full. Their commands name the
+    place Simmer ran from at that time: point them to this one. Everything else stays."""
+    options = list(options)
+    for i, option in enumerate(options[1:], 1):
+        if options[i - 1] != "--settings" or not isinstance(option, str) or not option.lstrip().startswith("{"):
+            continue
+        settings = json.loads(option)
+        entries = [hook for groups in (settings.get("hooks") or {}).values() for group in groups
+                   for hook in group.get("hooks", [])] + [settings.get("statusLine") or {}]
+        changed = False
+        for entry in entries:
+            command = entry.get("command")
+            if isinstance(command, str) and (now := _own_command(command, account)) != command:
+                entry["command"], changed = now, True
+        if changed:
+            options[i] = json.dumps(settings, separators=(",", ":"))
+    return options
+
+
 def _add_mod(existing, profile=None):
-    """A closed session keeps the options it was started with. Add sess's mod to them before it wakes up."""
+    """A closed session keeps the options it was started with. Add sess's mod to them before it wakes up, and bring
+    hook commands written out in them up to date."""
     import mod_bridge
 
     job = existing.get("id") or ""
@@ -1182,11 +1218,14 @@ def _add_mod(existing, profile=None):
         with open(path) as f:
             saved = json.load(f)
         options = saved["respawnFlags"]
-        if (saved["sessionId"] == existing["sessionId"] and isinstance(options, list)
-                and mod_bridge.MOD not in options and (extra := mod_bridge.flags())):
-            saved["respawnFlags"] = options + extra
-            atomic_json(path, saved)
-    except (OSError, KeyError, TypeError, ValueError) as e:
+        if saved["sessionId"] == existing["sessionId"] and isinstance(options, list):
+            updated = refresh_hooks(options, profile.id if profile else "a")
+            if mod_bridge.MOD not in updated:
+                updated += mod_bridge.flags()
+            if updated != options:
+                saved["respawnFlags"] = updated
+                atomic_json(path, saved)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
         print(f"sess: the mod couldn't be added to job {existing.get('id')}, typing instead: {e}", file=sys.stderr)
 
 

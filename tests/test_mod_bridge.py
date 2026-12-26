@@ -408,6 +408,22 @@ class SavedOptionsTests(unittest.TestCase):
         self.assertEqual(self.options(saved), wanted)
         self.assertEqual(self.options(wanted), wanted)
 
+    def test_hooks_written_out_in_the_options_follow_simmer(self):
+        hook = lambda command: {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
+        chat = "/x/agent-chat hook Stop"
+        old = {"hooks": {"Stop": [hook("SESS_DIR=/s python3 /old/hooks/sess_hook.py"), hook(chat)]},
+               "statusLine": {"type": "command", "command": "python3 /old/hooks/claude_status.py /s"}, "env": {"A": "1"}}
+        flags = self.options({"sessionId": "s1", "respawnFlags": ["--settings", json.dumps(old), "--model", "opus"]}
+                             )["respawnFlags"]
+        new = json.loads(flags[1])
+        self.assertEqual([g["hooks"][0]["command"] for g in new["hooks"]["Stop"]], [actions.hook_command("sess_hook.py"), chat])
+        self.assertEqual(new["statusLine"]["command"], actions.hook_command("status_line.py"))
+        self.assertEqual((new["env"], flags[2:4]), ({"A": "1"}, ["--model", "opus"]))
+        self.assertEqual(actions.refresh_hooks(flags), flags)       # nothing left to change
+        marked = json.loads(actions.refresh_hooks(["--settings", json.dumps(old)], "b")[1])
+        self.assertTrue(marked["statusLine"]["command"].endswith("status_line.py b"))
+        self.assertEqual(actions.refresh_hooks(["--settings", "/s/hooks-settings.json"]), ["--settings", "/s/hooks-settings.json"])
+
     def test_anything_unexpected_is_left_alone(self):
         for saved, sid in (({"sessionId": "s1", "respawnFlags": []}, "s2"), ({"sessionId": "s1"}, "s1"),
                            ({"sessionId": "s1", "respawnFlags": "--model"}, "s1")):

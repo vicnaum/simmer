@@ -30,6 +30,15 @@ class ClaudeProfilesTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"SESS_CLAUDE_HOME": str(self.a), "SESS_DIR": str(self.state)}))
         self.enterContext(patch.object(actions, "SESS", str(self.state)))
 
+    def test_a_status_snapshot_without_an_account_follows_the_marked_one_beside_it(self):
+        sid = "8" * 8 + "-8888-8888-8888-888888888888"
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            self.assertEqual(claude_profiles.snapshot_account(sid, {"sid": sid}, {}, state), "a")
+            (state / "status").mkdir()
+            (state / "status" / f"b-{sid}.json").write_text("{}")
+            self.assertEqual(claude_profiles.snapshot_account(sid, {"sid": sid}, {}, state), "b")
+
     def test_new_requires_verified_b_login_before_creating_a_folder(self):
         self.assertIn("Not configured", actions.b_unavailable(None))
         with patch.object(actions.subprocess, "run") as run:
