@@ -96,6 +96,7 @@ export function Links({ sid }: { sid: string }) {
       const id = ++current,
         group = a.closest('.path-segments') || a
       const active = () => live && current === id && a.isConnected
+      const source = !!a.dataset.source // set only during the click of 'Show source'
       let status = group.nextElementSibling as HTMLElement | null
       if (!status?.matches('.path-link-status')) {
         status = document.createElement('span')
@@ -133,7 +134,7 @@ export function Links({ sid }: { sid: string }) {
         } else if (['dir', 'other'].includes(r.kind)) {
           const result = await post<{ note?: string }>('reveal', { path: r.path })
           status.textContent = ' ' + (result.note || 'Revealed in Finder')
-        } else if (isPage(r.path) && !a.dataset.source) {
+        } else if (isPage(r.path) && !source) {
           await post('reveal', { path: r.path, browser: true })
           status.textContent = ' Opened in browser '
           const button = document.createElement('button')

@@ -75,6 +75,11 @@ test('nested worktree, workers of a sleeping or archived lead, and search', () =
     expect(view.kids.get('parent')).toEqual([data.sessions.worker])
     expect(view.open[0].top).toEqual([data.sessions.parent])
   }
+  // A session the user talks to is not folded away under an archived lead.
+  data.sessions.worker.agent_only = false
+  const own = organize(data, false, '')
+  expect(own.kids.get('parent')).toBeUndefined()
+  expect(own.open[0].top).toContain(data.sessions.worker)
 })
 test('incremental windows retain history, errors keep cursor, rewind invalidates earlier requests', () => {
   const row = { k: 'text', pos: 1, text: 'hi', ts: 0 }
