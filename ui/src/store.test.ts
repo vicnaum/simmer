@@ -79,7 +79,8 @@ test('nested worktree, workers of a sleeping or archived lead, and search', () =
   data.sessions.worker.agent_only = false
   const own = organize(data, false, '')
   expect(own.kids.get('parent')).toBeUndefined()
-  expect(own.open[0].top).toContain(data.sessions.worker)
+  // its folder is a project of its own, below the lead's
+  expect(own.open.flatMap((p) => [p, ...p.children]).some((p) => p.top.includes(data.sessions.worker))).toBe(true)
 })
 test('incremental windows retain history, errors keep cursor, rewind invalidates earlier requests', () => {
   const row = { k: 'text', pos: 1, text: 'hi', ts: 0 }

@@ -121,8 +121,8 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
     // Under its lead also while that one sleeps or is archived: alone it would look like a session of the user's.
     const parent = data.sessions[s.parent]
     if (!parent || !groups.has(parent.cwd)) return
-    // But a session the user talks to or starred is never folded away under an archived one.
-    if (parent.state === 'done' && !parent.running && (!s.agent_only || starred(s))) return
+    // But a running session the user talks to, or a starred one, is never folded away under an archived one.
+    if (parent.state === 'done' && !parent.running && (s.running && s.agent_only === false || starred(s))) return
     const inside = s.cwd === parent.cwd || s.cwd.startsWith(parent.cwd.replace(/\/$/, '') + '/')
     const moved = (r: LayoutSession) => r.original_cwd && r.original_cwd !== r.cwd
     if (inside || (!moved(s) && !moved(parent))) return parent
