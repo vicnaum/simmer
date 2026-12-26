@@ -849,6 +849,14 @@ def distill_snapshot(path, through=None):
     return end, leaf if dead else None
 
 
+def went_on(path, start):
+    """Whether the main conversation has messages written after this position (not just bookkeeping records)."""
+    with open(path, "rb") as stream:
+        end = _line_boundary(stream, os.fstat(stream.fileno()).st_size)
+        return any(isinstance(r, dict) and r.get("type") in ("user", "assistant") and not r.get("isSidechain")
+                   for _, r in _parse(stream, start, end))
+
+
 _CONTEXT_ERROR = re.compile(
     r"\b(?:prompt is too long|request too large|context[_ ]length[_ ]exceeded|"
     r"context window (?:is full|exceeded)|exceed(?:s|ed) (?:the )?(?:maximum )?context"

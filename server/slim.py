@@ -339,10 +339,10 @@ def size_map(path, end=None, leaf=None, *, free=None, previous_path=None):
     return skills_api.require()._stripper("size-map", path, *flags)
 
 
-def build_distilled(path, work, plan):
+def build_distilled(path, work, plan, tail=None):
     path = Path(path).absolute()
     spec = {"end": work["end"], "leaf": work.get("leaf"), "digest": work["size"]["digest"],
-            "epochs": plan["epochs"], "title": work["title"]}
+            "epochs": plan["epochs"], "title": work["title"], "tail": tail}
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=work.get("directory") or path.parent) as file:
         json.dump(spec, file, ensure_ascii=False)
         file.flush()
@@ -420,8 +420,10 @@ def distill_plan(raw, work, *, final=None):
     if start != len(rows) + 1:
         raise ValueError("The plan must cover every turn.")
     if final is not None and work.get("approved") is not None:
-        if distill_decisions({"epochs": result, "rules": rules}) != work["approved"]:
-            raise ValueError("The final draft changed an approved epoch or rule.")
+        if distill_decisions({"epochs": result, "rules": rules})["epochs"] != work["approved"]["epochs"]:
+            raise ValueError("The final draft changed an approved epoch.")
+        # The distiller writes the rules out again and slips now and then (a quotation mark): the approved text counts.
+        rules = work["approved"]["rules"]
     removed = sum(epoch["before"] - epoch["after"] for epoch in result)
     return {"epochs": result, "rules": rules, "context": max(0, work["ctx"] - removed),
             "finalized": raw.get("finalized"), "_inlined": bool(sections) or bool(raw.get("_inlined")),

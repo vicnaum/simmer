@@ -199,6 +199,52 @@ class SmartDistillTest(unittest.TestCase):
         self.assertTrue(tight["map"]["over_budget"])
         self.assertRegex(result["map"]["lines"][1], r"^#m3-#m6 \(3 background notices, \d+ tok\)$")
 
+    def test_what_came_after_the_snapshot_is_kept_word_for_word(self):
+        def rows(*items):
+            return "".join(json.dumps({"uuid": uid, "parentUuid": parent, "type": role, "sessionId": "s",
+                                       "message": {"id": uid, "content": [{"type": "text", "text": text}]}}) + "\n"
+                           for uid, parent, role, text in items)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "scratch-tail.jsonl"
+            path.write_text(rows(("a1", None, "user", "Old question"), ("a2", "a1", "assistant", "OLD DETAILS"),
+                                 ("b1", "a2", "user", "Second"), ("b2", "b1", "assistant", "SECOND DETAILS")))
+            size, end = server.slim.size_map(path), path.stat().st_size
+            work = {"id": "w", "size": size, "end": end, "ctx": size["context"], "title": "t", "mode": "fresh",
+                    "sid": "s", "path": str(path)}
+            plan = server.slim.distill_plan({"work": "w", "epochs": [{"first_id": "#a1", "last_id": "#b1", "topic": "All",
+                                             "decision": "summarize", "summary": "It is settled."}]}, work)
+            with patch.object(server, "distill_rewound_end", return_value=None):
+                self.assertIsNone(server.distill_tail(work))
+                self.assertFalse(server.transcript.went_on(path, end))
+                with path.open("a") as f:
+                    f.write(rows(("c1", "b2", "user", "[agent-chat] a worker reports"), ("c2", "c1", "assistant", "NEW RESULT")))
+                    f.write(json.dumps({"type": "custom-title", "customTitle": "t"}) + "\n")
+                tail = server.distill_tail(work)
+            self.assertTrue(server.transcript.went_on(path, end))
+            staged, _ = server.slim.build_distilled(path, work, plan, tail)
+            text = staged.read_text()
+            self.assertNotIn("OLD DETAILS", text)
+            self.assertIn("It is settled.", text)
+            self.assertLess(text.index("It is settled."), text.index("a worker reports"))
+            self.assertIn("NEW RESULT", text)
+            # gone back to an earlier point meanwhile: the plan no longer fits
+            with path.open("a") as f:
+                f.write(rows(("d1", "a2", "user", "Something else"), ("d2", "d1", "assistant", "Other way")))
+            with self.assertRaisesRegex(Exception, "earlier point"):
+                server.slim.build_distilled(path, work, plan, {"end": path.stat().st_size, "leaf": "d2"})
+
+    def test_final_plan_keeps_the_approved_rules_but_not_changed_epochs(self):
+        size = {"digest": "d", "turns": [dict(first_uuid=f"u{i}", last_uuid=f"v{i}", index=i, id=f"#u{i}", last_id=f"#u{i}",
+                                              tokens={"user": 5}) for i in (1, 2)]}
+        epochs = [dict(first_id=f"#u{i}", last_id=f"#u{i}", topic="t", decision="keep") for i in (1, 2)]
+        work = {"id": "w", "size": size, "ctx": 10}
+        draft = server.slim.distill_plan({"work": "w", "epochs": epochs, "rules": ["say «yes»"]}, work)
+        work["approved"] = server.slim.distill_decisions(draft)
+        final = {"work": "w", "finalized": "x", "epochs": epochs, "rules": ["say 'yes'"]}
+        self.assertEqual(server.slim.distill_plan(final, work, final="x")["rules"], ["say «yes»"])
+        with self.assertRaisesRegex(ValueError, "changed an approved epoch"):
+            server.slim.distill_plan({**final, "epochs": [epochs[0], {**epochs[1], "decision": "drop"}]}, work, final="x")
+
     def test_continue_reuses_existing_ids_and_sends_only_new_map_lines(self):
         source = "11111111-1111-4111-8111-111111111111"
         previous = {"retained": ["earlier"], "plan": {"rules": ["Keep decisions verbatim."]},

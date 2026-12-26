@@ -3134,22 +3134,33 @@ def distill_remove_work(work):
     actions.DIALOGS.bump()
 
 
+def distill_tail(work):
+    """Where the original stands now, if it went on after the snapshot the plan covers (answering its workers, for
+    example): those turns are carried over word for word. A discussion inside the session itself is not carried."""
+    if work["mode"] == "session" or work.get("revived"):
+        return None
+    end, leaf = transcript.distill_snapshot(work["path"], distill_rewound_end(work["sid"], work["path"]))
+    return {"end": end, "leaf": leaf} if end > work["end"] else None
+
+
 def distill_publish(work, plan):
     sid, path = work["sid"], work["path"]
     if work.get("fork_task"):
         return distill_publish_fork(work, plan)
     prompts = distill_prompts_after(path, work["source_after"])
-    source_changed = (bool(prompts) if work["mode"] != "session" else
-                      any(not p[2].startswith(work["tag"] + " ") for p in prompts))
-    if source_changed:
+    # Newer messages of the user's are carried over like everything else (distill_tail), except after a discussion
+    # inside the session itself, which is taken out again.
+    if (any(not p[2].startswith(work["tag"] + " ") for p in prompts) if work["mode"] == "session"
+            else prompts and work.get("revived")):
         raise ValueError("The original received another message. Start a new distill to include it.")
     source = live_rec(sid)
     if source and [source.get(k) for k in ("pid", "_proc_start", "jobId", "kind")] != work["source_process"]:
         raise ValueError("The original process changed during the discussion.")
     distill_idle(sid, source, scan(path, source["_proc_start"] if source else 0))
     if not work.get("stage"):
-        stage, fork = slim.build_distilled(path, work, plan)
-        work.update(stage=str(stage), fork=str(fork))
+        tail = distill_tail(work)
+        stage, fork = slim.build_distilled(path, work, plan, tail)
+        work.update(stage=str(stage), fork=str(fork), tail=tail)
         distill_save(work)
     stage, fork = Path(work["stage"]), Path(work["fork"])
     # Validate again after building, before changing either live process.
@@ -3179,6 +3190,14 @@ def distill_publish(work, plan):
     if distill_prompts_after(path, work["source_after"]) != prompts:
         raise ValueError("The original received another message before it stopped.")
     if stage.exists():
+        # The original is stopped now. If it said more while the copy was being built, build it again with that.
+        tail = distill_tail(work)
+        if tail and transcript.went_on(path, (work.get("tail") or work)["end"]):
+            old = stage
+            stage, fork = slim.build_distilled(path, work, plan, tail)
+            work.update(stage=str(stage), fork=str(fork), tail=tail)
+            distill_save(work)
+            old.unlink()
         if fork.exists():
             raise ValueError("The distill fork destination already exists.")
         stage.rename(fork)
@@ -3200,6 +3219,8 @@ def distill_publish(work, plan):
         mapped.append({"first_turn": first, "last_turn": last, "topic": e["topic"],
                        "first_id": retained[first - 1]["id"], "last_id": retained[last - 1]["last_id"],
                        "decision_applied": e["decision"], "decision": "keep"})
+    if mapped and not (work["mode"] == "session" or work.get("revived")):
+        retained = retained[:max(m["last_turn"] for m in mapped)]   # carried-over turns are new to the next distill
     memory = {"work": work["id"], "goal": work["goal"], "plan": plan, "source": sid, "fork": published,
               "applied_at": time.time(), "retained": [r["first_uuid"] for r in retained],
               "retained_ends": [r["last_uuid"] for r in retained], "mapped_epochs": mapped}
