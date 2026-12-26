@@ -82,7 +82,7 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
     const p = data.projects[s.cwd]
     return [
       s.title, s.name, s.agent && '@' + s.agent, s.agent_was && '@' + s.agent_was,
-      s.claude_name, s.last_prompt, s.cwd, s.sid, p?.name, p?.folder,
+      s.claude_name, s.last_prompt, s.cwd, s.sid, s.key, p?.name, p?.folder,
     ].some((value) => value?.toLowerCase().includes(q))
   }
 
