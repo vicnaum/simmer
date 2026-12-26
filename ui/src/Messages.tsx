@@ -7,7 +7,7 @@ import { type Item, enqueue } from './delivery'
 import type { Session } from './types'
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { useStore, resolve } from './store'
-import { md, renderPromptText } from './text'
+import { md, renderPromptText, sentPaths } from './text'
 import { collapsePokes, finalAnswers } from './turns'
 import { fmtTime } from './format'
 import type { ImageRef, Row } from './types'
@@ -80,7 +80,7 @@ function SentFiles({ input, query }: { input: string; query: string }) {
     caption = ''
   try {
     const sent = JSON.parse(input)
-    if (Array.isArray(sent.files)) files = sent.files.filter((f: unknown) => typeof f === 'string')
+    files = sentPaths(sent.files)
     if (typeof sent.caption === 'string') caption = sent.caption
   } catch {
     return null

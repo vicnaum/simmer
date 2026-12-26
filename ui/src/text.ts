@@ -172,6 +172,18 @@ function listIndent(spaces: string) {
   for (const space of spaces) column += space === '\t' ? 4 - (column % 4) : 1
   return column
 }
+/** The paths of a SendUserFile call. Agents sometimes write the list as text, also inside a list: '["/a.html"]'. */
+export function sentPaths(files: unknown): string[] {
+  if (Array.isArray(files)) return files.flatMap(sentPaths)
+  if (typeof files !== 'string' || !files.trim()) return []
+  if (/^\s*\[\s*"/.test(files))
+    try {
+      return sentPaths(JSON.parse(files))
+    } catch {
+      // a file whose name really looks like that
+    }
+  return [files]
+}
 export function md(src: string, base = '') {
   const lines = esc(src).split(/\r?\n/)
   const out = []

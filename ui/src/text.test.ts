@@ -1,6 +1,6 @@
 import { droppedPaths } from './text'
 import { expect, test } from 'vitest'
-import { md, renderPromptText } from './text'
+import { md, renderPromptText, sentPaths } from './text'
 import { finalAnswers, collapsePokes } from './turns'
 
 // Same list cases and expected markup as WebMarkdownListTest in test_server.py.
@@ -91,4 +91,13 @@ test('answers in a message are shown under their question, without ids', () => {
       '<div><span>Rename?</span><i>Not needed</i></div></div>',
   )
   expect(renderPromptText('Answer to "nothing" he said')).toBe('Answer to &quot;nothing&quot; he said')
+})
+
+test('sent files written as text, also inside a list, are unpacked', () => {
+  expect(sentPaths(['/a b.html', '/c.png'])).toEqual(['/a b.html', '/c.png'])
+  expect(sentPaths(['["/a.html", "/b.png"]'])).toEqual(['/a.html', '/b.png'])
+  expect(sentPaths('["/a.html"]')).toEqual(['/a.html'])
+  expect(sentPaths('/a.html')).toEqual(['/a.html'])
+  expect(sentPaths(['["broken.html'])).toEqual(['["broken.html'])
+  expect(sentPaths(undefined)).toEqual([])
 })
