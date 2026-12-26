@@ -3,7 +3,7 @@
   --line: #e2e0d9; --accent: #2f6fde; --accent-ink: #fff; --warm: #c96a0a; --ok: #2c9a5a; --busy: #7a4fd6;
   --bad: #c73b3b; --chip: #efeee9; --bubble: #e9eef9; --code: #f3f2ee; --hl: #fff4e0; --hl-line: #f0c27a;
   --side-text: #625e55; --side-warm-text: #8a4500; --side-green-text: #24633b; --side-yellow-text: #765800;
-  --side-red-text: #a52b2b; --side-selected: #fff; --side-selected-edge: #2f6fde;
+  --side-red-text: #a52b2b; --side-selected: #2563d9;
   --codex-tag-ink: #552991; --agent-tag-ink: #14594e; --agent-tag-fill: #d3ebe4;
   --ask: #6a3fc0; --ask-bg: #4b2a86; --ask-line: #7d5cc0; --ask-ink: #f7f3ff; --ask-mute: #d0c0f0;
   color-scheme: light;
@@ -14,7 +14,7 @@
     --line: #2f2e2b; --accent: #6c9cf0; --accent-ink: #10131a; --warm: #f0a050; --ok: #57c486; --busy: #a688ee;
     --bad: #ec6b6b; --chip: #2a2a27; --bubble: #23293a; --code: #262624; --hl: #33281a; --hl-line: #8a6a35;
     --side-text: #bbb8ae; --side-warm-text: #ffb56b; --side-green-text: #75ce99; --side-yellow-text: #e2c36b;
-    --side-red-text: #ff8e8e; --side-selected: #2b3c58; --side-selected-edge: #8ab0ff;
+    --side-red-text: #ff8e8e; --side-selected: #2b66dd;
     --codex-tag-ink: #e0ccff; --agent-tag-ink: #b0f0df; --agent-tag-fill: #20453d;
     --ask: #a688ee; --ask-bg: #38235f; --ask-line: #654a9c; --ask-ink: #f1ebff; --ask-mute: #b9a7dd;
     color-scheme: dark;
@@ -92,7 +92,6 @@ aside { position: relative; background: var(--side); border-right: 1px solid var
 .item, .proj { transition: transform 150ms ease, opacity 150ms ease; }
 aside.resorting .item, aside.resorting .proj { will-change: transform; }
 .item.removing { opacity: 0; }
-.item.sel { background: var(--side-selected); box-shadow: inset 3px 0 var(--side-selected-edge); }
 .item .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .item .t > a, .ovrow { color: inherit; text-decoration: none; }
 .item .t:has(> a:focus-visible), .ovrow:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -807,6 +806,19 @@ button.archgroup { border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: reduce) {
   .ph.unread, .session-fold-toggle.unread { animation: none; background-color: color-mix(in srgb, var(--ok) 16%, transparent); box-shadow: inset 3px 0 var(--ok); }
 }
+/* The open session: the only row with a solid fill. Everything in it turns white, so no tint, glow or tag
+   of the other rows looks anything like it. After the unread rules, because it wins over them. */
+.item.sel, .item.sel:hover { --side-text: #dfe9ff; --side-warm-text: #fff; --ink: #fff; --agent-tag-ink: #fff;
+  --agent-tag-fill: rgb(255 255 255 / 20%); --codex-tag-ink: #fff; --chip: rgb(255 255 255 / 20%);
+  color: #fff; background: var(--side-selected); animation: none; border-color: transparent;
+  box-shadow: 0 1px 6px rgb(0 0 0 / 35%); position: relative; z-index: 2; }
+.item.sel .t { font-weight: 700; color: #fff; }
+.item.sel .tag { color: #fff; background: rgb(255 255 255 / 20%); }
+.item.sel .dot:not(.closed) { box-shadow: 0 0 0 2px #fff; }
+.item.sel .dot.closed { border-color: #fff; }
+.item.sel .cbar { background: rgb(255 255 255 / 45%); box-shadow: 0 0 0 1px rgb(255 255 255 / 55%); }
+.item.sel .fam, .item.sel .fam:hover .chev { color: #fff; }
+.item.sel[data-stick-tone] > .r, .item.sel[data-stick-tone]:hover > .r { background: rgb(255 255 255 / 13%); }
 /* Dragging a session onto the middle of another one: it will become that session's worker. */
 .item.nest-drop { outline: 2px dashed var(--ok); outline-offset: -2px; background: color-mix(in srgb, var(--ok) 14%, transparent); }
 .item.nest-drop::after { content: "Drop to make it a worker here"; position: absolute; right: 8px; bottom: 2px; font-size: 10px;
