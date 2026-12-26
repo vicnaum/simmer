@@ -4,6 +4,7 @@ import { useStore } from './store'
 import { md } from './text'
 type Resolved = { path: string; kind: string; parent?: string; uncertain?: boolean; searching?: boolean }
 type Preview = Resolved & { text?: string; url: string }
+const isPage = (path: string) => /\.html?$/i.test(path)
 const absolute = (path: string) => /^(?:\/|~(?:\/|$))/.test(path)
 function request(sid: string, a: HTMLAnchorElement) {
   const path = a.dataset.path!,
@@ -132,6 +133,17 @@ export function Links({ sid }: { sid: string }) {
         } else if (['dir', 'other'].includes(r.kind)) {
           const result = await post<{ note?: string }>('reveal', { path: r.path })
           status.textContent = ' ' + (result.note || 'Revealed in Finder')
+        } else if (isPage(r.path) && !a.dataset.source) {
+          await post('reveal', { path: r.path, browser: true })
+          status.textContent = ' Opened in browser '
+          const button = document.createElement('button')
+          button.textContent = 'Show source'
+          button.onclick = () => {
+            a.dataset.source = '1'
+            a.click()
+            delete a.dataset.source
+          }
+          status.append(button)
         } else {
           const url = '/api/file-view?' + new URLSearchParams({ sid, path: r.path, token })
           let text: string | undefined
@@ -174,6 +186,9 @@ export function Links({ sid }: { sid: string }) {
       if (action === 'copy') {
         await navigator.clipboard.writeText(preview.path)
         set('Copied')
+      } else if (action === 'browser') {
+        await post('reveal', { path: preview.path, browser: true })
+        set('Opened in browser')
       } else {
         await post('reveal', { path: preview.path })
         set('Revealed')
@@ -207,6 +222,11 @@ export function Links({ sid }: { sid: string }) {
             </span>
             {preview.kind === 'markdown' && (
               <button data-tip={raw ? 'Display formatted Markdown' : 'Display the source text'} onClick={() => toggle(!raw)}>{raw ? 'Rendered' : 'Raw'}</button>
+            )}
+            {isPage(preview.path) && (
+              <button data-tip="Open this page in your default browser" disabled={!!busy} onClick={() => perform('browser')}>
+                {busy === 'browser' ? 'Opening…' : 'Open in browser'}
+              </button>
             )}
             <button data-tip="Copy the full file path to the clipboard" disabled={!!busy} onClick={() => perform('copy')}>
               {busy === 'copy' ? 'Copying…' : 'Copy path'}

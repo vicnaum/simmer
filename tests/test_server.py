@@ -1313,6 +1313,22 @@ class FilePathTest(unittest.TestCase):
                 self.assertEqual(server.api_reveal({"path": str(path), "directory": True})["path"], str(path))
                 self.assertEqual(start.call_args.args[0], ["/usr/bin/open", *opts, str(path)])
 
+    def test_only_existing_html_files_open_in_the_browser(self):
+        page, script, folder = self.docs / "page.html", self.docs / "run.command", self.docs / "site.html.d"
+        page.touch()
+        script.touch()
+        folder.mkdir()
+        with patch.object(server.subprocess, "Popen") as start:
+            start.return_value.communicate.return_value = (None, "")
+            start.return_value.returncode = 0
+            server.api_reveal({"path": str(page), "browser": True})
+            self.assertEqual(start.call_args.args[0], ["/usr/bin/open", str(page)])
+            start.reset_mock()
+            for path in (script, folder, self.docs / "gone.html"):
+                with self.assertRaisesRegex(ValueError, "Only existing HTML"):
+                    server.api_reveal({"path": str(path), "browser": True})
+            start.assert_not_called()
+
     def test_reveal_timeout_returns_pending_and_document_denials_explain_permission(self):
         with (patch.object(server.subprocess, "Popen") as start,
               patch.object(server.threading, "Thread") as thread):
