@@ -12,6 +12,8 @@ type Status = {
   packaged: boolean
   new_session_permission: string
   helpers: boolean
+  keep_warm: string
+  start_codex: boolean
   setup_done: boolean
 }
 const tools = [
@@ -214,6 +216,8 @@ export function Setup() {
   const [status, set] = useState<Status>()
   const [permission, choose] = useState('')
   const [helpers, allow] = useState(true)
+  const [warmWaiting, warm] = useState(false)
+  const [startCodex, start] = useState(true)
   const [checking, check] = useState(false)
   const [saving, save] = useState(false)
   const [error, fail] = useState('')
@@ -227,6 +231,8 @@ export function Setup() {
         if (!old) {
           choose(next.new_session_permission)
           allow(next.setup_done ? next.helpers : true)
+          warm(next.keep_warm === 'auto')
+          start(next.start_codex)
         }
         return next
       })
@@ -243,7 +249,12 @@ export function Setup() {
     save(true)
     fail('')
     try {
-      await post('setup', { new_session_permission: permission, helpers })
+      await post('setup', {
+        new_session_permission: permission,
+        helpers,
+        keep_warm: warmWaiting ? 'auto' : 'chosen',
+        start_codex: startCodex,
+      })
       finished = true
       location.hash = ''
       useStore.setState({})
@@ -332,6 +343,30 @@ export function Setup() {
               </span>
             </span>
           </label>
+        </>
+      )}
+      {!first && (
+        <>
+          <h3>In the background</h3>
+          <label className="setup-choice">
+            <input type="checkbox" checked={warmWaiting} onChange={(e) => warm(e.target.checked)} />
+            <span>
+              Also keep sessions warm that seem to wait for something
+              <span className="small">
+                A background command, a worker or an answer from another session. Each ping uses a little of your limit.
+                Sessions you keep warm yourself with the pot are always kept warm.
+              </span>
+            </span>
+          </label>
+          {status?.packaged && status.codex.found && (
+            <label className="setup-choice">
+              <input type="checkbox" checked={startCodex} onChange={(e) => start(e.target.checked)} />
+              <span>
+                Start Codex’s background process at login
+                <span className="small">Codex sessions run in it. A change here counts from the next login.</span>
+              </span>
+            </label>
+          )}
         </>
       )}
       <div className="setup-check">

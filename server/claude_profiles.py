@@ -197,9 +197,13 @@ def snapshot_account(key, snap, launches, state=None):
     if moves and type(snap.get("ts")) in (float, int):
         return account_at(moves, snap["ts"])
     try:
-        return saved(sid, state) or "a"
+        account = saved(sid, state)
     except ValueError:
         return "a"
+    # The user's own status line can save snapshots here too, without an account. Simmer's marked one beside it says
+    # whose session it is.
+    marked = Path(state or state_home()) / "status" / f"b-{sid}.json"
+    return account or ("b" if marked.exists() else "a")
 
 
 def transfer_file(sid):

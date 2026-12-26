@@ -103,6 +103,11 @@ class SetupTest(unittest.TestCase):
         saved = defaults.load()
         self.assertEqual((saved["new_session_permission"], saved["helpers"], saved["setup_done"], saved["keep_warm"]),
                          ("bypassPermissions", True, True, "chosen"))
+        with self.assertRaises(ValueError):
+            first_start.save({"new_session_permission": "default", "helpers": True, "keep_warm": "always"})
+        first_start.save({"new_session_permission": "default", "helpers": True, "keep_warm": "auto", "start_codex": False})
+        saved = defaults.load()
+        self.assertEqual((saved["keep_warm"], saved["start_codex"]), ("auto", False))
 
     def chat_events(self):
         actions.write_hooks_settings()

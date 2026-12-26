@@ -108,16 +108,19 @@ def status():
         found = {"claude": pool.submit(claude), "codex": pool.submit(codex)}
         settings = defaults.load()
         return {**{name: job.result() for name, job in found.items()}, "packaged": packaged(),
-                **{k: settings[k] for k in ("new_session_permission", "helpers", "setup_done")}}
+                **{k: settings[k] for k in ("new_session_permission", "helpers", "keep_warm", "start_codex", "setup_done")}}
 
 
 def save(body):
     permission, helpers = body.get("new_session_permission"), body.get("helpers")
     if permission not in defaults.PERMISSIONS or not isinstance(helpers, bool):
         raise ValueError("choose a permission setting and whether sessions may start helpers")
+    more = {k: body[k] for k in ("keep_warm", "start_codex") if k in body}
+    if more.get("keep_warm", "auto") not in defaults.KEEP_WARM or not isinstance(more.get("start_codex", True), bool):
+        raise ValueError("choose which sessions to keep warm and whether to start Codex")
     if packaged():
         (add_helpers if helpers else remove_helpers)()
-    defaults.save(new_session_permission=permission, helpers=helpers, setup_done=True)
+    defaults.save(new_session_permission=permission, helpers=helpers, setup_done=True, **more)
     if packaged():
         actions.write_hooks_settings()
     actions.DIALOGS.bump()

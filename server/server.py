@@ -44,6 +44,7 @@ from urllib.parse import parse_qs, urlparse
 import actions
 import asks
 import claude_profiles
+import checkout
 import claude_check
 import codex_bridge
 import defaults
@@ -6894,10 +6895,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-LABEL = "com.sess.web"
-PLIST = os.path.join(HOME, "Library", "LaunchAgents", LABEL + ".plist")
-
-
 def facts_version():
     folder = os.path.dirname(os.path.abspath(inspect.getfile(type(STORE)))) if STORE else ""
     chat = os.path.join(os.path.dirname(os.path.dirname(folder)), "agent-chat", "scripts")
@@ -6921,57 +6918,9 @@ def facts_loop(version):
 
 def primary_port():
     """A foreground alternate port must never replace launchd's shared hook route."""
-    import plistlib
     if os.environ.get("SESS_PRIMARY_PORT", "").isdigit():      # the packaged app (service.py) has no such plist
         return int(os.environ["SESS_PRIMARY_PORT"])
-    try:
-        with open(PLIST, "rb") as f:
-            args = plistlib.load(f)["ProgramArguments"]
-        return int(args[args.index("--port") + 1])
-    except (OSError, KeyError, TypeError, IndexError, ValueError, plistlib.InvalidFileException):
-        return 8787
-
-
-def install(port):
-    """run sess as a launchd agent: starts at login, restarted if it dies, independent of any terminal"""
-    import plistlib
-    import subprocess
-    py = sys.executable
-    dirs = []
-    for tool in ("claude", "codex", "sess", "agent-chat", "python3"):
-        p = shutil.which(tool)
-        if p and os.path.dirname(p) not in dirs:
-            dirs.append(os.path.dirname(p))
-    path = ":".join(dirs + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
-    log = os.path.join(actions.SESS, "server.log")
-    os.makedirs(actions.SESS, exist_ok=True)
-    uid = os.getuid()
-    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"], capture_output=True)
-    with open(PLIST, "wb") as f:
-        plistlib.dump({
-            "Label": LABEL,
-            "ProgramArguments": [py, os.path.join(HERE, "server.py"), "--port", str(port)],
-            "WorkingDirectory": HERE,
-            "RunAtLoad": True,
-            "KeepAlive": True,
-            "ThrottleInterval": 10,
-            "ProcessType": "Interactive",   # the default is throttled: under load the session list took 37 s
-            "EnvironmentVariables": {"PATH": path, "HOME": HOME, "LANG": "en_US.UTF-8"},
-            "StandardOutPath": log,
-            "StandardErrorPath": log,
-        }, f)
-    r = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", PLIST], capture_output=True, text=True)
-    if r.returncode:
-        sys.exit(f"launchctl bootstrap failed: {r.stderr.strip()}")
-    print(f"installed {LABEL}: http://127.0.0.1:{port}/ (log {log}; remove: python3 server.py --uninstall)")
-
-
-def uninstall():
-    import subprocess
-    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
-    if os.path.exists(PLIST):
-        os.unlink(PLIST)
-    print(f"removed {LABEL}")
+    return checkout.port() or 8787
 
 
 def verify_isolated(port):
@@ -6998,13 +6947,17 @@ def main():
     ap.add_argument("--open", action="store_true")
     ap.add_argument("--isolated", action="store_true", help="enable hooks and sends with a separate SESS_DIR on an alternate port")
     ap.add_argument("--dump", action="store_true", help="print /api/sessions JSON once and exit")
-    ap.add_argument("--install", action="store_true", help="run as a launchd agent (starts at login)")
-    ap.add_argument("--uninstall", action="store_true", help="remove the launchd agent")
+    ap.add_argument("--install", action="store_true", help="run this checkout in the background (starts at login)")
+    ap.add_argument("--launcher", help="with --install: a program with macOS permissions to start the jobs through")
+    ap.add_argument("--uninstall", action="store_true", help="undo --install")
     a = ap.parse_args()
-    if a.install:
-        return install(a.port)
-    if a.uninstall:
-        return uninstall()
+    if a.install or a.uninstall:
+        try:
+            done = checkout.install(a.port, a.launcher) if a.install else checkout.uninstall()
+        except (OSError, RuntimeError, ValueError) as error:
+            sys.exit(str(error))
+        print(f"running in the background: {', '.join(done)}. http://127.0.0.1:{a.port}/" if a.install else "removed")
+        return
     if a.isolated:
         try:
             verify_isolated(a.port)

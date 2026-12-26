@@ -101,6 +101,35 @@ SESS_SKILLS_SCRIPTS="$PWD/../vics-agent-skills/skills/sess/scripts" .venv/bin/py
 (cd ui && npm test)
 ```
 
+## Run it from a checkout
+
+For working on Simmer itself. A change then needs only a restart, and a UI build if it touched `ui/`. You need Node.js, uv
+and the [skills](https://github.com/vicnaum/vics-agent-skills) next to this folder, as above.
+
+```sh
+uv venv --python 3.13 && uv pip install -r requirements.txt
+(cd ui && npm ci && npm run build)
+.venv/bin/python server/server.py --install        # starts now and at every login; --uninstall undoes it
+python3 app/window.py                              # builds app/build/Simmer.app, a window for it
+launchctl kickstart -k gui/$UID/com.simmer.checkout.web     # restart after a change
+```
+
+It uses the same data as the app, so only one of them runs: an installed Simmer sees the checkout and doesn't start its own
+service. macOS gives permissions such as Local Network to the program launchd starts, here Python. `--launcher` names
+another program to start the jobs through, one that runs its arguments as a command.
+
+## Settings file
+
+The Settings page writes `~/.claude/sess/settings.json`. New users get the first value:
+
+| Key | Values |
+|---|---|
+| `new_session_permission` | `default` (ask), `acceptEdits`, `plan`, `bypassPermissions` (never ask) |
+| `keep_warm` | `chosen` (only sessions you keep warm), `auto` (also those that seem to wait for something) |
+| `start_codex` | `true`, `false`: start Codex's background process at login. In a checkout, `--install` again after a change |
+| `helpers` | `false`, `true`: agent-chat and the skills for sessions Simmer starts |
+| `claude_profile_b` | the folder of a second Claude account |
+
 ## How it works
 
 | Part | What |
@@ -122,6 +151,7 @@ In `server/`:
 | `codex_bridge.py`, `codexws.py` | Codex threads through its app server |
 | `usage_ledger.py`, `plan_value.py` | Usage, cost, and what your plan makes of it |
 | `service.py`, `first_start.py` | The background service and the setup page |
+| `checkout.py` | The background jobs when Simmer runs from a checkout |
 
 More: [Claude Code](docs/claude.md), [Codex](docs/codex.md), [messages](docs/messaging.md).
 

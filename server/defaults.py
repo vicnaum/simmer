@@ -5,11 +5,14 @@ import os
 import actions
 
 PATH = os.path.join(actions.SESS, "settings.json")
-NEW_INSTALL = {"new_session_permission": "default", "keep_warm": "chosen", "helpers": False,
+# keep_warm: "chosen" pings only sessions the user keeps warm, "auto" also those that seem to wait for something.
+# start_codex: start Codex's background process at login, so its sessions are there.
+NEW_INSTALL = {"new_session_permission": "default", "keep_warm": "chosen", "helpers": False, "start_codex": True,
                "setup_done": False}
 # Before settings.json existed every new Claude session skipped permission questions. Those installs keep that.
 BEFORE_SETTINGS = {"new_session_permission": "bypassPermissions", "keep_warm": "auto", "helpers": False,
-                   "setup_done": True}
+                   "start_codex": True, "setup_done": True}
+KEEP_WARM = ("chosen", "auto")
 PERMISSIONS = ("default", "acceptEdits", "plan", "bypassPermissions")
 
 

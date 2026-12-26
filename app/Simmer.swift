@@ -1,6 +1,8 @@
 import AppKit
 import ServiceManagement
+#if canImport(Sparkle)      // not in the window for a checkout (window.py), which never updates itself
 import Sparkle
+#endif
 import WebKit
 
 /// The name from Info.plist, so a second build ("Simmer Trial") names its window and menus correctly.
@@ -93,8 +95,10 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     private var retry: DispatchWorkItem?
     private var failures = 0
     /// Asks GitHub once a day for a newer version (SUFeedURL). A build without that address never asks.
+    #if canImport(Sparkle)
     private let updater = Bundle.main.infoDictionary?["SUFeedURL"] == nil ? nil
         : SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+    #endif
 
     init(homeURL: URL = URL(string: "http://127.0.0.1:8787/")!) {
         webView = SimmerWebView(homeURL: homeURL)
@@ -123,18 +127,21 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         startService()
         watchService()
         loadSession()
+        #if canImport(Sparkle)
         updater?.startUpdater()
+        #endif
         // TODO: Show notifications and a Dock badge when sessions need attention.
     }
 
     /// Register the background service inside this app. It starts now and at every login.
     private func startService(again: Bool = false) {
         guard let name = Bundle.main.infoDictionary?["SessService"] as? String else { return }
-        // A checkout of sess already runs as this user's own LaunchAgent on the same address.
-        let checkout = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/com.sess.web.plist").path
+        // A checkout already runs as this user's own LaunchAgent on the same address.
+        let agents = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")
+        let checkout = ["com.simmer.checkout.web.plist", "com.sess.web.plist"]
+            .contains { FileManager.default.fileExists(atPath: agents.appendingPathComponent($0).path) }
         let trial = Bundle.main.infoDictionary?["SessTrial"] as? Bool == true
-        if !trial && FileManager.default.fileExists(atPath: checkout) { return }
+        if !trial && checkout { return }
         let service = SMAppService.agent(plistName: name + ".plist")
         // After an update the service still runs the previous version until it is registered again.
         let build = Bundle.main.infoDictionary?["SessCommit"] as? String ?? ""
@@ -227,7 +234,7 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
     private func showOfflinePage() {
         if !showingOffline {
             showingOffline = true
-            webView.loadHTMLString(Self.offlinePage, baseURL: nil)
+            webView.loadHTMLString(Bundle.main.infoDictionary?["SessService"] == nil ? Self.checkoutOfflinePage : Self.offlinePage, baseURL: nil)
         }
         retry?.cancel()
         let attempt = DispatchWorkItem { [weak self] in self?.loadSession() }
@@ -302,14 +309,18 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         loadSession()
     }
 
+    #if canImport(Sparkle)
     @objc private func toggleDailyCheck(_ sender: NSMenuItem) {
         updater?.updater.automaticallyChecksForUpdates.toggle()
     }
+    #endif
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        #if canImport(Sparkle)
         if item.action == #selector(toggleDailyCheck(_:)) {
             item.state = updater?.updater.automaticallyChecksForUpdates == true ? .on : .off
         }
+        #endif
         return true
     }
 
@@ -331,6 +342,7 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         }
 
         var updates: [NSMenuItem] = []
+        #if canImport(Sparkle)
         if let updater {
             let check = NSMenuItem(title: "Check for Updates…",
                                    action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
@@ -340,6 +352,7 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
             daily.action = #selector(toggleDailyCheck(_:))
             updates = [check, daily]
         }
+        #endif
         _ = addMenu(appName, [item("About \(appName)", "orderFrontStandardAboutPanel:")] + updates + [
             .separator(),
             item("Hide \(appName)", "hide:", "h"),
@@ -369,6 +382,10 @@ final class SimmerApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenu
         ])
         NSApp.mainMenu = main
     }
+
+    private static let checkoutOfflinePage = offlinePage.replacingOccurrences(
+        of: "check that Simmer is allowed in System Settings, General, Login Items &amp; Extensions.",
+        with: "restart it in Terminal:<br><code>launchctl kickstart -k gui/$UID/com.simmer.checkout.web</code>")
 
     private static let offlinePage = """
         <!doctype html>

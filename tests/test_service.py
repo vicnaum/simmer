@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import checkout
 import service
 
 SERVER = Path(__file__).resolve().parent.parent / "server"
@@ -36,12 +37,30 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(service.login_path(), [])
 
     def test_a_checkout_install_is_found(self):
-        self.assertEqual(service.other_install(), set())
         agents = self.home / "Library/LaunchAgents"
+        self.enterContext(patch.object(checkout, "AGENTS", str(agents)))
+        self.assertEqual(checkout.installed(), set())
+        self.assertIsNone(checkout.port())
         agents.mkdir(parents=True)
-        (agents / "com.sess.web.plist").write_bytes(plistlib.dumps({"Label": "com.sess.web"}))
+        (agents / "com.sess.web.plist").write_bytes(plistlib.dumps(
+            {"Label": "com.sess.web", "ProgramArguments": ["python", "server.py", "--port", "8001"]}))
         (agents / "com.sess.usage.plist").write_text("broken")
-        self.assertEqual(service.other_install(), {"com.sess.web"})
+        self.assertEqual(checkout.installed(), {"web"})
+        self.assertEqual(checkout.port(), 8001)
+        with open(checkout.plist("web"), "wb") as f:
+            plistlib.dump({"Label": "com.simmer.checkout.web", "ProgramArguments": ["x", "--port", "8002"]}, f)
+        self.assertEqual(checkout.port(), 8002)     # an older agent left in place doesn't count
+
+    def test_the_service_starts_without_the_apps_packages(self):
+        code = "import sys, service; print(sorted({'actions', 'pyte', 'orjson'} & set(sys.modules)))"
+        out = subprocess.run([sys.executable, "-c", code], cwd=SERVER, capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.stdout.strip(), "[]", out.stderr)
+
+    def test_codex_is_started_unless_switched_off(self):
+        self.enterContext(patch.object(service, "SESS_DIR", str(self.home)))
+        self.assertTrue(service.wants_codex())
+        (self.home / "settings.json").write_text('{"start_codex": false}')
+        self.assertFalse(service.wants_codex())
 
 
 class KeepWarmTest(unittest.TestCase):

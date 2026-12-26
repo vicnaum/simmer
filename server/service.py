@@ -2,15 +2,17 @@
 """The one background service of the packaged Simmer.app: the web server, the usage collector and keep-warm.
 
 launchd starts Contents/MacOS/simmer-agent, which runs this with the Python inside the app. A checkout uses
-separate LaunchAgents instead (server.py --install) and never runs this."""
+LaunchAgents of its own instead (checkout.py) and never runs this."""
+import json
 import os
-import plistlib
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+
+import checkout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESOURCES = os.path.dirname(HERE)
@@ -57,17 +59,13 @@ def environment():
     return env
 
 
-def other_install():
-    """A checkout's own LaunchAgent for the same job: two keep-warm passes or two servers would collide."""
-    found = set()
-    for label in ("com.sess.web", "com.sess.usage", "com.agent-chat.keepalive"):
-        try:
-            with open(os.path.join(HOME, "Library/LaunchAgents", label + ".plist"), "rb") as f:
-                if plistlib.load(f).get("Label") == label:
-                    found.add(label)
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            pass
-    return found
+def wants_codex():
+    """settings.json, read here: defaults.py needs packages this process doesn't have on its path."""
+    try:
+        with open(os.path.join(SESS_DIR, "settings.json")) as f:
+            return json.load(f).get("start_codex") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def start_codex(env):
@@ -146,9 +144,10 @@ def main():
     os.dup2(out, 2)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.set())
-    others = set() if os.environ.get("SESS_TRIAL") else other_install()
-    if "com.sess.web" in others:
-        log("sess already runs from a checkout (com.sess.web), so the app's service has nothing to do")
+    # Two keep-warm passes or two servers would collide.
+    others = set() if os.environ.get("SESS_TRIAL") else checkout.installed()
+    if "web" in others:
+        log("Simmer already runs from a checkout, so the app's service has nothing to do")
         return
     if not os.environ.get("SESS_TRIAL"):
         retire_old_app()
@@ -156,12 +155,13 @@ def main():
     if not shutil.which("claude", path=env["PATH"]):
         log("claude was not found on " + env["PATH"])
     jobs = [(keep_web, (env,))]
-    if "com.sess.usage" not in others:
+    if "usage" not in others:
         jobs.append((keep_passes, (["usage-report", "--collect-only"], env)))
-    if "com.agent-chat.keepalive" not in others and not os.environ.get("SESS_TRIAL"):
+    if "keep-warm" not in others and not os.environ.get("SESS_TRIAL"):
         jobs.append((keep_passes, (["keep_warm.py"], env)))
     log(f"started on port {PORT}")
-    start_codex(env)
+    if "codex" not in others and wants_codex():
+        start_codex(env)
     for job, args in jobs:
         threading.Thread(target=job, args=args, daemon=True).start()
     while not stopping.wait(3600):

@@ -10,16 +10,22 @@ _FUNCTIONS = ("live_sessions", "session_record", "scan_transcript", "prices", "l
               "collapse", "verify", "parse_ts")
 
 
-def _load():
+def scripts():
+    """The sess skill's scripts: named by the app or the user, else the installed `sess`, else a checkout of the
+    skills next to this one."""
     configured = os.environ.get("SESS_SKILLS_SCRIPTS")
-    executable = shutil.which("sess")
-    installed = Path(executable).resolve().with_name("sess_api.py") if executable else None
     if configured:
-        path = Path(configured).expanduser() / "sess_api.py"
-    elif installed and installed.is_file():
-        path = installed
-    else:
-        path = Path("~/github/vics-agent-skills/skills/sess/scripts/sess_api.py").expanduser()
+        return Path(configured).expanduser()
+    executable = shutil.which("sess")
+    installed = Path(executable).resolve().parent if executable else None
+    if installed and (installed / "sess_api.py").is_file():
+        return installed
+    beside = Path(__file__).resolve().parents[2] / "vics-agent-skills/skills/sess/scripts"
+    return beside if beside.is_dir() else Path("~/github/vics-agent-skills/skills/sess/scripts").expanduser()
+
+
+def _load():
+    path = scripts() / "sess_api.py"
     spec = importlib.util.spec_from_file_location("sess_api", path)
     api = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(api)
