@@ -1895,7 +1895,7 @@ def send_claude(body, sid, iid, phase, *, command_only=False, session_only=False
     source_sid = sid
     mode, keep = body.get("slim"), body.get("keep", 0)
     if mode is not None and (mode not in slim.MODES or not slim.keep_ok(keep)):
-        raise ValueError("choose a slim mode and keep between 0 and 200 prompts")
+        raise ValueError("choose a slim mode and keep between 0 and 200 messages")
     path = transcript_of(sid)          # None for a fresh session that hasn't been sent anything yet
     rec = driver.registry_record(sid)
     if not rec and not path:
@@ -2534,9 +2534,9 @@ def api_outbox(body, *, action):
     return {"ok": True, "item": it}
 
 
-def slim_estimate(sid, keep="auto"):
-    if keep != "auto" and not slim.keep_ok(keep):
-        raise ValueError("keep between 0 and 200 prompts")
+def slim_estimate(sid, keep=slim.KEEP_DEFAULT):
+    if not slim.keep_ok(keep):
+        raise ValueError("keep between 0 and 200 messages")
     api = skills_api.require()
     path = transcript_of(sid)
     if not path:
@@ -3739,10 +3739,10 @@ class SlimRestartFailed(ValueError):
 
 def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None, stop_work=False, untouched=True):
     """stop_work: the user saw that background work still runs after the last turn, and chose to end it.
-    untouched: leave the last `keep` prompts as they are (not for the slims of agents and the automatic one)."""
+    untouched: leave the last `keep` messages as they are (not for the slims of agents and the automatic one)."""
     api = skills_api.require()
     if mode not in slim.MODES or not slim.keep_ok(keep):
-        raise ValueError("choose a slim mode and keep between 0 and 200 prompts")
+        raise ValueError("choose a slim mode and keep between 0 and 200 messages")
     path = transcript_of(sid)
     if not path:
         raise ValueError("no Claude transcript for that session")
@@ -3870,7 +3870,7 @@ def api_agent_slim(body):
     if mode == "trim":
         raise ValueError("trim costs several dollars: only the user starts it, in Simmer")
     if mode not in slim.MODES or not slim.keep_ok(keep):
-        raise ValueError(f"choose a mode ({', '.join(slim.MODES)}) and keep between 0 and 200 prompts")
+        raise ValueError(f"choose a mode ({', '.join(slim.MODES)}) and keep between 0 and 200 messages")
     by = " ".join(str(body.get("by") or "").split())
     if not SLIM_BY.fullmatch(by):
         raise ValueError("--by needs a short name without brackets")
@@ -4194,7 +4194,7 @@ def api_resume(body):
     if mode is not None and mode != "asis" and mode not in slim.MODES:
         raise ValueError("choose a resume mode")
     if not slim.keep_ok(body.get("keep") or 0):
-        raise ValueError("keep between 0 and 200 prompts")
+        raise ValueError("keep between 0 and 200 messages")
     source = sid
     forked = None
     if mode in slim.MODES:
@@ -4293,7 +4293,7 @@ def api_fork(body):
     """Fork a session, closed or running, into a new session for another task. The source is never touched."""
     sid, mode, keep = body.get("sid", ""), body.get("mode"), body.get("keep", 0)
     if mode not in FORK_MODES or not slim.keep_ok(keep):
-        raise ValueError("choose how much to take along, and keep between 0 and 200 prompts")
+        raise ValueError("choose how much to take along, and keep between 0 and 200 messages")
     if not re.fullmatch(r"[0-9a-f-]{36}", sid):
         raise ValueError("only Claude sessions can be forked")
     task, name, cwd, start = fork_request(body)
@@ -5706,7 +5706,7 @@ def api_continue_account(body):
     sid, account, keep = body.get("sid"), body.get("account"), body.get("keep", 0)
     mode = body.get("mode")
     if not slim.keep_ok(keep) or mode not in (None, "asis", *slim.MODES):
-        raise ValueError("Choose a Slim option and keep between 0 and 200 prompts.")
+        raise ValueError("Choose a Slim option and keep between 0 and 200 messages.")
     stop_work = body.get("stop_work") is True
     target, source, path, target_job, rec, facts, head, cwd, folder = continue_context(body)
     revision = stat_key(path)
@@ -6748,7 +6748,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(415, {"error": "unsupported image"})
                 return self.send(200, data, media)
             if u.path == "/api/slim-estimate":
-                return self.send(200, slim_estimate(q.get("sid", ""), "auto" if q.get("keep", "auto") == "auto" else int(q["keep"])))
+                return self.send(200, slim_estimate(q.get("sid", ""), int(q.get("keep", slim.KEEP_DEFAULT))))
             if u.path == "/api/distill":
                 if "discussion" in q:
                     work_id = q["discussion"]

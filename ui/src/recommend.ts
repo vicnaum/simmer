@@ -11,6 +11,8 @@ export const DISTILL_INSTRUCTION =
 
 /** Context after a Smart distill, for the cost figures only: distills typically end at 66k-279k, median 110k. */
 export const DISTILL_AFTER = 175_000
+/** Messages a slim leaves untouched unless the user says otherwise: his, the session's and agent mail together. */
+export const KEEP = 10
 export const NUDGE_AT = 0.85 // R2: the card on the session
 export const STUCK_AT = 0.97 // the "Prompt is too long" cluster sits at 974k-977k of 1M
 const REPEAT_CUT = 0.25 // R1

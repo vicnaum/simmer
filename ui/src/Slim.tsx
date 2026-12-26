@@ -7,7 +7,7 @@ import { drain, change, type Item } from './delivery'
 import { leftoverWork } from './controls'
 import { continueWork } from './Menus'
 import { k, usd, subPrices, now } from './format'
-import { recommend, payback, afterOf, distillGoal, NUDGE_AT, type Place } from './recommend'
+import { KEEP, recommend, payback, afterOf, distillGoal, NUDGE_AT, type Place } from './recommend'
 import type { Session } from './types'
 // The three choices people use most; the rest fold under "More options…".
 const main = [
@@ -24,14 +24,14 @@ const more = [
   [
     'offload',
     'Strip + offload history',
-    'older turns move to files with a pointer, the last prompts stay as they are',
+    'older turns move to files with a pointer, the last messages stay as they are',
   ],
   ['distill', 'Summarize older part', 'like offload, plus a Haiku-written handoff note of the older part'],
   ['smart', 'Shorten tool results', 'Haiku summarizes large inline text tool results and saves each full result to a file'],
 ]
 const modes = [...main, ...more]
 type Choice = { mail?: number; count?: number; ctx: number; cost: number; extra?: number; error?: string; results?: number }
-type Estimate = { pending?: boolean; ticket?: string; workspace?: { cwd: string; ticket: string }; reuse?: boolean; copy?: boolean; modes?: Record<string, Choice>; prompts?: number; keep?: number; kept?: number; slims?: number; error?: string }
+type Estimate = { pending?: boolean; ticket?: string; workspace?: { cwd: string; ticket: string }; reuse?: boolean; copy?: boolean; modes?: Record<string, Choice>; prompts?: number; kept?: number; slims?: number; error?: string }
 export function availableMode(mode: string, preview: Estimate) {
   const valid = (name: string) => {
     const option = preview.modes?.[name]
@@ -64,10 +64,10 @@ export async function openDistill(s: Session, item?: Item) {
   useStore.setState({ setup: s.sid, slim: '' })
 }
 
-/** What the box says: a number from 0 to 200, or empty for Simmer's choice. */
-export function keepNumber(value: string): number | 'auto' {
+/** What the box says: 0 to 200, and the default when it says nothing. */
+export function keepNumber(value: string) {
   const n = parseInt(value)
-  return Number.isNaN(n) ? 'auto' : Math.max(0, Math.min(200, n))
+  return Number.isNaN(n) ? KEEP : Math.max(0, Math.min(200, n))
 }
 
 export function estimatePlaceholder(est?: Estimate) {
@@ -91,8 +91,8 @@ export function Slim({
   const account = s.account || 'a'
   const [mode, choose] = useState('asis'),
     [touched, touch] = useState(false),
-    [value, set] = useState<string | null>(null), // null: Simmer's own choice, shown once it is known
-    [asked, commit] = useState<number | 'auto'>('auto'),
+    [value, set] = useState(String(KEEP)),
+    [keep, commit] = useState(KEEP),
     [est, estimate] = useState<Estimate>()
   const pick = (m: string) => {
     touch(true)
@@ -105,7 +105,7 @@ export function Slim({
   const running = destination ? continueWork(s, waiting) : []
   const stopWork = running.length > 0
   useEffect(() => {
-    const timer = setTimeout(() => commit(keepNumber(value ?? '')), 400)
+    const timer = setTimeout(() => commit(keepNumber(value)), 400)
     return () => clearTimeout(timer)
   }, [value])
   useEffect(() => {
@@ -121,7 +121,7 @@ export function Slim({
           if (!live) return
           estimate({ ...quick, pending: true })
         }
-        const full = await getSlimEstimate<Estimate>(sid, asked)
+        const full = await getSlimEstimate<Estimate>(sid, keep)
         if (!live) return
         estimate(mergePreview(quick, full))
       } catch (e) {
@@ -132,8 +132,7 @@ export function Slim({
     return () => {
       live = false
     }
-  }, [sid, asked, account, destination, stopWork])
-  const keep = asked === 'auto' ? est?.keep ?? 0 : asked
+  }, [sid, keep, account, destination, stopWork])
   const quote = item?.quote
   const leftover = !destination && !item && leftoverWork(s)
   const restriction =
@@ -339,7 +338,7 @@ export function Slim({
           }
           disabled={
             busy || item?.editing || blocked || !!unavailable(mode) ||
-            (mode !== 'sdistill' && ((!!destination && (!est?.ticket || !!restriction)) || !choice(mode) || (value !== null && keepNumber(value) !== asked)))
+            (mode !== 'sdistill' && ((!!destination && (!est?.ticket || !!restriction)) || !choice(mode) || keepNumber(value) !== keep))
           }
           onClick={go}
         >
@@ -355,7 +354,7 @@ export function Slim({
           Cancel
         </button>
         <label className="hint" hidden={['asis', 'smart', 'sdistill'].includes(mode)}
-          data-tip="From there on nothing changes: your words, the answers, tool calls and agent mail. 0 slims everything.">
+          data-tip="The newest messages stay exactly as they are, whoever wrote them: you, this session or another agent. So do the tool calls between them. 0 slims everything.">
           Leave the last{' '}
           <input
             id="slim-keep"
@@ -364,12 +363,11 @@ export function Slim({
             disabled={busy}
             style={{ width: 56 }}
             inputMode="numeric"
-            value={value ?? est?.keep ?? ''}
-            placeholder="…"
+            value={value}
             onChange={(e) => set(e.target.value)}
-            onBlur={() => value !== null && set(keepNumber(value) === 'auto' ? null : String(keepNumber(value)))}
+            onBlur={() => set(String(keepNumber(value)))}
           />{' '}
-          prompts untouched{est?.kept ? ' (' + k(est.kept) + ')' : ''}
+          messages untouched{est?.kept ? ' (' + k(est.kept) + ')' : ''}
         </label>
       </div>
     </div>
@@ -430,7 +428,7 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
     asked.current = s.sid
     estimate(undefined)
     choose('')
-    getSlimEstimate<Estimate>(s.sid, 'auto')
+    getSlimEstimate<Estimate>(s.sid, KEEP)
       .then(estimate)
       .catch((e) => estimate({ error: failure(e) }))
   }, [due, s.sid])
@@ -451,7 +449,7 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
     perform(s.sid, 'resume:' + s.sid, async () => {
       if (mode === 'sdistill') return openDistill(s)
       if (!c || c.error) throw Error('No estimate for this option yet.')
-      await slimNow(s, mail.mode(mode), est?.keep ?? 0, c, false)
+      await slimNow(s, mail.mode(mode), KEEP, c, false)
     })
   const pct = Math.round((s.ctx / s.window) * 100)
   return (

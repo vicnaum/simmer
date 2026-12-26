@@ -217,7 +217,7 @@ try {
   }
   // Trim: suggested when Strip frees little, with the readers' price; the box says what stays untouched and what is sent.
   {
-    const est = { ...estimate(800000, 2), keep: 3, kept: 38572 }
+    const est = { ...estimate(800000, 2), kept: 38572 }
     est.modes.stripmail = { ctx: 700000, cost: 5.6, mail: 0.4, count: 389 }
     est.modes.trim = { ctx: 330000, cost: 2.64, extra: 4.6 }
     const { page, calls, errors } = await open(async ({ s }) => {
@@ -228,8 +228,8 @@ try {
     await page.locator('input[value="trim"]:checked').waitFor({ timeout: 5000 })
     assert.match(await page.locator('#root').innerText(), /4\.60 to read it/)
     const box = page.locator('#slim-keep')
-    assert.equal(await box.inputValue(), '3')
-    assert.match(await page.locator('#root').innerText(), /prompts untouched \(39k\)/)
+    assert.equal(await box.inputValue(), '10')
+    assert.match(await page.locator('#root').innerText(), /messages untouched \(39k\)/)
     if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true })
     await box.fill('')
     assert.equal(await box.inputValue(), '')

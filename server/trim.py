@@ -115,9 +115,9 @@ def as_ranges(numbers):
     return out
 
 
-def trim(api, path, *, profile=None, keep_prompts=0):
+def trim(api, path, *, profile=None, keep_messages=0):
     """Trim the fork at `path` in place. -> {"deleted_lines", "cost", ...}"""
-    view = api.trim_rows(path, keep_prompts=keep_prompts)
+    view = api.trim_rows(path, keep_messages=keep_messages)
     profile = profile or claude_profiles.get()
     with ThreadPoolExecutor(MAX_WORKERS) as executor:
         try:

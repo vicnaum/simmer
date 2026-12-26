@@ -79,6 +79,6 @@ test('mail option hides without mail and selects the quoted mode above a third',
   expect(renderToStaticMarkup(<Example count={5} mail={.3} />)).not.toContain('checked')
 })
 
-test('the box for untouched prompts: empty means Simmer chooses, 0 slims everything', () => {
-  expect([keepNumber(''), keepNumber('0'), keepNumber('4'), keepNumber('999'), keepNumber('x')]).toEqual(['auto', 0, 4, 200, 'auto'])
+test('the box for untouched messages: empty means the usual 10, 0 slims everything', () => {
+  expect([keepNumber(''), keepNumber('0'), keepNumber('4'), keepNumber('999'), keepNumber('x')]).toEqual([10, 0, 4, 200, 10])
 })

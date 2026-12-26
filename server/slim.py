@@ -10,9 +10,9 @@
   smart    summarize large inline text tool results with Haiku; keep each full result in the fork's tool-results
            directory and preserve the dialogue and smaller tool results
 
-The cut always lands on the start of one of the user's prompts, so no tool call / result pair is split. What the user
-starts leaves everything from his Nth last prompt on untouched, tool calls and agent mail included (`keep`; 0: nothing).
-A slim an agent asked for, or the automatic one, treats that range like the rest: many workers have one prompt only.
+No cut splits a tool call from its result. What the user starts leaves the last N messages untouched, whoever wrote
+them, with the tool calls between them (`keep`; 0: nothing). For a slim an agent asked for, or the automatic one, `keep`
+counts the user's prompts whose text offload leaves in place, as it always did.
 """
 from copy import deepcopy
 from functools import lru_cache, partial
@@ -65,6 +65,14 @@ def cut_position(chain, keep):
     return prompts[-keep]
 
 
+def _cut(chain, keep, kept):
+    """Where offload cuts: at the start of the untouched messages, else at the user's Nth last prompt."""
+    if not kept or not kept.get("from_uuid"):
+        return cut_position(chain, max(keep, 1))
+    at = next((i for i, o in enumerate(chain) if o.get("uuid") == kept["from_uuid"]), 0)
+    return at if at >= 3 else None
+
+
 def dialogue(chain, a, b):
     out = []
     for o in chain[a:b]:
@@ -95,6 +103,7 @@ def slims_before(path, limit=50):
 
 
 KEEP = range(0, 201)
+KEEP_DEFAULT = 10
 
 
 def keep_ok(keep):
@@ -102,8 +111,8 @@ def keep_ok(keep):
 
 
 def _untouched(api, keep, untouched=True):
-    """The keep_prompts argument for the stripper, when it knows it and there is something to keep."""
-    return {"keep_prompts": keep} if untouched and keep and getattr(api, "KEEP_PROMPTS", False) else {}
+    """The keep_messages argument for the stripper, when it knows it and there is something to keep."""
+    return {"keep_messages": keep} if untouched and keep and getattr(api, "KEEP_MESSAGES", False) else {}
 
 
 def estimate(path, ctx, keep, price_in, *, agents=None, untouched=True):
@@ -129,12 +138,14 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster, untou
             preview["tool_lengths"] = [len(row["text"]) for row in api.tool_outputs(path, SMART_MIN_CHARS)]
         except (AttributeError, RuntimeError) as e:
             preview["tool_error"] = str(e)
-    after_strip = max(ctx - preview["tokens_saved"], 0)
+    # The stripper counts characters; `real` is the same count scaled to what Claude measured in this session.
+    real = preview.get("calibrated")
+    factor = real["factor"] if real else 1
+    after_strip = max(ctx - (real["before"] - real["after"] if real else preview["tokens_saved"]), 0)
     chain = preview["chain"]
     kept = preview.get("kept")
-    if keep == "auto":
-        keep = kept["prompts"] if kept else 0
-    cut = cut_position(chain, max(keep, 1))
+    kept_tokens = round(kept["tokens"] * factor) if kept else 0
+    cut = _cut(chain, keep, kept)
     fixed = min(38_000, int(after_strip * 0.8))   # system prompt, tools, skills, memory: stays whatever we do
     if cut is None:
         offload = distill = after_strip
@@ -144,8 +155,8 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster, untou
         tail = len(dialogue(chain, cut, len(chain)))
         frac = tail / max(head + tail, 1)
         offload = fixed + int((after_strip - fixed) * frac) + 1_500
-        if kept and kept["tokens"]:
-            offload = fixed + kept["tokens"] + 1_500
+        if kept_tokens:
+            offload = fixed + kept_tokens + 1_500
         distill = offload + 3_500
         head_chars = head
     cost = lambda t: round(t * price_in * 2 / 1e6, 2)    # cold wake = cache write of the whole context
@@ -157,22 +168,24 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster, untou
                          "extra": round(head_chars / 4 * haiku_in / 1e6 + 0.005, 3) if cut is not None else 0}}
     mail = preview.get("mail")
     if mail and mail["count"]:
-        after_mail = max(after_strip - mail["tokens_saved"], 0)
+        after_mail = max(after_strip - (real["after"] - real["after_mail"] if real and "after_mail" in real
+                                        else mail["tokens_saved"]), 0)
         modes["stripmail"] = dict(ctx=after_mail, cost=cost(after_mail), mail=mail["share"], count=mail["count"])
     if hasattr(api, "trim_rows"):
         cut_chars, read_chars = trim_sizes(chain, kept.get("from_pos") if kept else None)
-        after_trim = max((modes.get("stripmail") or modes["strip"])["ctx"] - int(cut_chars / TRIM_CHARS_PER_TOKEN), 0)
+        after_trim = max((modes.get("stripmail") or modes["strip"])["ctx"] - int(cut_chars / 4 * factor if real else cut_chars / TRIM_CHARS_PER_TOKEN), 0)
         modes["trim"] = ({"ctx": after_trim, "cost": cost(after_trim), "extra": round(read_chars * trim.COST_PER_CHAR, 2)}
                          if cut_chars >= TRIM_MIN_CUT else {"error": "Little of the agent's own text to trim"})
     if "tool_error" in preview:
         modes["smart"] = {"error": "Smart estimate unavailable: " + preview["tool_error"]}
     else:
         lengths = preview["tool_lengths"]
-        smart_ctx = max(ctx - sum(max(0, n - SMART_NOTE_CHARS - 250) for n in lengths) // 4, 0)
+        smart_ctx = max(ctx - sum(max(0, n - SMART_NOTE_CHARS - 250) for n in lengths) / 4 * factor, 0)
+        smart_ctx = int(smart_ctx)
         # Allow for prompt overhead and output in the approximate Haiku quote.
         extra = round(sum(n / 4 + 1_500 for n in lengths) * haiku_in / 1e6, 3)
         modes["smart"] = {"ctx": smart_ctx, "cost": cost(smart_ctx), "extra": extra, "results": len(lengths)}
-    return {"ctx": ctx, "prompts": prompts, "keep": keep, "cut": cut, "kept": kept["tokens"] if kept else 0,
+    return {"ctx": ctx, "prompts": prompts, "keep": keep, "cut": cut, "kept": kept_tokens,
             "modes": modes}
 
 
@@ -265,7 +278,7 @@ def slim(path, mode, keep=0, *, summary_profile=None, owner=None, agents=None, u
     fork, fp = result["fork"], Path(result["path"])
     try:
         trimmed = _trim_aside(api, fp, profile, _untouched(api, keep, untouched)) if mode == "trim" else None
-        info = _finish(api, fp, mode, keep, profile)
+        info = _finish(api, fp, mode, keep, profile, result.get("kept"))
         if mode == "smart":
             count = result["tool"]["persisted_count"]
             if count != len(summaries):
@@ -326,11 +339,11 @@ def copy_whole(path, title, owner):
     return fork
 
 
-def _finish(api, fp, mode, keep, profile):
+def _finish(api, fp, mode, keep, profile, kept=None):
     info = {"mode": mode}
     if mode in ("offload", "distill"):
         chain = api.chain_of(fp)
-        cut = cut_position(chain, max(keep, 1))
+        cut = _cut(chain, keep, kept)
         if cut is not None:
             summary = None
             if mode == "distill":
