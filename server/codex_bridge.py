@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -320,7 +321,7 @@ class Bridge:
     def _refresh_threads(self):
         try:
             c = self.conn()
-            opts = {"limit": 150, "sourceKinds": SIDEBAR_SOURCES}
+            opts = {"limit": 50, "sourceKinds": SIDEBAR_SOURCES}
             current = {t["id"]: t for t in self._pages(c, "thread/list", opts)}
             try:   # older daemons may not support the archived filter
                 arch = self._pages(c, "thread/list", {**opts, "archived": True})
@@ -351,8 +352,8 @@ class Bridge:
                 self.terminals = terminals
             if changed:
                 self.on_change()
-        except (RuntimeError, OSError):
-            pass
+        except (RuntimeError, OSError) as e:
+            print(f"Codex sessions not refreshed: {e!r}", file=sys.stderr, flush=True)
         finally:
             with self.lock:
                 self.refreshing = False
@@ -361,7 +362,8 @@ class Bridge:
     def _pages(c, method, params):
         cursors = set()
         while True:
-            page = c.request(method, params, timeout=5)
+            # A busy Codex needs 10 s and more for a page. After a start there is no earlier list to fall back on.
+            page = c.request(method, params, timeout=45)
             yield from page.get("data") or []
             cursor = page.get("nextCursor")
             if not cursor:
