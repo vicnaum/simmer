@@ -408,7 +408,7 @@ main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .elicitation-link { display: block; margin-top: 7px; }
 .card .hint { font-size: 11px; color: var(--mute); }
 .card textarea, .card input[type=text] { width: 100%; }
-.card.slim { display: flex; flex-direction: column; overflow: hidden; }
+.card.slim { display: flex; flex-direction: column; overflow: hidden; max-height: min(78vh, 720px); }
 .card.slim > :not(.slimrows) { flex-shrink: 0; }
 .slimrows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 4px; min-height: 0; overflow-y: auto; }
 .slimrow { display: grid; flex-shrink: 0; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }

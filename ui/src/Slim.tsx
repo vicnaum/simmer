@@ -16,7 +16,7 @@ const main = [
   [
     'trim',
     'Trim dialogue',
-    'strip without old agent mail, then two readers delete lines of the agent that are no longer needed; your words all stay, nothing is rewritten. Takes about 2 minutes',
+    'strip, then two readers delete lines of the agent nobody needs any more; every word of yours stays, nothing is rewritten. About 2 minutes',
   ],
   ['sdistill', 'Smart distill', 'go through the conversation with Claude and decide what to keep, summarize or drop'],
 ]

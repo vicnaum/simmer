@@ -215,6 +215,35 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
+  // Trim: suggested when Strip frees little, with the readers' price; the box says what stays untouched and what is sent.
+  {
+    const est = { ...estimate(800000, 2), keep: 3, kept: 38572 }
+    est.modes.stripmail = { ctx: 700000, cost: 5.6, mail: 0.4, count: 389 }
+    est.modes.trim = { ctx: 330000, cost: 2.64, extra: 4.6 }
+    const { page, calls, errors } = await open(async ({ s }) => {
+      const { h, createRoot, useStore, Slim } = await import('/next/fixture.js')
+      useStore.setState({ data: { sessions: { [s.key]: s } }, slim: s.sid })
+      createRoot(document.querySelector('#root')).render(h(Slim, { s, blocked: false, close: () => {} }))
+    }, est)
+    await page.locator('input[value="trim"]:checked').waitFor({ timeout: 5000 })
+    assert.match(await page.locator('#root').innerText(), /4\.60 to read it/)
+    const box = page.locator('#slim-keep')
+    assert.equal(await box.inputValue(), '3')
+    assert.match(await page.locator('#root').innerText(), /prompts untouched \(39k\)/)
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true })
+    await box.fill('')
+    assert.equal(await box.inputValue(), '')
+    await box.fill('5')
+    await page.waitForTimeout(700)
+    assert.match(calls.filter(([n]) => n === 'slim-estimate').at(-1)[1], /keep=5/)
+    await page.getByRole('button', { name: 'Resume' }).click()
+    await page.waitForTimeout(200)
+    const slim = calls.find(([name]) => name === 'slim')
+    assert.deepEqual([slim?.[1].slim, slim?.[1].keep], ['trim', 5])
+    await page.locator('input[value="asis"]').click().catch(() => {})
+    assert.deepEqual(errors, [])
+    await page.close()
+  }
   // Mail changes both the quote and the submitted mode. An explicit opt out wins.
   for (const view of ['Slim', 'SlimNudge', 'ForkForTask']) {
     const est = estimate(800000, 1)
