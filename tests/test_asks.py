@@ -287,6 +287,21 @@ class HookTest(unittest.TestCase):
         broken = subprocess.run([sys.executable, str(hook)], input="{", env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual((broken.returncode, broken.stdout, broken.stderr), (0, "", ""))
 
+    def test_the_installed_copy_runs_on_its_own(self):
+        """Claude keeps this command while a session runs, also after Simmer moved or was deleted."""
+        with tempfile.TemporaryDirectory() as temp, patch.object(actions, "SESS", os.path.join(temp, "a state")):
+            actions.install_hooks()
+            env = {"HOME": temp, "PATH": "/usr/bin:/bin"}
+            start = subprocess.run(actions.hook_command("sess_hook.py"), shell=True, input='{"hook_event_name": "SessionStart"}',
+                                   cwd="/", env=env, capture_output=True, text=True, timeout=20)
+            self.assertIn("<ask id=", start.stdout, start.stderr)
+            sid = "9" * 8 + "-9999-9999-9999-999999999999"
+            line = subprocess.run(actions.hook_command("status_line.py", "b"), shell=True, input=json.dumps({"session_id": sid}),
+                                  cwd="/", env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(line.stderr, "")
+            self.assertEqual(json.loads(Path(actions.SESS, "status", f"b-{sid}.json").read_text())["account"], "b")
+            self.assertNotIn(server.HERE, Path(actions.SESS, "hooks", "sess_hook.py").read_text())
+
     def test_both_accounts_get_the_hook(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(actions, "SESS", temp), \
                 patch.object(actions, "HOOKS_SETTINGS", os.path.join(temp, "h.json")), \

@@ -12,6 +12,7 @@ import platform
 import plistlib
 import shutil
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 SYSTEM = "13.0"
@@ -23,9 +24,18 @@ def main():
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--identifier", default="com.vicnaum.simmer-checkout")
     args = parser.parse_args()
-    app = args.output / "Simmer.app"
-    if app.exists():
-        raise SystemExit(f"{app} already exists. Move it away first.")
+    finished = args.output / "Simmer.app"
+    if finished.exists():
+        raise SystemExit(f"{finished} already exists. Move it away first.")
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".simmer-window-", dir=args.output) as folder:
+        app = Path(folder) / "Simmer.app"
+        build(app, args)
+        app.rename(finished)        # only a complete app gets its name
+    print(finished)
+
+
+def build(app, args):
     (app / "Contents/MacOS").mkdir(parents=True)
     (app / "Contents/Resources").mkdir()
     info = plistlib.loads((ROOT / "Info.plist").read_bytes())
@@ -37,7 +47,6 @@ def main():
     subprocess.run(["/usr/bin/swiftc", "-O", "-target", f"{platform.machine()}-apple-macosx{SYSTEM}", ROOT / "Main.swift",
                     ROOT / "Simmer.swift", "-o", app / "Contents/MacOS/Simmer"], check=True)
     subprocess.run(["/usr/bin/codesign", "--sign", "-", app], check=True)
-    print(app)
 
 
 if __name__ == "__main__":

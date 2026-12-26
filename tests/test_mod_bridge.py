@@ -408,21 +408,32 @@ class SavedOptionsTests(unittest.TestCase):
         self.assertEqual(self.options(saved), wanted)
         self.assertEqual(self.options(wanted), wanted)
 
-    def test_hooks_written_out_in_the_options_follow_simmer(self):
-        hook = lambda command: {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
-        chat = "/x/agent-chat hook Stop"
-        old = {"hooks": {"Stop": [hook("SESS_DIR=/s python3 /old/hooks/sess_hook.py"), hook(chat)]},
-               "statusLine": {"type": "command", "command": "python3 /old/hooks/claude_status.py /s"}, "env": {"A": "1"}}
-        flags = self.options({"sessionId": "s1", "respawnFlags": ["--settings", json.dumps(old), "--model", "opus"]}
+    def refreshed(self, *commands, status=None):
+        settings = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": c, "timeout": 5}]} for c in commands]},
+                    "statusLine": {"type": "command", "command": status or "x"}, "env": {"A": "1"}}
+        flags = self.options({"sessionId": "s1", "respawnFlags": ["--settings", json.dumps(settings), "--model", "opus"]}
                              )["respawnFlags"]
+        self.assertEqual(flags[2:4], ["--model", "opus"])
         new = json.loads(flags[1])
-        self.assertEqual([g["hooks"][0]["command"] for g in new["hooks"]["Stop"]], [actions.hook_command("sess_hook.py"), chat])
-        self.assertEqual(new["statusLine"]["command"], actions.hook_command("status_line.py"))
-        self.assertEqual((new["env"], flags[2:4]), ({"A": "1"}, ["--model", "opus"]))
+        self.assertEqual(new["env"], {"A": "1"})
         self.assertEqual(actions.refresh_hooks(flags), flags)       # nothing left to change
-        marked = json.loads(actions.refresh_hooks(["--settings", json.dumps(old)], "b")[1])
-        self.assertTrue(marked["statusLine"]["command"].endswith("status_line.py b"))
+        return [g["hooks"][0]["command"] for g in new["hooks"]["Stop"]] + [new["statusLine"]["command"]]
+
+    def test_hooks_simmer_wrote_into_the_options_use_the_installed_copy(self):
+        here, state = f"SESS_DIR={actions.SESS}", actions.SESS
+        hook, line = actions.hook_command("sess_hook.py"), actions.hook_command("status_line.py")
+        self.assertEqual(self.refreshed(f"{here} python3 /old/hooks/sess_hook.py", f"{here} /v/bin/python3 -B /old/hooks/sess_hook.py",
+                                        status=f"python3 /old/hooks/claude_status.py {state}"), [hook, hook, line + " b"])
+        self.assertEqual(self.refreshed(status=f"{here} /v/bin/python3 -B /old/hooks/status_line.py"), [line])
+        self.assertEqual(self.refreshed(status=f"{here} /v/bin/python3 -B /old/hooks/status_line.py b"), [line + " b"])
         self.assertEqual(actions.refresh_hooks(["--settings", "/s/hooks-settings.json"]), ["--settings", "/s/hooks-settings.json"])
+
+    def test_the_users_own_commands_stay(self):
+        own = ["/x/agent-chat hook Stop", "python3 /project/tools/status_line.py --theme dark",
+               "python3 /project/hooks/status_line.py", "SESS_DIR=/other python3 /project/hooks/sess_hook.py",
+               f"SESS_DIR={actions.SESS} python3 /project/hooks/sess_hook.py --mine", "python3 /p/hooks/claude_status.py /other",
+               f"SESS_DIR={actions.SESS} python3 /project/tools/status_line.py", "echo 'unbalanced"]
+        self.assertEqual(self.refreshed(*own, status=own[1]), own + [own[1]])
 
     def test_anything_unexpected_is_left_alone(self):
         for saved, sid in (({"sessionId": "s1", "respawnFlags": []}, "s2"), ({"sessionId": "s1"}, "s1"),

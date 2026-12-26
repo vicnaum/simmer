@@ -22,8 +22,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-from driver import registry_candidates
-from claude_profiles import Profile
+from claude_profiles import Profile, records       # beside this file in the installed copy (actions.install_hooks)
 
 CLAUDE_HOME = os.environ.get("SESS_CLAUDE_HOME", "~/.claude")
 SESS_DIR = os.path.expanduser(os.environ.get("SESS_DIR") or os.path.join(CLAUDE_HOME, "sess"))
@@ -48,6 +47,10 @@ The question in one or two plain sentences, understandable on its own.
 - Don't repeat an open question: the user keeps seeing its card until it is settled. To change it, send the block again with the same id.
 - When a question is settled or no longer matters, and the user did not answer on its card, write <ask id="short-kebab-id" done/>.
 - Only for the user: never in messages to other agents, and not for rhetorical questions or offers you don't need answered."""
+
+
+def holders(sid):
+    return [row for _, row in records(PROFILE) if sid and row.get("sessionId") == sid]
 
 
 def call(conf, path, payload, timeout):
@@ -100,10 +103,10 @@ def wait_for_answer(event, *, elicitation):
     try:
         while time.monotonic() < end:
             if not elicitation:
-                records = {r.get("pid"): r.get("status") for _, r in registry_candidates(sid, (PROFILE,))}
-                if waiting and not any(records.get(pid) == "waiting" for pid in waiting):
+                found = {r.get("pid"): r.get("status") for r in holders(sid)}
+                if waiting and not any(found.get(pid) == "waiting" for pid in waiting):
                     return
-                waiting.update(pid for pid, status in records.items() if pid and status == "waiting")
+                waiting.update(pid for pid, status in found.items() if pid and status == "waiting")
             try:
                 with open(CONF) as f:
                     conf = json.load(f)
@@ -136,7 +139,7 @@ def wait_for_answer(event, *, elicitation):
                         action == "accept" and event.get("mode") != "url" and isinstance(out.get("content"), dict))):
                     return out
             else:
-                live = {r.get("pid") for _, r in registry_candidates(sid, (PROFILE,))
+                live = {r.get("pid") for r in holders(sid)
                         if r.get("status") == "waiting" and r.get("pid")}
                 if live and (not waiting or live.intersection(waiting)):
                     return out

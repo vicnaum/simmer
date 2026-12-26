@@ -45,6 +45,10 @@ First tested on 2026-11-30.
 
 So sess launches its sessions with `--settings <sess hooks file>` and needs no change to `~/.claude/settings.json`.
 
+A running session keeps the hook commands it was started with: Claude reads the `--settings` file again only when the
+session wakes up (tried on 2.1.358). So the commands name a copy in `~/.claude/sess/hooks`, which every start of Simmer
+brings up to date, and not the place Simmer runs from.
+
 ## Driver rules learned
 
 - **Enter is an approval key.** If a dialog pops up between the paste and the Enter, Enter picks the highlighted option ("Yes"). After pasting, check the screen and the registry: send Enter only if the text is in the input box, no dialog footer shows, and the status isn't `waiting`.

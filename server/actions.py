@@ -708,15 +708,39 @@ def take_resume_quote(sid):
             return quotes.pop(sid, None)
 
 
+def install_hooks():
+    """Copy the hooks to a place that outlives app updates and moves: sessions keep their command until they end, and
+    some jobs save it. `run` finds Python: a Mac without developer tools has no working python3, so it uses the one
+    Simmer runs on."""
+    folder = os.path.join(SESS, "hooks")
+    os.makedirs(folder, exist_ok=True)
+    files = {name: Path(HERE, "hooks", name).read_text() for name in ("sess_hook.py", "status_line.py")}
+    files["claude_profiles.py"] = Path(HERE, "claude_profiles.py").read_text()
+    files["run"] = f"""# Written by Simmer at every start: run <hook> [arguments]
+for python in {shlex.quote(sys.executable)} /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+  [ -x "$python" ] && hook=$1 && shift && exec "$python" -B "$(dirname "$0")/$hook" "$@"
+done
+"""
+    for name, text in files.items():
+        path = os.path.join(folder, name)
+        try:
+            if Path(path).read_text() == text:
+                continue
+        except (OSError, ValueError):
+            pass
+        Path(path + ".new").write_text(text)
+        os.replace(path + ".new", path)
+
+
 def hook_command(name, *args):
-    # A Mac without developer tools has no working python3, so use the one Simmer runs on.
-    command = shlex.join([sys.executable, "-B", os.path.join(HERE, "hooks", name), *args])
+    command = shlex.join(["/bin/sh", os.path.join(SESS, "hooks", "run"), name, *args])
     # Claude runs hooks in its own environment, which doesn't know about Simmer's state folder (a second
     # account's sessions also have their own Claude folder), so always say where it is.
     return f"SESS_DIR={shlex.quote(SESS)} {command}"
 
 
 def write_hooks_settings():
+    install_hooks()
     hook = hook_command
     cmd = hook("sess_hook.py")
     settings = {"statusLine": {"type": "command", "command": hook("status_line.py")}, "hooks": {
@@ -1172,22 +1196,32 @@ def verify_b_job(existing, profile, *, sid=None):
         raise ValueError("The saved Claude B job has options for Remote Control or an account switch.")
 
 
-def _own_command(command, account):
-    """The hook command as it is now, if this is one of Simmer's own from another place."""
+def _own_command(command):
+    """The present form of a hook command Simmer itself wrote, from any place it ran. None for every other command."""
     try:
-        name = next((os.path.basename(word) for word in shlex.split(command)
-                     if os.path.basename(word) in ("sess_hook.py", "status_line.py", "claude_status.py")), None)
+        words = shlex.split(command)
     except ValueError:
-        return command
-    if not name:
-        return command
-    return hook_command("sess_hook.py") if name == "sess_hook.py" else (
-        hook_command("status_line.py", *(["b"] if account == "b" else [])))
+        return None
+    ours = words[:1] == ["SESS_DIR=" + SESS]        # every form but the oldest status line names this state folder
+    words = words[ours:]
+    if len(words) < 2 or not os.path.basename(words[0]).startswith("python"):
+        return None
+    script, args = (words[2], words[3:]) if words[1] == "-B" and len(words) > 2 else (words[1], words[2:])
+    if not os.path.isabs(script) or os.path.basename(os.path.dirname(script)) != "hooks":
+        return None
+    form = os.path.basename(script), args
+    if ours and form == ("sess_hook.py", []):
+        return hook_command("sess_hook.py")
+    if ours and form in (("status_line.py", []), ("status_line.py", ["b"])):
+        return hook_command("status_line.py", *args)
+    if not ours and form == ("claude_status.py", [SESS]):
+        return hook_command("status_line.py", "b")
+    return None
 
 
-def refresh_hooks(options, account="a"):
-    """Workers of the second account are started with the hook settings written out in full. Their commands name the
-    place Simmer ran from at that time: point them to this one. Everything else stays."""
+def refresh_hooks(options):
+    """Workers of the second account are started with the hook settings written out in full. Older ones
+    name the place Simmer ran from at that time: point them to the installed copy. Everything else stays."""
     options = list(options)
     for i, option in enumerate(options[1:], 1):
         if options[i - 1] != "--settings" or not isinstance(option, str) or not option.lstrip().startswith("{"):
@@ -1198,7 +1232,7 @@ def refresh_hooks(options, account="a"):
         changed = False
         for entry in entries:
             command = entry.get("command")
-            if isinstance(command, str) and (now := _own_command(command, account)) != command:
+            if isinstance(command, str) and (now := _own_command(command)):
                 entry["command"], changed = now, True
         if changed:
             options[i] = json.dumps(settings, separators=(",", ":"))
@@ -1219,7 +1253,7 @@ def _add_mod(existing, profile=None):
             saved = json.load(f)
         options = saved["respawnFlags"]
         if saved["sessionId"] == existing["sessionId"] and isinstance(options, list):
-            updated = refresh_hooks(options, profile.id if profile else "a")
+            updated = refresh_hooks(options)
             if mod_bridge.MOD not in updated:
                 updated += mod_bridge.flags()
             if updated != options:

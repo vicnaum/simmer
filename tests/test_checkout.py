@@ -54,7 +54,7 @@ class CheckoutTest(unittest.TestCase):
 
     def test_install_twice_and_uninstall(self):
         for _ in range(2):
-            self.assertEqual(checkout.install(8787), ["web", "usage", "keep-warm", "codex"])
+            self.assertEqual(checkout.install(8787), ["usage", "keep-warm", "codex", "web"])
             self.assertEqual(self.running, {checkout.PREFIX + job for job in checkout.OLD})
         checkout.uninstall()
         self.assertEqual((self.running, self.files()), (set(), []))
@@ -93,10 +93,11 @@ class CheckoutTest(unittest.TestCase):
         self.assertNotIn(checkout.PREFIX + "codex", self.files())
 
     def test_a_failed_install_leaves_nothing_behind(self):
-        self.refuse = checkout.PREFIX + "usage"
-        with self.assertRaisesRegex(RuntimeError, "refused"):
-            checkout.install(8787)
-        self.assertEqual((self.running, self.files()), (set(), []))
+        for job in ("usage", "web"):
+            self.refuse = checkout.PREFIX + job
+            with self.assertRaisesRegex(RuntimeError, "refused"):
+                checkout.install(8787)
+            self.assertEqual((self.running, self.files()), (set(), []))
 
     def test_an_unbuilt_interface_is_refused(self):
         (self.root / "ui/dist/index.html").unlink()

@@ -87,9 +87,6 @@ def jobs(web_port, launcher=None):
                 **({"AssociatedBundleIdentifiers": [app]} if app else {}), **more}
 
     found = {
-        # Interactive: the default is throttled, and under load the session list then took 37 s.
-        "web": agent("web", "server.log", os.path.join(HERE, "server.py"), "--port", str(web_port),
-                     KeepAlive=True, ThrottleInterval=10, ProcessType="Interactive"),
         "usage": agent("usage", "usage/collect.log", os.path.join(HERE, "usage-report"), "--collect-only",
                        StartInterval=EVERY, Nice=10, LowPriorityIO=True),
         "keep-warm": agent("keep-warm", "keep-warm.log", os.path.join(HERE, "keep_warm.py"), StartInterval=EVERY)}
@@ -101,6 +98,10 @@ def jobs(web_port, launcher=None):
         found["codex"] = {"Label": PREFIX + "codex", "ProgramArguments": [codex, "app-server", "daemon", "start"],
                           "EnvironmentVariables": {"PATH": env["PATH"]}, "RunAtLoad": True, "AbandonProcessGroup": True,
                           "StandardOutPath": log, "StandardErrorPath": log}
+    # Last, so that a server running means the rest is there too, also after an interrupted install.
+    # Interactive: the default is throttled, and under load the session list then took 37 s.
+    found["web"] = agent("web", "server.log", os.path.join(HERE, "server.py"), "--port", str(web_port),
+                         KeepAlive=True, ThrottleInterval=10, ProcessType="Interactive")
     return found
 
 
