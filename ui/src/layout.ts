@@ -118,10 +118,9 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
   const included = new Set<string>()
   const parentOf = (s: LayoutSession) => {
     if (s.role !== 'worker') return
+    // Under its lead also while that one sleeps or is archived: alone it would look like a session of the user's.
     const parent = data.sessions[s.parent]
-    if (!parent || !groups.has(parent.cwd) ||
-        (parent.agent_only && !parent.running && !searching) ||
-        (parent.state === 'done' && !parent.running)) return
+    if (!parent || !groups.has(parent.cwd)) return
     const inside = s.cwd === parent.cwd || s.cwd.startsWith(parent.cwd.replace(/\/$/, '') + '/')
     const moved = (r: LayoutSession) => r.original_cwd && r.original_cwd !== r.cwd
     if (inside || (!moved(s) && !moved(parent))) return parent

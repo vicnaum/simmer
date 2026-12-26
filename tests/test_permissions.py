@@ -73,13 +73,14 @@ class PermissionTests(unittest.TestCase):
 
     def prepare(self, name=None, transfer=None):
         return actions._prepare_resume(self.sid, str(self.home), "auto", name, None, False,
-                                       self.profile, None, transfer)[4]
+                                       self.profile, None, transfer)[3]
 
-    def test_wakes_reuse_job_and_rename_replays_normalized_flags(self):
+    def test_waking_continues_the_job_also_under_another_name(self):
         self.assertEqual(self.prepare(), ["claude", "--bg", "--resume", self.sid])
         expected = ["--model", "opus", "--dangerously-skip-permissions"]
         self.assertEqual(json.loads(self.path.read_text())["respawnFlags"], expected)
-        self.assertEqual(self.prepare("new")[4:], expected + ["-n", "new"])
+        # With any option, Claude would start a copy: a renamed lead woke up without its latest work.
+        self.assertEqual(self.prepare("new"), ["claude", "--bg", "--resume", self.sid])
 
     def test_transfer_checks_original_flags_then_applies_choice(self):
         self.profile.id = "b"

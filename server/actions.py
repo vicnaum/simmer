@@ -1093,28 +1093,6 @@ def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, c
         return result
 
 
-def _named_job_flags(existing, name, profile):
-    """Keep the saved options, including tool and permission restrictions."""
-    job = existing.get("id") or ""
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
-        raise ValueError("couldn't identify the saved background job")
-    try:
-        with open(profile.home / "jobs" / job / "state.json") as f:
-            saved = json.load(f)
-        flags = saved["respawnFlags"]
-        if (saved["sessionId"] != existing["sessionId"] or not isinstance(flags, list)
-                or not all(isinstance(flag, str) for flag in flags)):
-            raise ValueError("unexpected background job options")
-    except (OSError, KeyError, TypeError, ValueError) as e:
-        raise ValueError(f"couldn't read saved options for background job {job}: {e}") from e
-    kept = []
-    args = iter(flags)
-    for arg in args:
-        if arg in ("-n", "--name"):
-            next(args, None)
-        elif not arg.startswith(("-n=", "--name=")):
-            kept.append(arg)
-    return kept + ["-n", name[:80]]
 
 
 def session_folder(sid, cwd):
@@ -1290,9 +1268,8 @@ def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, req
         raise ValueError("The saved Claude job changed before restart")
     if existing and (existing.get("pid") or existing.get("state") in ("starting", "working", "queued")):
         raise ValueError("the background job is already running or starting")
-    # Even a repeated -n creates a new UUID on an existing daemon job. Reuse
-    # its saved options when its title already matches.
-    reuse = existing and (same_session or not name or name[:80] == existing.get("name"))
+    # Any option, even a repeated -n, makes Claude start a copy next to an existing job. So a job is always continued
+    # as it was saved, also when its name in Claude's own list is an older one.
     if existing and profile.id == "b":
         ensure_b_hooks(profile)
         verify_b_job(existing, profile)
@@ -1302,18 +1279,16 @@ def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, req
             prepare_permission(sid, existing["id"], profile)
         _add_mod(existing, profile)
     cmd = ["claude", "--bg", "--resume", sid]
-    if existing and not reuse:
-        cmd += _named_job_flags(existing, name, profile)
-    elif not existing:
+    if not existing:
         cmd += _launch_flags(session_permission(sid), None if same_session else name, model, profile=profile)
-    return profile, cwd, existing, reuse, cmd, profile.env()
+    return profile, cwd, existing, cmd, profile.env()
 
 
 def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=False, profile=None,
            required_job=None, transfer=None):
     """Continue a closed session as a background job. Refuses when any process holds it."""
     try:
-        profile, cwd, existing, reuse, cmd, env = _prepare_resume(
+        profile, cwd, existing, cmd, env = _prepare_resume(
             sid, cwd, perm_mode, name, model, same_session, profile, required_job, transfer)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as error:
         if transfer is None:
@@ -1330,7 +1305,7 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
     if r.returncode != 0 or not job:
         raise launch_error(out, cwd, r.returncode, job, profile=profile)
     actual = _verified_launch(job, profile)
-    if existing and reuse and actual != sid:
+    if existing and actual != sid:
         # Rare and not understood yet (2026-12-17): keep what Claude says about it.
         print(f"sess: waking {sid[:8]} made a copy {actual[:8]}: {out[:600]!r}", file=sys.stderr, flush=True)
     if same_session and actual != sid:
@@ -1353,7 +1328,7 @@ def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=Fals
     if transfer is None:
         claude_profiles.remember(sid, profile.id)
         claude_profiles.remember(actual, profile.id)
-        if hooks and (not reuse or actual != sid):
+        if hooks and (not existing or actual != sid):
             _remember_launch(actual, job, os.path.realpath(cwd), profile=profile)
     return {"ok": True, "job": job, "sid": actual, "output": out[:500], "hooks": hooks}
 

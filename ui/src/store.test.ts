@@ -58,7 +58,7 @@ test('patch preserves pending overlay and skips layout work for text changes', (
   expect(next.server?.sessions.parent.title).toBe('old')
   useStore.setState({ optimistic: {} })
 })
-test('nested worktree, archived parent release and search', () => {
+test('nested worktree, workers of a sleeping or archived lead, and search', () => {
   const data = snapshot()
   expect(organize(data, false, '').kids.get('parent')).toEqual([data.sessions.worker])
   data.sessions.worker.last_prompt = 'match'
@@ -66,8 +66,15 @@ test('nested worktree, archived parent release and search', () => {
   expect(search.open[0].top).toEqual([data.sessions.parent])
   expect(search.kids.get('parent')).toEqual([data.sessions.worker])
   data.sessions.parent.running = false
-  data.sessions.parent.state = 'done'
-  expect(organize(data, false, '').kids.get('parent')).toBeUndefined()
+  data.sessions.parent.agent_only = true
+  data.sessions.worker.running = true
+  for (const state of ['active', 'done']) {
+    // A worker never stands alone: its lead stays in sight with it, asleep or archived.
+    data.sessions.parent.state = state
+    const view = organize(data, false, '')
+    expect(view.kids.get('parent')).toEqual([data.sessions.worker])
+    expect(view.open[0].top).toEqual([data.sessions.parent])
+  }
 })
 test('incremental windows retain history, errors keep cursor, rewind invalidates earlier requests', () => {
   const row = { k: 'text', pos: 1, text: 'hi', ts: 0 }
