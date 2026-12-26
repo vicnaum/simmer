@@ -144,7 +144,8 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster, untou
     after_strip = max(ctx - (real["before"] - real["after"] if real else preview["tokens_saved"]), 0)
     chain = preview["chain"]
     kept = preview.get("kept")
-    kept_tokens = round(kept["tokens"] * factor) if kept else 0
+    pictures = kept.get("images", 0) if kept else 0         # priced exactly: only text is scaled
+    kept_tokens = round((kept["tokens"] - pictures) * factor) + pictures if kept else 0
     cut = _cut(chain, keep, kept)
     fixed = min(38_000, int(after_strip * 0.8))   # system prompt, tools, skills, memory: stays whatever we do
     if cut is None:

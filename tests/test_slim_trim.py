@@ -35,11 +35,11 @@ class TrimMode(unittest.TestCase):
     def test_the_untouched_range(self):
         chain = [message("assistant", "a" * 100_000), message("user", "now"), message("assistant", "b" * 100_000)]
         self.api.slim_preview.return_value = dict(chain=chain, tokens_saved=0, tool_lengths=[],
-                                                  kept=dict(messages=1, tokens=30_000, from_pos=1, from_uuid="u1"),
+                                                  kept=dict(messages=1, tokens=30_000, images=10_000, from_pos=1, from_uuid="u1"),
                                                   calibrated=dict(factor=1.5, before=300_000, after=240_000))
         slim._estimate.cache_clear()
         result = slim.estimate(self.path, 200_000, 1, 4)
-        self.assertEqual((result["kept"], result["modes"]["strip"]["ctx"]), (45_000, 140_000))
+        self.assertEqual((result["kept"], result["modes"]["strip"]["ctx"]), (40_000, 140_000))
         self.assertEqual(result["modes"]["trim"]["ctx"], 140_000 - 16_875)
         self.assertEqual(self.api.slim_preview.call_args.kwargs, {"keep_messages": 1})
         slim.estimate(self.path, 200_000, 10, 4, untouched=False)       # an agent's slim and the automatic one
