@@ -125,9 +125,3 @@ def trim(api, path, *, profile=None):
     stats = api.trim_apply(path, view["digest"], as_ranges(drop))
     return {**{k: stats[k] for k in ("deleted_lines", "refused_lines", "removed_records")},
             "cost": round(sum(cost for _, cost in results), 2)}
-
-
-def quote(blocks):
-    """Dollars at API prices for trimming these rows."""
-    chars = sum(min(len(b["text"]), SHOWN_OTHER) if b["who"] == "other" else len(b["text"]) for b in blocks)
-    return round(chars * COST_PER_CHAR, 2)

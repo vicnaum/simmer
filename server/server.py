@@ -3681,7 +3681,7 @@ def api_distill(body):
 
 def slim_options(mode):
     """Use the last session list, including agents whose registration has gone away."""
-    if mode != "stripmail":
+    if mode not in ("stripmail", "trim"):
         return {}
     agents = {}
     for project in (_snapshot.get("result") or {}).get("projects", []):
@@ -3860,6 +3860,8 @@ def slim_target(target):
 
 def api_agent_slim(body):
     mode, keep = body.get("mode") or "strip", body.get("keep", 10)
+    if mode == "trim":
+        raise ValueError("trim costs several dollars: only the user starts it, in Simmer")
     if mode not in slim.MODES or type(keep) is not int or not 1 <= keep <= 200:
         raise ValueError(f"choose a mode ({', '.join(slim.MODES)}) and keep between 1 and 200 prompts")
     by = " ".join(str(body.get("by") or "").split())
@@ -4240,7 +4242,7 @@ def move_closed_session(sid, path, cwd):
     _head_cache.pop(path, None)
 
 
-FORK_MODES = ("asis", "strip", "stripmail", "offload", "smart")
+FORK_MODES = ("asis", "strip", "stripmail", "trim", "offload", "smart")
 
 
 def fork_request(body):

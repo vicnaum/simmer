@@ -2,6 +2,7 @@
 
   strip    session-stripper strip-all: tool output, thinking and superseded reminders go; dialogue stays
   stripmail  also replace old agent mail with pointers to the original
+  trim     stripmail, then two model readers name lines of the agent's own words that can go (trim.py)
   offload  strip, then collapse everything before the last N prompts into one <persisted-range> marker; the
            originals are saved one file per message beside the transcript, and the marker points to them
   distill  like offload, but the marker carries a summary of the old part written by a cheap model (Haiku) in a
@@ -25,9 +26,10 @@ from pathlib import Path
 import claude_profiles
 import skills_api
 import transcript
+import trim
 
 HAIKU = "claude-haiku-5-5"
-MODES = ("strip", "stripmail", "offload", "distill", "smart")
+MODES = ("strip", "stripmail", "trim", "offload", "distill", "smart")
 CHUNK_CHARS = 400_000     # ~100k tokens per Haiku call
 SMART_MIN_CHARS = 4_000
 SMART_NOTE_CHARS = 1_000
@@ -137,6 +139,11 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
     if mail and mail["count"]:
         after_mail = max(after_strip - mail["tokens_saved"], 0)
         modes["stripmail"] = dict(ctx=after_mail, cost=cost(after_mail), mail=mail["share"], count=mail["count"])
+    if hasattr(api, "trim_rows"):
+        cut_chars, read_chars = trim_sizes(chain)
+        after_trim = max((modes.get("stripmail") or modes["strip"])["ctx"] - int(cut_chars / TRIM_CHARS_PER_TOKEN), 0)
+        modes["trim"] = ({"ctx": after_trim, "cost": cost(after_trim), "extra": round(read_chars * trim.COST_PER_CHAR, 2)}
+                         if cut_chars >= TRIM_MIN_CUT else {"error": "Little of the agent's own text to trim"})
     if "tool_error" in preview:
         modes["smart"] = {"error": "Smart estimate unavailable: " + preview["tool_error"]}
     else:
@@ -147,6 +154,26 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
         modes["smart"] = {"ctx": smart_ctx, "cost": cost(smart_ctx), "extra": extra, "results": len(lengths)}
     return {"ctx": ctx, "prompts": prompts, "keep": keep, "cut": cut,
             "modes": modes}
+
+
+TRIM_CUT = 0.45              # share of the agent's text the readers let go, measured on long conversations
+TRIM_SUMMARY_CUT = 0.18      # and of an earlier summary
+TRIM_CHARS_PER_TOKEN = 3
+TRIM_MIN_CUT = 18_000
+
+
+def trim_sizes(chain):
+    """(characters the readers will probably delete, characters they get)"""
+    cut = read = 0
+    for o in chain:
+        text = _text(o)
+        if o.get("type") == "assistant":
+            cut, read = cut + TRIM_CUT * len(text), read + len(text)
+        elif text.startswith("<persisted-range") or o.get("isCompactSummary"):
+            cut, read = cut + TRIM_SUMMARY_CUT * len(text), read + len(text)
+        else:
+            read += len(text) if is_prompt(o) else min(len(text), trim.SHOWN_OTHER)
+    return cut, read
 
 
 def haiku(text, system=DISTILL_SYSTEM, *, profile=None):
@@ -209,7 +236,7 @@ def slim(path, mode, keep=10, *, summary_profile=None, owner=None, agents=None):
         if _signature(path) != original:
             raise ValueError("the source transcript changed during summarization")
         result = api.persist_tool_summaries(path, summaries)
-    elif mode == "stripmail":
+    elif mode in ("stripmail", "trim"):
         result = api.strip_all(path, mail=True, agents=agents)
     else:
         result = api.strip_all(path)
@@ -257,6 +284,8 @@ def copy_whole(path, title, owner):
 
 def _finish(api, fp, mode, keep, profile):
     info = {"mode": mode}
+    if mode == "trim":
+        info["trim"] = trim.trim(api, fp, profile=profile)
     if mode in ("offload", "distill"):
         chain = api.chain_of(fp)
         cut = cut_position(chain, keep)

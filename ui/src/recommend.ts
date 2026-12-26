@@ -85,8 +85,9 @@ export function recommend(f: Facts, mail = mailDefault(f.modes?.stripmail)): Adv
     reason = mail ? 'Strip drops tool output, thinking and older agent mail.' : 'Strip drops tool output and thinking; every word of the dialogue stays.'
   const said = namesGoalOrBreak(f.message)
   if (f.slims > 0 && cut !== undefined && cut < REPEAT_CUT) {
-    mode = deep
-    reason = 'Already stripped before, and Strip would free only ' + pct(cut) + ': ' + deepName + ' frees far more.'
+    const trim = usable(f.modes?.trim)
+    mode = trim ? 'trim' : deep
+    reason = 'Already stripped before, and Strip would free only ' + pct(cut) + ': ' + (trim ? 'Trim dialogue' : deepName) + ' frees more' + (trim ? ' and keeps the real words.' : '.')
   } else if (f.ctx >= BIG && f.slims >= 2 && said) {
     mode = deep
     reason = 'A big session slimmed ' + f.slims + ' times, and your message names ' + said + ': ' + deepName + ' fits.'

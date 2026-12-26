@@ -5,10 +5,10 @@ import { Slim, nudgeDue } from './Slim'
 import { getSlimEstimate } from './stream'
 import type { Session } from './types'
 
-test('Slim shows four pending rows and lets As is resume immediately', () => {
+test('Slim shows five pending rows and lets As is resume immediately', () => {
   const s = { sid: 'example', ctx: 10000, cost: { turn_cold: 1 } } as Session
   const html = renderToStaticMarkup(<Slim s={s} blocked={false} close={() => {}} />)
-  expect(html.match(/Estimating…/g)).toHaveLength(4)
+  expect(html.match(/Estimating…/g)).toHaveLength(5)
   expect(html.match(/<button[^>]*>Resume<\/button>/)?.[0]).toMatch(/^<button(?![^>]*disabled)/)
 })
 

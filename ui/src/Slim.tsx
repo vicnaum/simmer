@@ -13,6 +13,11 @@ import type { Session } from './types'
 const main = [
   ['asis', 'As is', 're-read everything'],
   ['strip', 'Strip', 'drop tool output and thinking, every word of the dialogue stays'],
+  [
+    'trim',
+    'Trim dialogue',
+    'strip without old agent mail, then two readers delete lines of the agent that are no longer needed; your words all stay, nothing is rewritten. Takes about 2 minutes',
+  ],
   ['sdistill', 'Smart distill', 'go through the conversation with Claude and decide what to keep, summarize or drop'],
 ]
 const more = [
@@ -242,7 +247,7 @@ export function Slim({
             k(c.ctx ?? s.ctx) +
             ' · ≈' +
             usd(c.cost, destination ?? account) +
-            (c.extra ? ' + ' + usd(c.extra, destination ?? account) + ' Haiku' : c.results ? ' + <0.1¢ Haiku' : '')
+            (c.extra ? ' + ' + usd(c.extra, destination ?? account) + (m === 'trim' ? ' to read it' : ' Haiku') : c.results ? ' + <0.1¢ Haiku' : '')
           ) : estimatePlaceholder(est) === 'Estimating…' ? (
             <>
               <i className="control-spinner" aria-hidden="true" /> Estimating…
@@ -428,6 +433,7 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
   if (!due) return null
   const options = [
     ['strip', 'Strip'],
+    ['trim', 'Trim dialogue'],
     ['sdistill', 'Smart distill'],
     ['offload', 'Strip + offload'],
   ]

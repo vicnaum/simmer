@@ -55,7 +55,8 @@ export async function post<T = ResponseInfo>(action: string, body: object, retry
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Sess-Token': useStore.getState().token },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout((deadlines[action] || 45) * 1000),
+      // Trim reads the whole conversation twice before anything wakes up.
+      signal: AbortSignal.timeout(((body as { slim?: string; mode?: string }).slim === 'trim' || (body as { mode?: string }).mode === 'trim' ? 900 : deadlines[action] || 45) * 1000),
     })
     result = await response.json()
   } catch {

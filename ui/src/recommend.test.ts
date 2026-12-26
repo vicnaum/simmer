@@ -90,3 +90,13 @@ test('mail over a third changes weak strip, cold savings and manual overrides', 
   expect(recommend(f).mode).toBe('sdistill')
   expect(recommend(f, true).mode).toBe('strip')
 })
+
+test('a weak repeat strip leads to Trim dialogue when it can run, else to Smart distill', () => {
+  const facts = {
+    place: 'card' as const, ctx: 900_000, window: 1_000_000, slims: 2, warm: false, write: 0, read: 0, distill: true,
+    modes: { strip: { ctx: 800_000 }, trim: { ctx: 300_000 } } as Record<string, { ctx?: number; error?: string }>,
+  }
+  expect(recommend(facts).mode).toBe('trim')
+  facts.modes.trim = { error: 'nothing to trim' }
+  expect(recommend(facts).mode).toBe('sdistill')
+})
