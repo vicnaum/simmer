@@ -1,11 +1,12 @@
 import { get } from './stream'
 import { Editable } from './EditMode'
 import { Edit } from './Edit'
+import { AskParts } from './Asks'
 import { FileChip } from './Outgoing'
 import { type Item, enqueue } from './delivery'
 import type { Session } from './types'
 import { memo, useMemo, useState, type ReactNode } from 'react'
-import { useStore } from './store'
+import { useStore, resolve } from './store'
 import { md, renderPromptText } from './text'
 import { collapsePokes, finalAnswers } from './turns'
 import { fmtTime } from './format'
@@ -198,6 +199,7 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
               dangerouslySetInnerHTML={{
                 __html: renderPromptText(
                   files.length && !changed ? item!.text : text.replace(/\[Image #\d+\]\s*/g, ''),
+                  resolve(useStore.getState().data, useStore.getState().selected)?.asks,
                 ),
               }}
             />
@@ -219,18 +221,22 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
         prompt(r.text, false)
       )
     case 'text': {
-      const answer = (text: string) => (
+      const answer = (text: string, changed: boolean) => (
         <div {...attr} className={'msg md' + (final ? ' final' : '')}>
           <div className="copy-wrap">
             <CopyReply text={text} pos={r.pos} query={query} />
           </div>
-          <div dangerouslySetInnerHTML={{ __html: md(text) }} />
+          {r.parts && !changed ? (
+            <AskParts parts={r.parts} pos={r.pos} />
+          ) : (
+            <div dangerouslySetInnerHTML={{ __html: md(text) }} />
+          )}
         </div>
       )
       return editable(query) ? (
         <Editable sid={editable(query)!} pos={r.pos} kind="text" text={r.text} query={query} show={answer} />
       ) : (
-        answer(r.text)
+        answer(r.text, false)
       )
     }
     case 'peer': {
@@ -375,7 +381,22 @@ export const Messages = memo(function Messages({
             session.status !== 'busy' &&
             (!session.running || session.kind === 'bg') ? (
             <div className="error-actions">
-              <button data-tip="Ask the agent to continue from its last response" onClick={() => enqueue(session, 'continue')}>Continue</button>
+              {(() => {
+                // After "Prompt is too long" and a slim, a bare "continue" leaves Claude guessing why its context changed.
+                const slimmed =
+                  /prompt is too long/i.test(r.text || '') && !!session.window && session.ctx < session.window * 0.9
+                const text = slimmed
+                  ? 'You ran out of context in the middle of the task, so I slimmed this session: older tool output and thinking are gone. Please continue where you left off.'
+                  : 'continue'
+                return (
+                  <button
+                    data-tip={slimmed ? 'Tell the agent it ran out of context and was slimmed, and to continue' : 'Ask the agent to continue from its last response'}
+                    onClick={() => enqueue(session, text)}
+                  >
+                    Continue
+                  </button>
+                )
+              })()}
             </div>
           ) : undefined
         }

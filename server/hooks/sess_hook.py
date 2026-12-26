@@ -6,11 +6,12 @@
   so whoever answers first wins.
 - Elicitation: relays MCP requests before Claude opens its native dialog. A handoff to the terminal
   returns no output, so Claude opens its own dialog.
+- SessionStart: gives Claude the rule for questions to the user (ASK_RULE). Needs no server.
 - ElicitationResult / Notification / Stop: tells the sess server, returns at once.
 
 Safety: any error, a missing or unreachable server, or an answer given in the terminal -> exit 0 with NO
 output, which leaves the decision to the terminal dialog (tested: crash / timeout / bad JSON never deny).
-Stdlib only, no prints except one complete JSON decision.
+Stdlib only, no prints except one complete JSON answer.
 """
 import json
 import os
@@ -32,6 +33,21 @@ CONF = os.path.join(SESS_DIR, "web.json")
 MAX_WAIT = 3500          # below the 3600 s hook timeout in hooks-settings.json
 ELICITATION_WAIT = 585   # leave time for the last poll and cleanup before the 600 s hook timeout
 MAX_OUTAGE = 15
+# The blocks are read by ask_blocks.py. Changing this text costs nothing in running sessions: they get it at a start.
+ASK_RULE = """How to ask the user something (this session runs in sess, an app that shows your questions as cards):
+When you need a decision or an answer from the user, put each question in its own block, in the message where you raise it:
+
+<ask id="short-kebab-id">
+The question in one or two plain sentences, understandable on its own.
+- Option: what it means or costs
+- Other option: what it means or costs
+</ask>
+
+- One question per block. Leave the options out when it is an open question.
+- Everything you need from the user goes in a block, also a path, a file or a value: nothing you ask for stays only in the text beside it.
+- Don't repeat an open question: the user keeps seeing its card until it is settled. To change it, send the block again with the same id.
+- When a question is settled or no longer matters, and the user did not answer on its card, write <ask id="short-kebab-id" done/>.
+- Only for the user: never in messages to other agents, and not for rhetorical questions or offers you don't need answered."""
 
 
 def call(conf, path, payload, timeout):
@@ -45,6 +61,10 @@ def call(conf, path, payload, timeout):
 
 def main():
     ev = json.load(sys.stdin)
+    if ev.get("hook_event_name") == "SessionStart":
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                            "additionalContext": ASK_RULE}}))
+        return
     try:
         with open(CONF) as f:
             conf = json.load(f)

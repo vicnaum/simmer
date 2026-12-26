@@ -115,7 +115,7 @@ export function Bubble({ s, item }: { s: Session; item: Item }) {
         ) : (
           <span
             style={{ display: 'contents' }}
-            dangerouslySetInnerHTML={{ __html: renderPromptText(item.text) }}
+            dangerouslySetInnerHTML={{ __html: renderPromptText(item.text, s.asks) }}
           />
         )}
         {item.attachments.map((a, i) => (

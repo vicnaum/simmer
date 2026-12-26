@@ -5,7 +5,7 @@ Rows (dicts with "k" = kind, "pos" = byte offset of the record, "ts"):
   peer        a message from another session (inbox / agent-chat)
   notify      a background task notification: summary, status
   command     a slash command: name, args;  command_out: its output
-  text        assistant text (markdown)
+  text        assistant text (markdown); parts: the text cut at its <ask> blocks, when it has any
   thinking    assistant thinking (often empty: redacted)
   tool        a tool call: id, name, summary, input (truncated JSON)
   result      a tool result: id, text (truncated), error, images (count)
@@ -20,6 +20,8 @@ from datetime import datetime
 from functools import lru_cache
 import hashlib
 import json
+import ask_blocks
+import fastjson
 import os
 import re
 from threading import Lock
@@ -266,7 +268,7 @@ def _scan_agent_only(stream, codex):
         if not codex and not any(marker in raw for marker in (b'"human"', b'"typed"', b'"queued"')):
             continue
         try:
-            record = json.loads(raw)
+            record = fastjson.loads(raw)
         except ValueError:
             continue
         if isinstance(record, dict) and _has_human_prompt(record, codex):
@@ -391,6 +393,8 @@ def rows_from_record(r, pos, *, sidechain=False):
             t = b.get("type")
             if t == "text" and b.get("text", "").strip():
                 out.append({**base, "k": "text", "text": _cut(b["text"], MAX_TEXT)})
+                if not sidechain and (parts := ask_blocks.parts(b["text"])):
+                    out[-1]["parts"] = parts
             elif t == "thinking":
                 out.append({**base, "k": "thinking", "text": _cut(b.get("thinking", ""), MAX_TEXT)})
             elif t == "tool_use":
@@ -406,8 +410,12 @@ def rows_from_record(r, pos, *, sidechain=False):
         origin = origin_kind(a)
         text = text_of(a.get("prompt"))
         if origin == "human" or a.get("humanTurn") or to_subagent(a):
-            return [{**base, "k": "prompt", "text": _cut(PASTE_WRAPPER.sub(r"\2", text), MAX_TEXT), "images": [],
-                     "source": "mid-turn"}]
+            prompt = a.get("prompt")
+            images = [{"pos": pos, "i": i, "media": (b.get("source") or {}).get("media_type")}
+                      for i, b in enumerate(prompt if isinstance(prompt, list) else [])
+                      if isinstance(b, dict) and b.get("type") == "image"]
+            return [{**base, "k": "prompt", "text": _cut(PASTE_WRAPPER.sub(r"\2", text), MAX_TEXT),
+                     "images": images, "source": "mid-turn"}]
         if origin == "peer":
             return [{**base, "k": "peer", "text": _cut(PEER_SUFFIX.sub("", PEER_PREFIX.sub("", text)), MAX_TEXT)}]
         return []
@@ -435,7 +443,7 @@ def _parse(f, start, end):
         if not raw.strip():
             continue
         try:
-            out.append((p, json.loads(raw)))
+            out.append((p, fastjson.loads(raw)))
         except ValueError:
             continue
     return out
@@ -776,7 +784,7 @@ def _search_rows_after(stream, start, end, limit, codex):
         if not raw.endswith(b"\n"):
             break
         try:
-            record = json.loads(raw)
+            record = fastjson.loads(raw)
         except ValueError:
             pass
         else:
@@ -1044,7 +1052,7 @@ def workflow_journal(path, revision):
                 break
             remaining -= len(raw)
             try:
-                event = json.loads(raw)
+                event = fastjson.loads(raw)
             except ValueError:
                 continue
             if not isinstance(event, dict):
@@ -1212,7 +1220,7 @@ def task_log(path, *, child=False):
                     (child and (log.started is None or b'"assistant"' in raw))):
                 continue
             try:
-                r = json.loads(raw)
+                r = fastjson.loads(raw)
             except ValueError:
                 continue
             if not isinstance(r, dict) or (not child and r.get("isSidechain")):
@@ -1279,7 +1287,7 @@ def texts(path, pos):
     """The complete text blocks of the record at byte offset pos: rows carry at most MAX_TEXT characters."""
     with open(path, "rb") as f:
         f.seek(pos)
-        record = json.loads(f.readline())
+        record = fastjson.loads(f.readline())
     content = (record.get("message") or {}).get("content")
     queued = record.get("attachment") or {}
     if record.get("type") == "attachment" and queued.get("type") == "queued_command":
@@ -1312,7 +1320,7 @@ def edited(data, edits):
             raise ValueError("a message moved: refresh the conversation and edit again")
         end = data.find(b"\n", pos)
         end = len(data) if end < 0 else end
-        record = json.loads(data[pos:end])
+        record = fastjson.loads(data[pos:end])
         message = record.get("message") or {}
         key = "content"
         queued = record.get("attachment") or {}
@@ -1351,7 +1359,7 @@ def cache_point(path, pos):
             if here >= pos:
                 break
             try:
-                record = json.loads(line)
+                record = fastjson.loads(line)
             except ValueError:
                 continue
             if record.get("type") != "user" or record.get("isSidechain") or record.get("isMeta"):
@@ -1367,7 +1375,7 @@ def cache_point(path, pos):
         when = None
         for line in f:
             try:
-                record = json.loads(line)
+                record = fastjson.loads(line)
             except ValueError:
                 continue
             when = when or record.get("timestamp")
@@ -1382,7 +1390,7 @@ def human_input_at(path, pos):
     with open(path, "rb") as f:
         f.seek(pos)
         try:
-            return bool(human_input(json.loads(f.readline())))
+            return bool(human_input(fastjson.loads(f.readline())))
         except ValueError:
             return False
 
@@ -1395,7 +1403,7 @@ def steps_after(path, pos):
         f.seek(pos)
         for line in f:
             try:
-                record = json.loads(line)
+                record = fastjson.loads(line)
             except ValueError:
                 continue
             if record.get("isSidechain") or record.get("type") not in ("user", "assistant", "attachment"):
@@ -1416,8 +1424,12 @@ def image(path, pos, i, j=None):
     import base64
     with open(path, "rb") as f:
         f.seek(pos)
-        r = json.loads(f.readline())
-    b = ((r.get("message") or {}).get("content") or [])[i]
+        r = fastjson.loads(f.readline())
+    # A message sent while Claude was working is a queued_command attachment: its blocks are in "prompt".
+    blocks = (r.get("message") or {}).get("content")
+    if not isinstance(blocks, list):
+        blocks = (r.get("attachment") or {}).get("prompt")
+    b = (blocks if isinstance(blocks, list) else [])[i]
     if j is not None:
         inner = b.get("content") if isinstance(b, dict) and b.get("type") == "tool_result" else None
         if not isinstance(inner, list):
@@ -1427,3 +1439,26 @@ def image(path, pos, i, j=None):
     if b.get("type") != "image" or src.get("type") != "base64":
         raise ValueError("not an inline image")
     return src.get("media_type") or "image/png", base64.b64decode(src.get("data", ""))
+
+
+def distill_chain_prompts(path, start, uuid, leaf):
+    """Follow parents from the record `uuid` (written after `start`) back to the record whose parent is `leaf`.
+    -> (the human prompts on that path, oldest first, as text; whether the path reached `leaf`)"""
+    records = {}
+    with open(path, "rb") as stream:
+        end = _line_boundary(stream, os.fstat(stream.fileno()).st_size)
+        for _, r in _parse(stream, start, end):
+            if isinstance(r, dict) and r.get("uuid") and not r.get("isSidechain"):
+                inp = human_input(r)
+                records[r["uuid"]] = (r.get("parentUuid"), inp[0] if inp is not None else None)
+    prompts, node = [], uuid
+    for _ in range(len(records) + 1):
+        if node not in records:
+            return prompts[::-1], False
+        parent, text = records[node]
+        if text is not None:
+            prompts.append(text)
+        if parent == leaf:
+            return prompts[::-1], True
+        node = parent
+    return prompts[::-1], False

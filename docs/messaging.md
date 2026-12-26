@@ -32,3 +32,14 @@ sess owns an **outbox** per session, and uses Claude's own queue only when you a
 
 - Editing a prompt that is already in Claude's own queue (would need Up-arrow surgery in the TUI).
 - Typing Esc Esc into the TUI.
+
+## Questions to the user (`<ask>` blocks)
+
+- `hooks/sess_hook.py` gives every session Simmer starts the rule at SessionStart (`ASK_RULE`), without the server.
+- `ask_blocks.py` finds the blocks; the server is the only parser (a row with blocks carries `parts`). Code, quotes, inline
+  mentions, unclosed blocks and the rule's own example id don't count.
+- `asks.py` reads the main conversation incrementally and keeps the state in `~/.claude/sess/asks.json` by branch id, next to
+  the outbox. Conversations untouched since the first run are never read. `asks-seen.json` is only a reading position.
+- Known: rewinding only the user's answer away (the question itself stays) leaves the question answered; Reopen brings it back.
+- An answer is one normal message with the question ids in its request. Until that message is handed over or delivered the
+  store only points at its outbox item: failed, cancelled or missing means the question is open again with its answer prepared.

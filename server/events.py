@@ -1,6 +1,7 @@
 """One demand-driven collector for the /next EventSource clients."""
 import hashlib
 import json
+import fastjson
 import logging
 import math
 from pathlib import Path
@@ -10,6 +11,7 @@ import threading
 import time
 import uuid
 
+import asks
 import defaults
 import outbox
 
@@ -58,11 +60,13 @@ def branch_cost(handler, query, snapshot):
     return handler.send(404, {"error": "Branch not found"})
 
 
-def session_row(row, box):
+def session_row(row, box, questions=None):
     result = {k: v for k, v in row.items() if k not in OMIT}
     if cost := row.get("api_cost"):
         current = next((m["cost"] for m in cost["members"] if m["sid"] == row["sid"]), None)
         result["api_cost"] = dict(cost_summary(cost), current=cost_summary(current), version=cost_version(cost))
+    if questions:
+        result["asks"] = questions
     result["outbox"] = []
     for item in outbox.visible_items(row["sid"], box):
         # A receipt can contain another copy of the entire prompt and batch.
@@ -75,12 +79,13 @@ def session_row(row, box):
 def normalize(data):
     sessions, projects = {}, {}
     box = outbox.load()
+    questions = asks.rows()
     for project in data["projects"]:
         keys = []
         for row in project["sessions"]:
             key = row["key"]
             keys.append(key)
-            sessions[key] = session_row(row, box)
+            sessions[key] = session_row(row, box, questions.get(key))
         projects[project["cwd"]] = dict(project, sessions=keys, api_cost=cost_summary(project.get("api_cost")))
     # The browser computes pace from week and resets, just like countdowns.
     usage = {provider: {k: v for k, v in meter.items()
@@ -253,8 +258,8 @@ class Hub:
 
     def _stream(self, handler, page, rev):
         def send(name, data):
-            body = json.dumps(data, separators=(",", ":"))
-            handler.wfile.write(f"id: {rev}\nevent: {name}\ndata: {body}\n\n".encode())
+            # Compact JSON on one line (orjson escapes newlines inside strings, as json.dumps does).
+            handler.wfile.write(f"id: {rev}\nevent: {name}\ndata: ".encode() + fastjson.dumps(data) + b"\n\n")
 
         send("hello", dict(v=1, rev=rev, boot=BOOT))
         ping = time.monotonic() + PING

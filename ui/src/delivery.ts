@@ -2,6 +2,7 @@ import { useStore, resolve, load } from './store'
 import { now } from './format'
 import { get } from './stream'
 import type { Session, Row } from './types'
+import { ownText, taken, type AskMessage } from './questions'
 import { uid, lease, restore, startUpload, type Attachment } from './drafts'
 import { delay, follow, post, report, Rejection, type ResponseInfo } from './actions'
 
@@ -36,6 +37,8 @@ export type Item = RecordItem & {
   editing?: boolean
   body?: Body
   locked?: boolean
+  /** the questions this message answers */
+  asks?: AskMessage
 }
 type Result = ResponseInfo &
   Receipt & { item?: RecordItem; outbox_sid?: string; queued?: boolean; in_queue?: boolean; picker?: string }
@@ -47,6 +50,7 @@ type Body = {
   files: string[]
   cmd?: string
   arg?: string
+  asks?: AskMessage
 }
 const handed = new Map<string, number>()
 /** A message is on its way to Claude, or only just arrived: the list may not say "busy" yet. */
@@ -190,6 +194,8 @@ function accept(sid: string, id: string, r: Result) {
         body: undefined,
         receipt: r,
       }
+  if (item && old?.asks) item.asks = old.asks
+  if (r.item) taken(r.item, old?.asks)
   if (item) put(target, [...local(target).filter((i) => i.id !== item.id), item])
   if (item && ['delivered', 'handed'].includes(item.state)) handed.set(target, Date.now())
   report(target, r)
@@ -272,10 +278,11 @@ function request(sid: string, i: Item) {
   const paths = (kind: string) => i.attachments.filter((a) => a.kind === kind && a.path).map((a) => a.path!)
   return { sid, client_id: i.id, text: i.text.trim(), images: paths('image'), files: paths('file') }
 }
-export function enqueue(s: Session, text: string, attachments: Attachment[] = []) {
+export function enqueue(s: Session, text: string, attachments: Attachment[] = [], asks?: AskMessage) {
   if (!text.trim() && !attachments.length) return
   const id = uid()
-  if (!put(s.sid, [...local(s.sid), { text, attachments, id, state: 'waiting', created: Date.now() / 1000 }]))
+  const item: Item = { text, attachments, id, state: 'waiting', created: Date.now() / 1000, ...(asks && { asks }) }
+  if (!put(s.sid, [...local(s.sid), item]))
     return false
   // A prior cold confirmation can hold the queue past upload completion.
   // Persist the finished path immediately so a reload keeps the attachment.
@@ -363,6 +370,7 @@ async function drainOwned(session: Session, mode?: string, keep = 10) {
       wake: !s.running,
       slim,
       keep,
+      ...(item.asks ? { asks: item.asks } : {}),
       ...(cmd ? { cmd: 'compact', arg: cmd[1] || '' } : {}),
       ...(item.quote ? { confirm_cold: { sid, cost: item.quote.cost } } : {}),
     }
@@ -429,9 +437,14 @@ async function drainOwned(session: Session, mode?: string, keep = 10) {
 export async function change(s: Session, item: Item, action: string, text = item.text) {
   const { sid } = s,
     { id, source } = item
+  // Cancelled answers go back to their question cards, only what was typed goes back into the message box.
+  const putBack = () => {
+    const text = item.asks || s.asks?.some((a) => a.message === id) ? ownText(item.text) : item.text
+    if (text || item.attachments.length) restore(s, text, item.attachments)
+  }
   if (!source) {
     if (action === 'cancel') {
-      restore(s, item.text, item.attachments)
+      putBack()
       update(sid, id)
     }
     if (action === 'edit') update(sid, id, { text, editing: false })
@@ -454,7 +467,7 @@ export async function change(s: Session, item: Item, action: string, text = item
     }
     if (r.item) accept(sid, id, r)
     else {
-      if (action === 'cancel') restore(s, item.text, item.attachments)
+      if (action === 'cancel') putBack()
       update(sid, id, { state: 'cancelled', locked: false })
     }
   } catch (e) {

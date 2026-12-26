@@ -119,7 +119,7 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
   const parentOf = (s: LayoutSession) => {
     if (s.role !== 'worker') return
     const parent = data.sessions[s.parent]
-    if (!parent || !groups.has(parent.cwd) || needsYou(parent) ||
+    if (!parent || !groups.has(parent.cwd) ||
         (parent.agent_only && !parent.running && !searching) ||
         (parent.state === 'done' && !parent.running)) return
     const inside = s.cwd === parent.cwd || s.cwd.startsWith(parent.cwd.replace(/\/$/, '') + '/')
@@ -150,11 +150,7 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
     } else homes.set(s.key, home)
     const shown = groups.get(home) || p
     shown.last = Math.max(shown.last, activity(s))
-    if (needsYou(s)) {
-      needsRows.push(s)
-      // A waiting worker also keeps its place under its lead.
-      if (!parentOf(s)) continue
-    }
+    // A session waiting for an answer stays in its place (no separate "Needs you" list); its badge pulses.
     if (included.has(s.key)) continue
     included.add(s.key)
     const chain = new Set([s.key])
@@ -203,8 +199,9 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
   function familyLive(s: LayoutSession): boolean {
     if (liveFamily.has(s.key)) return liveFamily.get(s.key)!
     // A malformed relation must never hide an otherwise visible row.
-    liveFamily.set(s.key, s.running)
-    const live = s.running || (kids.get(s.key) || []).some(familyLive)
+    liveFamily.set(s.key, s.running || needsYou(s))
+    // A session waiting for an answer is never folded away: with no "Needs you" list, it stays in sight.
+    const live = s.running || needsYou(s) || (kids.get(s.key) || []).some(familyLive)
     liveFamily.set(s.key, live)
     return live
   }

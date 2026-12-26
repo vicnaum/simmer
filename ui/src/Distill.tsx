@@ -49,6 +49,11 @@ type Live = Discussion & {
   fresh_cost?: number
   staged?: boolean
   rewind_original: boolean
+  recoverable?: boolean
+  recovering?: boolean
+  revived?: boolean
+  locked?: boolean
+  saved?: { folder: string; ready: boolean; reason: string } | null
   map_cost?: { over_budget: boolean; estimated_tokens: number; budget_tokens: number }
 }
 export type Distill = Live | { active: false; result?: Result }
@@ -198,7 +203,30 @@ export function ArchiveDiscussion({ entry, sid }: { entry: History; sid: string 
   const [open, toggle] = useState(false),
     [value, set] = useState<Discussion>(),
     [error, fail] = useState(''),
-    [pending, busy] = useState(false)
+    [pending, busy] = useState(false),
+    [revive, setRevive] = useState<{ ready: boolean; reason: string; context?: number }>()
+  const active = useStore((st) => !!st.distill[sid]?.active)
+  const applying = useStore((st) => st.busy['distill:' + sid])
+  // A cancelled distill whose session wrote its plan anyway (e.g. after a manual resend) can still be applied.
+  const revivable = (entry.outcome === 'cancelled' || entry.outcome === 'recovered') && !active
+  useEffect(() => {
+    if (!revivable) return
+    let current = true
+    get<{ ready: boolean; reason: string; context?: number }>(
+      '/api/distill?' + new URLSearchParams({ sid, revive: entry.id }),
+    )
+      .then((r) => current && setRevive(r))
+      .catch(() => current && setRevive(undefined))
+    return () => {
+      current = false
+    }
+  }, [sid, entry.id, revivable])
+  const applyPlan = () =>
+    perform(sid, 'distill:' + sid, async () => {
+      await post('distill', { sid, work: entry.id, action: 'revive' })
+      const next = await get<Distill>('/api/distill?sid=' + encodeURIComponent(sid))
+      useStore.setState((st) => ({ distill: { ...st.distill, [sid]: next } }))
+    })
   async function read() {
     if (value || pending) return
     busy(true)
@@ -234,6 +262,16 @@ export function ArchiveDiscussion({ entry, sid }: { entry: History; sid: string 
           .replace(',', '')}
         {entry.context != null ? ' → ' + k(entry.context) : ''}
       </button>
+      {revivable && revive?.ready && (
+        <button
+          className="primary"
+          data-tip="The session wrote a plan for this distill after it was cancelled: check it and apply it like a normal Smart distill"
+          disabled={applying}
+          onClick={applyPlan}
+        >
+          Apply this plan{revive.context != null ? ' → ' + k(revive.context) : ''}
+        </button>
+      )}
       {open && (
         <div className="distill-body">
           {entry.goal && <div className="hint">Goal: {entry.goal}</div>}
@@ -436,8 +474,10 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
   const storage = 'sess.distill.reply.' + live.id
   const [text, type] = useState(() => load(storage, ''))
   const message = useStore((st) => st.notices[sid])
-  const ready = !busy && !live.phase && !live.context_error && !dialog && live.status === 'idle'
-  const canSend = ready && !live.staged && !!text.trim()
+  // A stopped discussion (its idle session went cold) is woken by Send or Apply on the server.
+  const ready = !busy && !live.phase && !live.context_error && !dialog && (live.status === 'idle' || live.status === 'closed')
+  // A closed discussion (Recover half done, a revived plan) has no distiller to type to.
+  const canSend = ready && !live.staged && !live.locked && !!text.trim()
   const run = (action: string) =>
     perform(sid, key, async () => {
       const selected = useStore.getState().selected
@@ -460,7 +500,7 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
         type('')
         save(storage, null)
       }
-      if (action === 'restart-fresh') {
+      if (action === 'restart-fresh' || action === 'recover') {
         const next = await get<Distill>('/api/distill?sid=' + encodeURIComponent(sid))
         useStore.setState((st) => ({ distill: { ...st.distill, [sid]: next } }))
         save(storage, null)
@@ -489,7 +529,7 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
       <button
         className="primary"
         data-tip="Continue the session with the proposed smaller context"
-        disabled={busy || !!live.phase || !live.plan || (!ready && !live.staged)}
+        disabled={busy || !!live.phase || !live.plan || live.recovering || (!ready && !live.staged && !live.revived)}
         onClick={() => run('apply')}
       >
         Apply
@@ -501,6 +541,25 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
       >
         Cancel
       </button>
+      {inline === bottom && live.recoverable && (
+        <button
+          className="primary"
+          data-tip="Strip tool output and thinking from the distiller's conversation and tell it to finish the plan from the summaries it saved on disk. The main session is not changed."
+          disabled={busy || !!live.phase}
+          onClick={() => run('recover')}
+        >
+          {live.recovering ? 'Retry Recover' : 'Recover and continue'}
+        </button>
+      )}
+      {inline === bottom && live.saved?.ready && !live.staged && (
+        <button
+          data-tip={'Build the plan from the summaries saved in ' + live.saved.folder + ' and apply it without the distiller'}
+          disabled={busy || !!live.phase || live.status === 'busy'}
+          onClick={() => run('apply-saved')}
+        >
+          Apply from saved summaries
+        </button>
+      )}
       {inline === bottom && live.context_error && !live.staged && live.mode !== 'fresh' && live.fresh_cost !== undefined && (
         <>
           <button
@@ -528,7 +587,7 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
               ? 'Reply to the distill… (what to keep, summarize or drop)'
               : 'Refine what to keep or summarize…'
           }
-          disabled={live.staged || busy}
+          disabled={live.staged || busy || live.locked}
           value={text}
           onChange={(e) => {
             type(e.target.value)
@@ -557,7 +616,10 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
     )
   const status =
     live.context_error
-      ? 'Claude ran out of context in this discussion.'
+      ? 'Claude ran out of context in this discussion.' +
+        (live.saved?.ready ? ' Its saved summaries are complete.' : live.recoverable ? ' Recover continues it from its saved summaries.' : '')
+      : live.recoverable && !live.phase
+      ? 'The distiller is nearly out of context.'
       : live.phase === 'finalizing'
       ? 'Finalizing summaries…'
       : live.phase === 'publishing'
@@ -569,7 +631,7 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
             : live.status === 'waiting'
               ? 'Waiting for you'
               : live.status === 'closed'
-                ? 'Discussion stopped'
+                ? 'Discussion paused: Send or Apply wakes it'
                 : ''
   return (
     <section
@@ -591,6 +653,9 @@ export function DistillLive({ s, live, place }: { s: Session; live: Live; place:
         </div>
         {(message || live.error || live.plan_error) && (
           <div className="err-row">{message || live.error || live.plan_error}</div>
+        )}
+        {live.saved && !live.saved.ready && (live.context_error || live.recoverable) && (
+          <div className="hint">Saved summaries are not complete yet: {live.saved.reason}</div>
         )}
         {live.map_cost?.over_budget && (
           <div className="hint">

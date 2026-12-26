@@ -8,7 +8,8 @@ import { working, sessionFoldNames, type Order } from './layout'
 import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace, planWeek, sessionTotal } from './format'
 import { Chev, drawer, resize, useClock } from './common'
 import { SearchResults } from './SearchResults'
-import { SessionRow } from './Row'
+import { AskCount, SessionRow } from './Row'
+import { openCount, useAsks } from './questions'
 import type { Entry } from './plan'
 import { useLayoutWorker } from './useLayoutWorker'
 
@@ -141,8 +142,8 @@ function Shortest({ times }: { times: string }) {
   ) : null
 }
 const Header = memo(function Header({
-  path, closed, shown, folded, glow,
-}: { path: string; closed: boolean; shown: number; folded: number; glow: boolean }) {
+  path, closed, shown, folded, glow, asks,
+}: { path: string; closed: boolean; shown: number; folded: number; glow: boolean; asks: number }) {
   const p = useStore((s) => s.data?.projects[path])
   const starring = useStore((st) => st.busy['starred:' + path])
   const archiving = useStore((st) => st.busy['archived:' + path])
@@ -189,6 +190,7 @@ const Header = memo(function Header({
         </span>
       </span>
       <span className="pr">
+        {asks > 0 && <AskCount n={asks} />}
         {!!(need || busy || idle || times) && (
           <span className="pstat">
             {need > 0 && (
@@ -296,6 +298,14 @@ const Group = memo(function Group({ id }: { id: string }) {
   const sectionData = useStore((s) => s.sidebar.groups[id])
   // A collapsed project glows when one of its own sessions (not a worker) has an unread answer.
   const glow = useStore((st) => !!sectionData?.closed && anyUnread(sectionData.own, st))
+  // The same for open questions to you: a count for what the closed part hides.
+  const marks = useAsks((st) => st.marks)
+  const hidden = (keys: string[]) => (st: ReturnType<typeof useStore.getState>) =>
+    keys.reduce((sum, key) => sum + openCount(st.data?.sessions[key], marks, st.local), 0)
+  const asks = useStore(hidden(sectionData?.closed ? sectionData.own : []))
+  const foldAsks = useStore((st) =>
+    (sectionData?.folds || []).map((f) => (f.open ? 0 : hidden(f.keys)(st))).join(' '),
+  ).split(' ')
   const foldGlow = useStore((st) =>
     (sectionData?.folds || []).filter((f) => !f.open && anyUnread(f.keys, st)).map((f) => f.kind).join(' '),
   )
@@ -317,7 +327,7 @@ const Group = memo(function Group({ id }: { id: string }) {
         .join(' ')}
       data-p={path}
     >
-      <Header path={path} closed={closed} shown={shown} folded={folded} glow={glow} />
+      <Header path={path} closed={closed} shown={shown} folded={folded} glow={glow} asks={asks} />
       {!closed && (
         <div className="items">
           {children.map(group)}
@@ -341,7 +351,8 @@ const Group = memo(function Group({ id }: { id: string }) {
                     : kind === 'recent' ? 'Drop here to star this session' : 'Drop here to archive this session'}
                   onClick={() => fold && toggleSessionFold(path, kind)}
                 >
-                  {fold ? <><Chev open={fold.open} /> {fold.count} {kind}</>
+                  {fold ? <><Chev open={fold.open} /> {fold.count} {kind}{' '}
+                      {+foldAsks[folds.indexOf(fold)] > 0 && <AskCount n={+foldAsks[folds.indexOf(fold)]} />}</>
                     : kind === 'recent' ? 'Drop to star' : 'Drop to archive'}
                 </button>
               )
@@ -363,12 +374,6 @@ const ProjectList = memo(function ProjectList() {
   const { needs, open, recent, rest, restCount, allProjects, searching } = roots
   return (
     <>
-      {needs.length > 0 && (
-        <section>
-          <h2 className="side-label">Needs you</h2>
-          {needs.map(entry)}
-        </section>
-      )}
       {open.map(group)}
       {recent.length > 0 && (
         <>

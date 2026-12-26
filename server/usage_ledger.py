@@ -15,6 +15,7 @@ import fcntl
 from functools import lru_cache
 import hashlib
 import json
+import fastjson
 import math
 import os
 from pathlib import Path
@@ -327,7 +328,7 @@ _TOOL_TYPES = {"function_call", "custom_tool_call", "web_search_call", "image_ge
 
 def _loads(raw):
     try:
-        return object_of(json.loads(raw))
+        return object_of(fastjson.loads(raw))
     except (ValueError, RecursionError):
         return {}
 
@@ -479,7 +480,7 @@ class Ledger:
                                         (str(path), provider)).lastrowid
         else:
             file_id, saved, saved_offset, head, anchor = old
-            previous = tuple(json.loads(saved))
+            previous = tuple(fastjson.loads(saved))
             if signature == previous:
                 return None
             if (signature[:2] == previous[:2] and signature[4:-1] == previous[4:-1] and size > previous[-1]
@@ -713,7 +714,7 @@ def _api_usage(conn, sessions):
             if not side and source not in (None, "", "repl_main_thread", "sdk"):
                 continue
             try:
-                usage = object_of(json.loads(raw))
+                usage = object_of(fastjson.loads(raw))
             except (TypeError, ValueError):
                 continue
             if count(usage.get("input_tokens")) is None or count(usage.get("output_tokens")) is None:
@@ -922,7 +923,7 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
     canonical = {}
     for file_id, name, file_provider in paths:
         path = Path(name)
-        rows = [(pos, ts, kind, json.loads(data)) for pos, ts, kind, data in conn.execute(
+        rows = [(pos, ts, kind, fastjson.loads(data)) for pos, ts, kind, data in conn.execute(
             "SELECT pos,ts,kind,data FROM events WHERE file_id=? ORDER BY pos", (file_id,))]
         candidates = (_claude_file(path, rows, file_provider) if file_provider != "codex" else _codex_file(path, rows))
         if file_provider != "codex":
@@ -1252,7 +1253,7 @@ class SessionCostReader:
                 if not events:
                     raise sqlite3.OperationalError("Usage ledger file changed during cost refresh")
                 path, provider, _, _, _, single_agent = version
-                rows = [(pos, ts, kind, json.loads(data)) for pos, ts, kind, data in events if pos is not None]
+                rows = [(pos, ts, kind, fastjson.loads(data)) for pos, ts, kind, data in events if pos is not None]
                 candidates = (_claude_file(Path(path), rows, "claude-b") if provider == "claude-b"
                               else _claude_file(Path(path), rows) if provider == "claude" else _codex_file(Path(path), rows))
                 if provider != "codex":
@@ -1306,7 +1307,7 @@ class SessionCostReader:
 
 def read_rates(path):
     """Load optional full price vectors keyed by exact model ID."""
-    data = json.loads(Path(path).read_text())
+    data = fastjson.loads(Path(path).read_text())
     if not isinstance(data, dict):
         raise ValueError("the price file must be a JSON object keyed by model ID")
     rates = {}
@@ -1906,7 +1907,7 @@ class _ApiBodyCollector:
 
     def _retire_body(self, name, signature):
         stage_name = f"body-{_sha((name, signature))}.pending"
-        expected = tuple(json.loads(signature))
+        expected = tuple(fastjson.loads(signature))
         try:
             staged = os.stat(stage_name, dir_fd=self.spool, follow_symlinks=False)
         except FileNotFoundError:
@@ -1949,7 +1950,7 @@ def _api_request_report(conn, since, until):
             if value is not None:
                 group["sizes"][key] += value
                 group["measured"][key] += 1
-        usage = json.loads(usage)
+        usage = fastjson.loads(usage)
         if usage:
             group["measured"]["usage"] += 1
             tokens = claude_tokens(usage)
@@ -1967,9 +1968,9 @@ def _api_request_report(conn, since, until):
                                             for key, value in group["sizes"].items()},
                        "systems": [{"sha256": sha, "chars": n, "identity": line, "requests": count_}
                                    for (sha, n, line), count_ in group["system"].most_common()],
-                       "tool_sets": [{"sha256": sha, "names": json.loads(names), "count": n, "requests": count_}
+                       "tool_sets": [{"sha256": sha, "names": fastjson.loads(names), "count": n, "requests": count_}
                                      for (sha, names, n), count_ in group["tools"].most_common()],
-                       "params": [{"max_tokens": maximum, "thinking": json.loads(thought), "effort": effort,
-                                   "betas": json.loads(beta), "requests": count_}
+                       "params": [{"max_tokens": maximum, "thinking": fastjson.loads(thought), "effort": effort,
+                                   "betas": fastjson.loads(beta), "requests": count_}
                                   for (maximum, thought, effort, beta), count_ in group["params"].most_common()]})
     return report

@@ -191,14 +191,24 @@ test('a running worker is represented in the collapsed summary of its parent', (
   ])
   expect(listedRows(result)).toEqual(['parent'])
 })
-test('waiting worker appears once in Needs you, using both dialog and status signals', () => {
+test('waiting sessions stay in place, marked waiting, using both dialog and status signals', () => {
   const data = snapshot()
   data.sessions.worker.agent_only = true
   data.sessions.parent.status = 'waiting'
   data.dialogs.push({ id: 'dialog', sid: 'worker' } as Snapshot['dialogs'][number])
   const result = browsable(data)
-  expect(result.roots.needs.map((entry) => 'branch' in entry && entry.branch)).toEqual(['parent', 'worker'])
-  expect(listedRows(result)).toEqual(['parent', 'worker'])
+  // No separate "Needs you" list.
+  expect(result.roots.needs).toEqual([])
+  expect(result.groups['/project'].top).toMatchObject([{ branch: 'parent', waiting: true }])
+  expect(listedRows(result)).toEqual(['parent'])
+})
+test('a lead waiting for an answer keeps its running workers under it', () => {
+  const data = snapshot()
+  data.sessions.parent.status = 'waiting'
+  const result = browsable(data)
+  expect(result.roots.needs).toEqual([])
+  // The worker is not set loose at the project's top level.
+  expect(result.groups['/project'].top.map((entry) => 'branch' in entry && entry.branch)).toEqual(['parent'])
 })
 test('stopped agent-only rows stay hidden, including when starred', () => {
   const data = snapshot()
@@ -235,9 +245,9 @@ test('opening a worker list shows running workers first, keeps stopped workers f
     { branch: 'worker', kid: true, waiting: false },
     { parent: 'parent', stopped: 1, open: false },
   ])
-  expect(listedRows(expanded)).toEqual(['waiting', 'parent', 'waiting', 'worker'])
+  expect(listedRows(expanded)).toEqual(['parent', 'waiting', 'worker'])
   expect(listedRows(plan(data, { ...settings, expansion: { ...settings.expansion, stopped: { parent: true } } })))
-    .toEqual(['waiting', 'parent', 'waiting', 'worker', 'stopped'])
+    .toEqual(['parent', 'waiting', 'worker', 'stopped'])
 })
 
 function stoppedSessions(data: Snapshot) {
@@ -283,8 +293,10 @@ test('running and waiting rows never enter stopped folds, even in archived proje
   data.projects['/project'].archived = true
   const result = browsable(data)
   expect(result.groups['/project'].closed).toBe(false)
-  expect(result.groups['/project'].top).toMatchObject([{ branch: 'parent' }])
-  expect(listedRows(result)).toEqual(['recent', 'parent'])
+  // The waiting row stays in sight at the top, not in a stopped fold.
+  expect(result.groups['/project'].top.map((entry) => 'branch' in entry && entry.branch)).toEqual(
+    expect.arrayContaining(['parent', 'recent']))
+  expect(result.groups['/project'].folds.flatMap((fold) => fold.keys)).not.toContain('recent')
   expect(result.groups['/project'].folds.find((fold) => fold.kind === 'archived')?.count).toBe(1)
 })
 

@@ -34,7 +34,7 @@ test('keepalive does not start a new human turn', () => {
     ts: 0,
     text: ['hi', 'answer', '[agent-chat keepalive]', '', 'KEEPALIVE: stop', 'mail', 'peer answer'][pos],
   }))
-  expect([...finalAnswers(rows, false)]).toEqual([1])
+  expect([...finalAnswers(rows, false)]).toEqual([1, 6])
   expect([...finalAnswers(rows.slice(0, 5), true)]).toEqual([])
   expect(collapsePokes(rows)[2]).toMatchObject({ k: 'poke', stops: 1 })
 })
@@ -54,6 +54,41 @@ test('several dropped files get a line each, one stays in the line', () => {
 })
 test('an answer after a finished background task is still yours', () => {
   const rows = ['prompt', 'text', 'notify', 'text', 'peer', 'text', 'notify', 'text'].map((k, pos) => ({ k, pos, ts: 0, text: 'x' }))
-  expect([...finalAnswers(rows, false)]).toEqual([1, 3])
+  expect([...finalAnswers(rows, false)]).toEqual([1, 3, 7])
   expect([...finalAnswers(rows.slice(0, 4), true)]).toEqual([1])
+})
+test('the last answer before the session went idle is green, whoever started the turn', () => {
+  // [kind, seconds, text]
+  const at = (list: [string, number, string?][]) =>
+    list.map(([k, s, text = 'x'], pos) => ({ k, pos, text, ts: new Date(1.7e12 + s * 1000).toISOString() }))
+  const run = at([
+    ['prompt', 0], ['text', 10], // yours
+    ['peer', 100], ['text', 110], // then idle for a while
+    ['peer', 400], ['text', 410], ['tool', 411], ['result', 412], ['text', 420], // next mail was already waiting
+    ['peer', 422], ['text', 430],
+  ])
+  const green = (rows: ReturnType<typeof at>, busy: boolean) => [...finalAnswers(rows, busy)]
+  expect(green(run, false)).toEqual([1, 10])
+  expect(green(run, true)).toEqual([1, 3]) // busy again: the one before stays
+  expect(green(run.slice(0, 9), true)).toEqual([1, 3])
+  // Mail that arrives while a tool runs doesn't make the text before that tool an answer.
+  expect(green(at([['peer', 0], ['text', 5], ['tool', 6], ['peer', 300], ['text', 310]]), true)).toEqual([])
+  // A keep-warm ping neither takes the green away nor gets it.
+  const pinged = at([['peer', 0], ['text', 5], ['peer', 3000, '[agent-chat keepalive]'], ['text', 3003, 'ok']])
+  expect(green(pinged.slice(0, 3), true)).toEqual([1])
+  expect(green(pinged, false)).toEqual([1])
+  // Your next message closes the run: its last answer keeps its green.
+  expect(green([...run, ...at([['prompt', 0]]).map((r) => ({ ...r, pos: 11, ts: new Date(1.7e12 + 9e5).toISOString() }))], true)).toEqual([1, 10])
+})
+
+test('answers in a message are shown under their question, without ids', () => {
+  const html = renderPromptText(
+    `Go on.\n\nAnswer to "Which disk <b>…" (disk): WD.\n\nbut later\n\nNot needed: "Rename?" (rename)`,
+    [{ id: 'disk', question: 'Which disk <b>should\nhold *it*?' }],
+  )
+  expect(html).toBe(
+    'Go on.<div class="answers after"><div><span>Which disk &lt;b&gt;should hold it?</span><b>WD.\n\nbut later</b></div>' +
+      '<div><span>Rename?</span><i>Not needed</i></div></div>',
+  )
+  expect(renderPromptText('Answer to "nothing" he said')).toBe('Answer to &quot;nothing&quot; he said')
 })

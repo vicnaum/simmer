@@ -9,6 +9,8 @@ import { enqueue, inTransit } from './delivery'
 import { interrupt, RewindCard } from './Edit'
 import { Slim, SlimNudge } from './Slim'
 import { FileChip } from './Outgoing'
+import { AnswersAlong } from './Asks'
+import { current, sendAnswers } from './questions'
 import { now, usd } from './format'
 import type { Session } from './types'
 
@@ -104,10 +106,20 @@ const Editor = memo(function Editor({
     }
   }, [s.key, s.sid])
   function send() {
-    if (disabled || ime || (!d.text.trim() && !d.attachments.length)) return
+    if (disabled || ime) return
+    const prepared = current(s)
+    // A command must stay alone in its message: the answers wait for the next one.
+    if ((prepared.ready.length || prepared.notneeded.length) && !/^\s*[/!#]/.test(d.text)) {
+      void sendAnswers(s, { read: () => ({ text: d.text, attachments: d.attachments }), sent: clear })
+      return
+    }
+    if (!d.text.trim() && !d.attachments.length) return
     const { text, attachments } = d
     if (!enqueue(s, text, attachments)) return
     leaveSearchHistory(s)
+    clear()
+  }
+  function clear() {
     Object.assign(d, { text: '', attachments: [], cursor: [0, 0, 'none'], scrollTop: 0, height: undefined })
     refresh(s)
     input.current?.focus({ preventScroll: true })
@@ -172,6 +184,7 @@ const Editor = memo(function Editor({
           </span>
         </div>
       )}
+      <AnswersAlong s={s} />
       <div className="composer">
         <button
           data-tip="Attach images or files"

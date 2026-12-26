@@ -23,6 +23,7 @@ import hmac
 import inspect
 from itertools import islice
 import json
+import fastjson
 import math
 import os
 import re
@@ -41,6 +42,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import actions
+import asks
 import claude_profiles
 import claude_check
 import codex_bridge
@@ -252,7 +254,7 @@ def codex_ctx(t):
             for raw in reversed(f.read().splitlines()):
                 if b'"token_count"' not in raw:
                     continue
-                info = (json.loads(raw).get("payload") or {}).get("info") or {}
+                info = (fastjson.loads(raw).get("payload") or {}).get("info") or {}
                 last = info.get("last_token_usage") or {}
                 if last:
                     res = (int(last.get("input_tokens") or 0), int(info.get("model_context_window") or 0))
@@ -519,7 +521,7 @@ def registration_commands(row, sid):
         name, kind = payload.get("name"), payload.get("type")
         if kind == "function_call" and name in ("exec_command", "functions.exec_command", "shell_command"):
             try:
-                args = json.loads(payload.get("arguments") or "{}")
+                args = fastjson.loads(payload.get("arguments") or "{}")
             except (TypeError, ValueError):
                 return
             if isinstance(args, dict):
@@ -637,7 +639,7 @@ def scan_agent_registration(sid, path):
                 if b"agent-chat" not in raw or b"register" not in raw:
                     continue
                 try:
-                    row = json.loads(raw)
+                    row = fastjson.loads(raw)
                 except ValueError:
                     continue
                 for command in registration_commands(row, sid):
@@ -714,7 +716,7 @@ def history():
         with source as f:
             for line in f:
                 try:
-                    h = json.loads(line)
+                    h = fastjson.loads(line)
                 except ValueError:
                     continue
                 sid, t = h.get("sessionId"), (h.get("timestamp") or 0) / 1000
@@ -820,7 +822,7 @@ def head_facts(path):
             if b'"cwd"' not in raw:
                 continue
             try:
-                record = json.loads(raw)
+                record = fastjson.loads(raw)
                 folder = record.get("cwd")
                 if isinstance(folder, str) and folder and not record.get("isSidechain"):
                     return folder
@@ -839,7 +841,7 @@ def head_facts(path):
         for marker, field in ((b'"relocatedCwd"', "relocatedCwd"), (b'"cwd"', "cwd")):
             if marker in raw:
                 try:
-                    folder = json.loads(raw).get(field)
+                    folder = fastjson.loads(raw).get(field)
                 except (ValueError, AttributeError):
                     folder = None
                 if isinstance(folder, str) and folder and folder not in seen:
@@ -853,7 +855,7 @@ def head_facts(path):
     for raw in lines:
         if not rewind_from and b'"rewind-origin"' in raw:
             try:
-                record = json.loads(raw)
+                record = fastjson.loads(raw)
                 if record.get("type") == "rewind-origin":
                     rewind_from = (record.get("forkedFrom") or {}).get("sessionId")
             except (ValueError, AttributeError):
@@ -864,7 +866,7 @@ def head_facts(path):
                 perm = m.group(1).decode()      # the last one seen wins
         if SKILLS and first is None and b'"user"' in raw:
             try:
-                first = SKILLS.first_prompt(json.loads(raw))
+                first = SKILLS.first_prompt(fastjson.loads(raw))
             except (ValueError, AttributeError):
                 pass
     titles = SKILLS.transcript_titles(path, cwd, first) if SKILLS else {}
@@ -1229,7 +1231,7 @@ def collect(days, wait_codex=False):
     known_costs = SESSION_COSTS.get()
     settings = defaults.load()
     cut = now - days * 86400
-    warnings = [skills_api.WARNING] if skills_api.WARNING else []
+    warnings = [w for w in (skills_api.WARNING, claude_check.warning()) if w]
     try:
         hist = history()
     except OSError as e:
@@ -1261,7 +1263,7 @@ def collect(days, wait_codex=False):
     stuck = st.get("stuck_warm", {})
     bgjobs = actions.jobs() if SKILLS else {}
     launched_by_sess = actions.launched()
-    rows, agent_paths = [], {}
+    rows, agent_paths, asked = [], {}, []
     topology = {**{sid: {} for sid in live_by_sid}, **facts}
     for bid, members in groups.items():
         members = [sid for sid in members if not launched_by_sess.get(sid, {}).get("distiller")]
@@ -1287,7 +1289,7 @@ def collect(days, wait_codex=False):
                 r = live_by_sid[sid][0]
                 heads[sid] = dict(cwd=r.get("cwd"), perm=None,
                                   mtime=(r.get("startedAt") or 0) / 1000)
-        members = list(heads)
+        members = [sid for sid in heads if heads[sid]["cwd"] != claude_check.FOLDER]
         if not members:
             continue
         cur = (SKILLS.branch_heads(members, topology, live_by_sid, record.get("current"), st["links"])
@@ -1295,11 +1297,17 @@ def collect(days, wait_codex=False):
         PATHS.update({sid: path for sid, path in paths.items() if path})
         if paths[cur]:
             agent_paths[cur] = paths[cur]
+            asked.append((bid, roots.get(cur, cur), cur, paths[cur], heads[cur].get("rewind_from"),
+                          copied_at(facts.get(bid, {}).get("path")) if record.get("forked_from") else 0))
         rows.append(make_row(bid, roots.get(cur, cur), cur, members, record, state, title_heads(view, cur, heads),
                              paths, hist,
                              live_by_sid, names, ka_lines, holds, now, bgjobs, launched_by_sess, warnings,
                              stuck=stuck.get(cur)))
 
+    try:
+        asks.collect(asked)
+    except Exception as e:       # a question must never take the session list down
+        warnings.append(f"Couldn't read the questions to you: {e!r}")
     kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
     rows.extend(codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths))
     registrations = historical_registrations({r["sid"]: agent_paths[r["sid"]] for r in rows
@@ -1378,6 +1386,14 @@ def collect(days, wait_codex=False):
         warm=sum(bool(r["warm_until"]) for r in rows), ctx_running=sum(r["ctx"] for r in rows if r["running"])))
 
 
+def copied_at(path):
+    """When a fork for another task was made: the questions before that belong to the session it was copied from."""
+    try:
+        return os.stat(path).st_birthtime if path else 0
+    except (OSError, AttributeError):
+        return 0
+
+
 def own_registration(sid, path, since):
     """The agent-chat name this process registered itself: register calls written at or after `since` (epoch s).
     Forks and resumes copy earlier records with their old timestamps; those are someone else's registration."""
@@ -1388,7 +1404,7 @@ def own_registration(sid, path, since):
                 if b"agent-chat" not in raw or b"register" not in raw:
                     continue
                 try:
-                    row = json.loads(raw)
+                    row = fastjson.loads(raw)
                 except ValueError:
                     continue
                 at = SKILLS.parse_ts(row.get("timestamp")) if SKILLS and isinstance(row, dict) else None
@@ -1843,6 +1859,8 @@ def _api_send(body, *, command_only=False, session_only=False):
     owner, item = outbox.find_request(sid, iid)
     if item:
         return send_result(owner, item)
+    if body.get("asks"):
+        asks.answered(body["asks"], iid)
     progress_key = (sid, iid)
 
     def phase(stage):
@@ -2305,7 +2323,7 @@ def taken_in(path, after, text):
                 if b"queue-operation" not in raw and b"queued_command" not in raw and b'"user"' not in raw:
                     continue
                 try:
-                    r = json.loads(raw)
+                    r = fastjson.loads(raw)
                 except ValueError:
                     continue
                 if r.get("type") == "queue-operation" and r.get("operation") in ("remove", "dequeue"):
@@ -2406,6 +2424,8 @@ def api_send_status(body):
             return {"checking": True}  # a wake moved it to another lock while this check began
         if not item:
             item = remember_unsent(body, sid, iid, state="unconfirmed")
+            if body.get("asks"):        # the send itself never got here, a Retry of this item still answers them
+                asks.answered(body["asks"], iid)
             actions.DIALOGS.bump()
         return send_result(owner, reconcile_item(owner, item))[1]
 
@@ -2530,7 +2550,7 @@ def distill_json(path, limit=None):
             data = file.read(limit + 1 if limit is not None else -1)
         if limit is not None and len(data) > limit:
             raise ValueError("The distill plan is too large.")
-        return json.loads(data)
+        return fastjson.loads(data)
     except FileNotFoundError:
         return None
 
@@ -2627,9 +2647,33 @@ def distill_idle(sid, rec, facts):
         raise ValueError("Resolve the session's outbox before Smart distill.")
 
 
-def distill_actor(work, *, idle=True):
+def distill_wake(work):
+    """The distiller was stopped (an idle session that went cold): resume it as the same session and record
+    its new process, so the discussion and Apply continue where they were."""
+    sid = work["actor"]
+    path = transcript_of(sid)
+    if not path:
+        raise ValueError("The distiller's conversation is gone. Cancel and start a new Smart distill.")
+    result = resume_claude(sid, path, scan(path, 0), same_session=True)
+    if result["sid"] != sid:
+        raise ValueError("Claude could not resume the distiller as the same session.")
+    end = time.monotonic() + 90
+    while time.monotonic() < end:
+        rec = live_rec(sid)
+        if rec and rec.get("jobId") == result["job"] and rec.get("status") == "idle" and not session_dialog(sid):
+            work.update(job=rec["jobId"], actor_start=rec.get("_proc_start"))
+            distill_save(work)
+            driver.wait_composer(sid, rec["jobId"])     # let the conversation finish drawing before typing
+            return rec
+        time.sleep(0.5)
+    raise ValueError("The distiller was woken but isn't ready yet. Try again in a moment.")
+
+
+def distill_actor(work, *, idle=True, wake=False):
     sid, job = work["actor"], work["job"]
     rec = live_rec(sid)
+    if not rec and wake:
+        return distill_wake(work)
     if not rec or rec.get("jobId") != job or rec.get("_proc_start") != work["actor_start"]:
         raise ValueError("The distiller's original process is no longer running.")
     if idle and (rec.get("status") != "idle" or session_dialog(sid)):
@@ -2642,9 +2686,22 @@ DISTILL_FINALIZE = "Finalize the Smart distill plan now. Return the full JSON in
 
 
 def distill_send(work, message):
-    distill_actor(work)
+    if work.get("recovering") or work.get("revived") or work.get("cleaned"):
+        # The discussion has left that session (Recover half done, a revived plan, or cleaned up): typing
+        # distill text there would land in the user's own conversation.
+        raise ValueError("This discussion has no distiller to message: retry Recover, Apply or Cancel.")
+    woken = not live_rec(work["actor"])
+    distill_actor(work, wake=True)
     tagged = work["tag"] + " " + message
-    result, seen = send_and_verify(work["actor"], work["job"], tagged, [])
+    try:
+        result, seen = send_and_verify(work["actor"], work["job"], tagged, [])
+    except (driver.DriverError, ValueError) as error:
+        # A big conversation keeps drawing for a few seconds after Claude reports idle: retry once after a wake,
+        # but only when nothing was typed yet (a half-typed draft must never be typed a second time).
+        if not woken or "input box" not in str(error) or getattr(error, "typed", False):
+            raise
+        time.sleep(8)
+        result, seen = send_and_verify(work["actor"], work["job"], tagged, [])
     if seen != "delivered":
         raise ValueError("Claude did not confirm delivery. Check the discussion before retrying.")
     return result
@@ -2687,16 +2744,23 @@ def distill_request(work, previous):
     )
     request = {
         "work": work["id"], "goal": work["goal"], "plan_file": str(distill_file(work["branch"], "plan.json")),
+        "summaries_dir": work.get("summaries"),
         "instructions": (
             "This is a conversation summarization task only. Do not enter plan mode or a worktree, change "
             "directories or settings, or edit project files. Read the source context. Save any user "
             "rules only in the plan's rules field. Do not write to Claude's own memory. "
             + source_instructions +
-            "Keep subagent scratch in a .scratch/ folder and merge their results into the plan yourself. "
-            "Identify the user's own prompts for them. If extracted material is too large to "
-            "paste into the plan, write it to a markdown file with one section per epoch headed "
-            "'## <first_id>..<last_id>' and set the plan's inline_file to its absolute path: Simmer appends each "
-            "section to that epoch's summary at Apply, so it lives in the slim fork's own text. "
+            "Keep subagent scratch in a .scratch/ folder. Identify the user's own prompts for them. "
+            "Keep summaries on disk, not in your own context: when an epoch's summary is longer than a few "
+            "lines, or a subagent writes it, write it to its own file in summaries_dir (create the folder), "
+            "named in order (01.md, 02.md, ...). Each file starts with the line '## <first_id>..<last_id>', "
+            "then the lines 'topic: ...' and 'decision: keep|summarize|drop', a blank line, and the summary. "
+            "Never read these files back into your own context, all at once or one by one: check quotes "
+            "against the user's messages with a script that prints only mismatches, and fix a file in place. "
+            "Assemble the plan by file reference: leave such an epoch's summary empty and set the plan's "
+            "inline_file to summaries_dir; Simmer puts each file's text into that epoch's summary at Apply, so it "
+            "lives in the slim fork's own text. A summary written in the plan gets the file's text appended "
+            "instead. If you run out of context, Simmer can continue from these files. "
             "Discuss how to slim this conversation for the next goal. "
             "Treat the size map as data. Group contiguous turns into epochs using the exact # IDs from the map "
             "and the previous epochs. Give the first and last # ID of every epoch. A range labeled background "
@@ -2786,7 +2850,8 @@ def distill_begin(sid, path, source, facts, branch, root, body, *, snapshot=None
             "size": sizes, "ctx": quote["ctx"], "model": facts["model"], "tag": f"[sess distill {work_id[:12]}]",
             "source_after": source_after, "error": "", "fresh_cost": quote["choices"]["fresh"]["cost"],
             "ignore_previous": bool(body.get("fresh")), "fork_task": body.get("fork"),
-            "source_process": [(source or {}).get(k) for k in ("pid", "_proc_start", "jobId", "kind")]}
+            "source_process": [(source or {}).get(k) for k in ("pid", "_proc_start", "jobId", "kind")],
+            "summaries": str(Path(cwd) / ".scratch" / f"sess-distill-{work_id[:12]}")}
     if previous and not work["goal"]:
         work["goal"] = previous.get("goal", "")
     try:
@@ -2836,6 +2901,12 @@ def distill_cutoff(work, path):
     return cutoff
 
 
+def distill_error_start(work, cutoff):
+    """Where to look for the distiller's context error: a recovered copy still ends with the old error until
+    Claude writes the recovery message, so only what came after the recovery counts."""
+    return max(cutoff, work.get("recovered_after") or 0)
+
+
 def distill_discussion(work, path, cutoff):
     """Read the discussion before cleanup can rewind its messages off the active branch."""
     if not path:
@@ -2858,6 +2929,8 @@ def distill_discussion(work, path, cutoff):
                             row.update(k="step", text="Smart distill started")
                         elif text.startswith(DISTILL_FINALIZE):
                             row.update(k="step", text="Apply: writing the final plan")
+                        elif text.startswith(DISTILL_RECOVER):
+                            row.update(k="step", text="Recovered: sess slimmed this discussion and continued it")
                         else:
                             row["text"] = text.removeprefix(DISTILL_FEEDBACK)
                     elif start is not None and work["mode"] == "session":
@@ -2930,7 +3003,7 @@ def distill_read_plan(work, path=None, cutoff=None):
                 try:
                     if len(block) > 2_000_000:
                         raise ValueError("The distill plan is too large.")
-                    raw_plan = json.loads(block)
+                    raw_plan = fastjson.loads(block)
                     proposed = slim.distill_plan(raw_plan, work)
                 except (ValueError, TypeError) as e:
                     error = str(e)
@@ -2987,7 +3060,7 @@ def distill_status(sid, *, quote=False):
     discussion = discussion or distill_discussion(work, path, cutoff)
     plan, plan_error = distill_plan_status(work, path, cutoff)
     context_error = work.get("context_error") or (not work.get("cleaned") and
-                                                 distill_has_context_error(path, start=cutoff))
+                                                 distill_has_context_error(path, start=distill_error_start(work, cutoff)))
     fresh_cost = work.get("fresh_cost")
     if context_error and work["mode"] != "fresh" and fresh_cost is None:
         source_path, source, facts = distill_source(sid)
@@ -3000,6 +3073,10 @@ def distill_status(sid, *, quote=False):
             "context_error": bool(context_error),
             "fresh_cost": fresh_cost,
             "staged": bool(work.get("stage")), "rewind_original": work.get("rewind_original", True),
+            "recoverable": distill_recoverable(work, rec, path, bool(context_error)),
+            "recovering": bool(work.get("recovering")), "revived": bool(work.get("revived")),
+            "locked": bool(work.get("recovering") or work.get("revived") or work.get("cleaned")),
+            "saved": distill_saved_status(work),
             "map_cost": {k: v for k, v in work["size"].get("map", {}).items() if k != "lines"}}
 
 
@@ -3039,6 +3116,14 @@ def distill_remove_files(work):
 
 def distill_remove_work(work):
     distill_remove_files(work)
+    if pending := work.get("recovering"):
+        if running := live_rec(pending["fork"]):
+            # Started, but sess stopped before recording it: Cancel stops it and keeps its transcript.
+            stop_claude(pending["fork"], running.get("jobId"))
+        else:
+            # A slimmed copy sess made for Recover and never started.
+            Path(pending["path"]).unlink(missing_ok=True)
+            Path(pending["path"] + ".stripper.json").unlink(missing_ok=True)
     distill_file(work["sid"], "work.json").unlink(missing_ok=True)
     actions.DIALOGS.bump()
 
@@ -3171,9 +3256,9 @@ def distill_finish(sid, work_id, token):
             work = distill_work(sid)
             if not work or work["id"] != work_id or work.get("finalize") != token:
                 return
-            if not work.get("cleaned"):
+            if not work.get("cleaned") and not work.get("saved"):
                 path = transcript_of(work["actor"])
-                if distill_has_context_error(path, start=distill_cutoff(work, path)):
+                if distill_has_context_error(path, start=distill_error_start(work, distill_cutoff(work, path))):
                     work.update(error="Claude ran out of context while finalizing the plan.",
                                 context_error=True, phase=None)
                     distill_save(work)
@@ -3216,8 +3301,10 @@ def distill_finish(sid, work_id, token):
 def distill_restart_fresh(work, body):
     sid, actor, branch = work["sid"], work["actor"], work["branch"]
     path = transcript_of(actor)
+    if work.get("recovering"):
+        raise ValueError("Recover stopped half way: retry Recover and continue, or Cancel.")
     if (work["mode"] == "fresh" or work.get("phase") or work.get("stage")
-            or not (work.get("context_error") or distill_has_context_error(path, start=distill_cutoff(work, path)))):
+            or not (work.get("context_error") or distill_has_context_error(path, start=distill_error_start(work, distill_cutoff(work, path))))):
         raise ValueError("This discussion is unavailable to restart in a fresh session.")
     source_path, source, facts = distill_source(sid)
     distill_idle(sid, source, facts)
@@ -3244,20 +3331,283 @@ def distill_restart_fresh(work, body):
         return result
 
 
+DISTILL_RECOVER = "You ran out of context during this Smart distill. "
+DISTILL_FULL = 0.95
+
+
+def distill_recover_message(work):
+    folder = work.get("summaries")
+    where = (f"The epoch summaries you or your subagents saved are in {folder}. " if folder else
+             "The epoch summaries you or your subagents saved are still on disk where they were written. ")
+    return (DISTILL_RECOVER + "sess removed tool output and thinking from this conversation so it fits again; "
+            "files on disk are unchanged, and the user's goal is the same. "
+            f"Re-read {Path(work['directory']) / (work['id'] + '.request.json')} for the work ID, the turn map "
+            "and the instructions. " + where +
+            "Do not redo them and do not read them back into this conversation: check them by script. "
+            "Write any missing epoch files, then assemble the plan by file reference (leave those summaries "
+            f"empty and set inline_file to {folder or 'their folder'}), and return the full plan JSON in a "
+            "sess-distill-plan code block.")
+
+
+def distill_near_full(work, path):
+    """The distiller's own context is over DISTILL_FULL of its window."""
+    try:
+        facts = scan(path, 0) if path else None
+    except (OSError, ValueError):
+        return False
+    window = window_of((facts or {}).get("model") or work.get("model"), None)
+    return bool(facts and facts.get("ctx", 0) >= DISTILL_FULL * window)
+
+
+def distill_recoverable(work, rec, path, context_error):
+    if work.get("recovering"):
+        return not work.get("phase")      # a Recover that stopped half way can be retried
+    if work.get("phase") or work.get("stage") or work.get("cleaned") or not path:
+        return False
+    if (rec or {}).get("status") == "busy":
+        return False
+    return context_error or distill_near_full(work, path)
+
+
+_distill_saved_cache = {}
+
+
+def distill_saved_status(work):
+    """Whether the distiller's saved summaries make a complete plan: {folder, ready, reason}, or None."""
+    folder = work.get("summaries")
+    if not folder or not os.path.isdir(folder):
+        return None
+    try:
+        names = sorted(os.listdir(folder))
+        key = (work["id"], tuple((n, os.stat(os.path.join(folder, n)).st_mtime_ns) for n in names),
+               work.get("inline_file"))
+    except OSError:
+        return None
+    if _distill_saved_cache.get(work["id"], (None,))[0] != key:
+        if not any(n.endswith(".md") or n == "plan.json" for n in names):
+            result = None
+        else:
+            try:
+                slim.saved_plan(folder, work, "check")
+                result = {"folder": folder, "ready": True, "reason": ""}
+            except (OSError, ValueError, TypeError, AttributeError) as error:
+                result = {"folder": folder, "ready": False, "reason": str(error)}
+        _distill_saved_cache[work["id"]] = (key, result)
+    return _distill_saved_cache[work["id"]][1]
+
+
+def distill_apply_saved(work):
+    """Apply from the summaries saved on disk, without waiting for the distiller."""
+    if work.get("stage") or work.get("phase"):
+        raise ValueError("Apply is already running. Retry Apply to finish it.")
+    rec = live_rec(work["actor"])
+    if rec and (rec.get("status") == "busy" or session_dialog(work["actor"])):
+        raise ValueError("Wait until the distiller is idle (or stop it) before applying its saved summaries.")
+    if not work.get("summaries"):
+        raise ValueError("This discussion has no saved summaries folder.")
+    token = uuid.uuid4().hex
+    plan = slim.saved_plan(work["summaries"], work, token)
+    path = transcript_of(work["actor"])
+    end = driver.transcript_end(path)[2] if path else 0
+    with actions.session_lock("smart-distill-plan-" + work["branch"]):
+        # Saved as the discussion's current plan, so a retried Apply finds the same final plan.
+        actions.atomic_json(str(distill_file(work["branch"], "plan.json")),
+                            {**plan, "work": work["id"], "_source_pos": end}, mode=0o600, indent=1)
+    work.update(phase="finalizing", finalize=token, error="", approved=None, saved=True, context_error=False)
+    distill_save(work)
+    distill_worker(work)
+    actions.DIALOGS.bump()
+    return {"ok": True}
+
+
+def distill_recover(work):
+    """The distiller ran out of context: continue it in a copy with tool output and thinking stripped, told
+    where its summaries are. The main session is never changed by the strip (it makes a new transcript); in
+    the in-session mode the discussion moves to that copy and becomes a separate one."""
+    actor = work["actor"]
+    rec = live_rec(actor)
+    path = transcript_of(actor)
+    pending = work.get("recovering")
+    if not distill_recoverable(work, rec, path, bool(work.get("context_error") or distill_has_context_error(
+            path, start=distill_error_start(work, distill_cutoff(work, path))))):
+        raise ValueError("Recover is for a distiller that ran out of context and is idle.")
+    if rec and not (pending or {}).get("source_cleaned"):
+        distill_actor(work)     # the same process, idle, no dialog
+    if not (pending and os.path.isfile(pending["path"])):
+        stripped = skills_api.require().strip_all(path)
+        pending = {"fork": stripped["fork"], "path": stripped["path"]}
+        # The copy is the distiller, not the next part of the conversation: without the stripper's note it is
+        # no continuation of its source, and the launch record hides it from the session list from the start.
+        Path(stripped["path"] + ".stripper.json").unlink(missing_ok=True)
+        actions.remember_distiller(pending["fork"], work["cwd"], work["sid"])
+        work["recovering"] = pending
+        distill_save(work)
+    if work["mode"] == "session" and not pending.get("source_cleaned"):
+        # The discussion leaves the main session: record it there like a finished one, rewinding it if chosen.
+        plan, _ = distill_plan_status(work)
+        distill_archive(work, plan)
+        distill_clean(work)
+        distill_complete(work, "recovered", None)
+        pending["source_cleaned"] = True
+        pending["source_after"] = driver.transcript_end(work["path"])[2]
+        distill_save(work)
+    running = live_rec(pending["fork"])
+    if running:
+        # An earlier attempt started the copy but did not finish recording it: adopt it, never launch it twice.
+        launched = {"sid": pending["fork"], "job": running.get("jobId")}
+        recovered_after = pending.get("after", 0)
+    else:
+        recovered_after = pending["after"] = os.path.getsize(pending["path"])
+        distill_save(work)
+        message = distill_recover_message(work)
+        model = slim.DISTILL_SONNET if work["mode"] == "fresh" else work["model"]
+        launched = with_workspace_retry(work["cwd"], lambda: actions.launch_distiller(
+            work["sid"], work["cwd"], actions.session_permission(work["sid"]), f"{work['title'][:70]} · distill",
+            model, work["tag"] + " " + message, resume=pending["fork"]),
+            owned=head_facts(work["path"]).get("cwd") == work["cwd"])
+    old = (actor, work["job"]) if work["mode"] != "session" and actor != launched["sid"] else None
+    current = live_rec(launched["sid"])
+    work.update(actor=launched["sid"], job=launched["job"], actor_start=(current or {}).get("_proc_start"),
+                error="", context_error=False, recovered_after=recovered_after)
+    if work["mode"] == "session":
+        work.update(mode="fork", discussion_after=0, source_after=pending["source_after"])
+        work.pop("cleaned", None)       # the main session is done with; the new distiller still needs its cleanup
+    work.pop("recovering", None)
+    distill_save(work)
+    if old and live_rec(old[0]):
+        try:
+            stop_claude(*old)
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as error:
+            work["error"] = f"The new distiller runs; the old one could not be stopped: {error}"
+            distill_save(work)
+    actions.DIALOGS.bump()
+    return {"ok": True}
+
+
+def distill_revive_work(sid, work_id):
+    """A cancelled in-session distill whose session went on to write a plan for it anyway (for example after
+    the user rewound and resent the request by hand): rebuild the discussion's snapshot from its history entry
+    and find that plan. -> (work, raw plan) or ValueError with the reason."""
+    entry = next((item for item in distill_history(sid) if item["id"] == work_id), None)
+    if not entry or entry.get("outcome") not in ("cancelled", "recovered"):
+        raise ValueError("No cancelled Smart distill with that ID for this session.")
+    if distill_work(sid):
+        raise ValueError("Finish or cancel the current Smart distill first.")
+    archive = distill_archive_path(sid, work_id)
+    if not archive.is_file():
+        raise ValueError("The discussion of that Smart distill was not saved.")
+    path = transcript_of(sid)
+    if not path:
+        raise ValueError("No Claude transcript for this session.")
+    st = os.stat(path)
+    if [st.st_dev, st.st_ino] != entry["file"]:
+        raise ValueError("The session's transcript is not the one that distill ran in.")
+    start, tag = entry["start"], f"[sess distill {work_id[:12]}]"
+    kickoff = next(iter(distill_prompts_after(path, start)), None)
+    if not kickoff or kickoff[0] != start or not kickoff[2].startswith(tag + " "):
+        raise ValueError("The start of that distill discussion could not be found in the transcript.")
+    with open(path, "rb") as stream:
+        stream.seek(start)
+        leaf = fastjson.loads(stream.readline()).get("parentUuid")
+    plan_pos, raw = None, None
+    for pos, block in transcript.distill_plan_messages(path, start):
+        try:
+            candidate = fastjson.loads(block)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and candidate.get("work") == work_id:
+            plan_pos, raw = pos, candidate
+    if raw is None:
+        raise ValueError("The session has not written a plan for that distill.")
+    if distill_prompts_after(path, plan_pos):
+        raise ValueError("The session received a message after its plan: start a new Smart distill.")
+    # The fork is built from the snapshot before the distill, so the plan must come straight from it: its
+    # conversation goes back to the snapshot's last message with only distill requests on the way (the user's
+    # rewind and resend), never real work done after the cancel, which the fork would lose.
+    with open(path, "rb") as stream:
+        stream.seek(plan_pos)
+        plan_uuid = fastjson.loads(stream.readline()).get("uuid")
+    prompts, reached = transcript.distill_chain_prompts(path, start, plan_uuid, leaf)
+    if not reached:
+        raise ValueError("The plan was not written in the conversation that distill started from.")
+    if other := next((text for text in prompts if not text.startswith(tag + " ")), None):
+        raise ValueError(f"The session did other work before writing the plan ({other[:80]!r}): "
+                         "applying it would lose that work. Start a new Smart distill.")
+    rec = live_rec(sid)
+    facts = scan(path, rec["_proc_start"] if rec else 0)
+    sizes = slim.size_map(path, start, leaf)
+    cwd = actions.session_folder(sid, (rec or {}).get("cwd") or head_facts(path).get("cwd"))
+    root = distill_file(sid, "json").parent
+    work = {"sid": sid, "branch": distill_branch(sid, path), "id": work_id, "mode": "session",
+            "goal": entry.get("goal", ""), "rewind_original": False, "revived": True, "cleaned": True,
+            "title": resume_title(sid, path, rec) or f"Session {sid[:8]}", "cwd": cwd, "path": path,
+            "directory": str(root), "end": start, "leaf": leaf, "size": sizes,
+            "ctx": sizes.get("context") or facts["ctx"], "model": facts["model"], "tag": tag, "kickoff": "",
+            "source_after": driver.transcript_end(path)[2], "error": "", "fresh_cost": None,
+            "ignore_previous": True, "fork_task": None,
+            "source_process": [(rec or {}).get(k) for k in ("pid", "_proc_start", "jobId", "kind")],
+            "actor": sid, "job": (rec or {}).get("jobId"), "actor_start": (rec or {}).get("_proc_start"),
+            "discussion_after": start, "summaries": None}
+    return work, raw
+
+
+def distill_revive_plan(work, raw, token):
+    try:
+        return slim.distill_plan({**raw, "work": work["id"], "finalized": token}, work, final=token)
+    except ValueError as error:
+        raise ValueError(f"The session's plan is not valid: {error}") from None
+
+
+def distill_revive_status(sid, work_id):
+    try:
+        work, raw = distill_revive_work(sid, work_id)
+        plan = distill_revive_plan(work, raw, "check")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        return {"ready": False, "reason": str(error)}
+    return {"ready": True, "reason": "", "epochs": len(plan["epochs"]), "context": plan["context"]}
+
+
+def distill_revive(sid, work_id):
+    """Apply this plan: the revived discussion goes through the normal Apply worker and publish."""
+    work, raw = distill_revive_work(sid, work_id)
+    token = uuid.uuid4().hex
+    plan = distill_revive_plan(work, raw, token)
+    distill_idle(sid, live_rec(sid), scan(work["path"], (live_rec(sid) or {}).get("_proc_start") or 0))
+    root = Path(work["directory"])
+    with actions.session_lock("smart-distill-branch-" + work["branch"]):
+        if any(other.get("branch") == work["branch"] for candidate in root.glob("*.work.json")
+               if (other := distill_json(candidate))):
+            raise ValueError("This branch already has a Smart distill discussion.")
+        with actions.session_lock("smart-distill-plan-" + work["branch"]):
+            actions.atomic_json(str(distill_file(work["branch"], "plan.json")),
+                                {**plan, "work": work_id, "_source_pos": work["source_after"]}, mode=0o600, indent=1)
+        work.update(phase="finalizing", finalize=token, saved=True, approved=None)
+        distill_save(work)
+    distill_worker(work)
+    actions.DIALOGS.bump()
+    return {"ok": True}
+
+
 def api_distill(body):
     sid, action = body.get("sid"), body.get("action")
     distill_file(sid, "work.json")
     with actions.session_lock(sid):
         if action == "start":
             return distill_start(sid, body)
+        if action == "revive":
+            return distill_revive(sid, body.get("work"))
         work = distill_work(sid)
         if not work or body.get("work") != work["id"]:
             raise ValueError("This Smart distill discussion has changed.")
-        if action == "restart-fresh":
-            return distill_restart_fresh(work, body)
-        if (action in ("apply", "cancel") and work["mode"] == "session" and not work.get("phase")
+        if (action in ("apply", "cancel", "recover", "apply-saved") and work["mode"] == "session" and not work.get("phase")
                 and not work.get("cleaned") and type(body.get("rewind_original")) is bool):
             work["rewind_original"] = body["rewind_original"]
+        if action == "restart-fresh":
+            return distill_restart_fresh(work, body)
+        if action == "recover":
+            return distill_recover(work)
+        if action == "apply-saved":
+            return distill_apply_saved(work)
         if action == "cancel":
             if work.get("stage"):
                 raise ValueError("Apply already built a verified fork. Retry Apply to finish publishing it.")
@@ -3278,9 +3628,19 @@ def api_distill(body):
                 return distill_publish(work, plan)
             if work.get("phase"):
                 return {"ok": True}
+            if work.get("revived"):
+                # No distiller to ask: the saved final plan is published again.
+                work.update(phase="finalizing", error="")
+                distill_save(work)
+                distill_worker(work)
+                actions.DIALOGS.bump()
+                return {"ok": True}
+            if work.get("recovering"):
+                raise ValueError("Recover stopped half way: retry Recover and continue, or Cancel.")
             received, _ = distill_read_plan(work)
             if not received:
                 raise ValueError("Wait until the distiller proposes a valid plan.")
+            work.pop("saved", None)     # a failed Apply from saved summaries must not change how this one waits
             token = uuid.uuid4().hex
             distill_send(work, DISTILL_FINALIZE + f"leave approved decisions in place, and set finalized to {token}.")
             work.update(phase="finalizing", finalize=token, error="", approved=slim.distill_decisions(received))
@@ -4692,7 +5052,7 @@ def api_resolve_path(body):
     for base in (*work_dirs, project):
         if candidate := probe(base):
             return _path_result(candidate)
-    # A path written from the folder above repeats the project's own name: "edeon/edeon-site/x" in ~/github/edeon.
+    # A path written from the folder above repeats the project's own name: "site/site-web/x" in ~/github/site.
     head, _, rest = wanted.partition(os.sep)
     if has_prefix and rest:
         for base in dict.fromkeys((cwd, project)):
@@ -5071,7 +5431,7 @@ def resolve_transfer(sid):
     if not claude_profiles.transferring(sid):
         return
     marker = claude_profiles.transfer_file(sid)
-    pending = json.loads(marker.read_text())
+    pending = fastjson.loads(marker.read_text())
     target = claude_profiles.get(pending["target"])
     if str(target.home) == pending["home"]:
         if pending.get("verified"):
@@ -5157,7 +5517,7 @@ def destination_trust(cwd, profile):
     folder = Path(cwd)
     parents = (folder, *folder.parents)
     try:
-        projects = json.loads(profile.config.read_text()).get("projects", {})
+        projects = fastjson.loads(profile.config.read_text()).get("projects", {})
     except FileNotFoundError:
         projects = {}
     if any(projects.get(str(path), {}).get("hasTrustDialogAccepted") is True for path in parents):
@@ -5195,7 +5555,7 @@ def unused_fork(path, revision):
         for line in stream:
             if not line.endswith(b"\n"):
                 return False
-            row = json.loads(line)
+            row = fastjson.loads(line)
             if not isinstance(row, dict):
                 return False
             if row.get("type") == "queue-operation" and row.get("operation") == "dequeue":
@@ -5579,7 +5939,7 @@ def unanswered_prompt(path, candidates):
             f.seek(max(0, os.path.getsize(path) - 2_000_000))
             for raw in f:
                 try:
-                    record = json.loads(raw)
+                    record = fastjson.loads(raw)
                 except ValueError:
                     continue
                 if not isinstance(record, dict) or record.get("isSidechain"):
@@ -5882,7 +6242,7 @@ def api_edit_undo(body):
         now = f.read()
     size = meta["size"]
     # Reloading appends Claude's own bookkeeping (title, mode): keep that. A new message means it went on.
-    tail = [json.loads(line) for line in now[size:].splitlines() if line.strip()]
+    tail = [fastjson.loads(line) for line in now[size:].splitlines() if line.strip()]
     if (len(now) < size or hashlib.sha256(now[:size]).hexdigest() != meta.get("sha")
             or any(r.get("type") in ("user", "assistant") for r in tail)):
         raise ValueError("the conversation went on since the edit: undoing it now would lose that")
@@ -6087,7 +6447,7 @@ def plan_started_at(path):
             if b"Start the plan" not in line:
                 continue
             try:
-                r = json.loads(line)
+                r = fastjson.loads(line)
             except ValueError:
                 continue
             content = (r.get("message") or {}).get("content")
@@ -6126,7 +6486,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
 
     def send(self, code, body, ctype="application/json", *, cache="no-store"):
-        data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
+        data = body if isinstance(body, bytes) else body.encode() if isinstance(body, str) else fastjson.dumps(body)
         self.send_response(code)
         self.common_headers(ctype, cache)
         self.send_header("Content-Length", str(len(data)))
@@ -6166,7 +6526,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(413, {"error": "too large"})
             return None
         try:
-            value = json.loads(self.rfile.read(n) or b"{}")
+            value = fastjson.loads(self.rfile.read(n) or b"{}")
         except ValueError:
             self.send(400, {"error": "bad json"})
             return None
@@ -6256,12 +6616,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, f.read(), media)
             if u.path == "/api/sessions":
                 days = float(q.get("days", self.days))
-                result = json.loads(json.dumps(session_snapshot(days)))  # rows get per-request outbox fields below
-                result["usage_period"] = True
+                snapshot = session_snapshot(days)
                 box = outbox.load()
-                for proj in result.get("projects", []):
-                    for row in proj.get("sessions", []):
-                        row["outbox"] = outbox.visible_items(row["sid"], box)
+                # The rows get per-request outbox fields: copy only what changes, not the whole snapshot.
+                projects = [dict(proj, sessions=[dict(row, outbox=outbox.visible_items(row["sid"], box))
+                                                 for row in proj.get("sessions", [])])
+                            for proj in snapshot.get("projects", [])]
+                result = dict(snapshot, usage_period=True, projects=projects)
                 return self.send(200, result)
             if u.path == "/api/usage-period":
                 cache = USAGE_PERIODS.get(q.get("provider"))
@@ -6339,6 +6700,8 @@ class Handler(BaseHTTPRequestHandler):
                         if discussion:
                             return self.send(200, {"rows": discussion["rows"], "plan": discussion["plan"]})
                     return self.send(404, {"error": "No saved Smart distill discussion."})
+                if "revive" in q:
+                    return self.send(200, distill_revive_status(sid, q["revive"]))
                 return self.send(200, distill_status(sid, quote=q.get("quote") == "1"))
             if u.path == "/api/setup":
                 return self.send(200, first_start.status())
@@ -6376,6 +6739,9 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("id", "").startswith("cx"):
                     return self.send(200, BRIDGE.answer(body["id"], body))
                 return self.send(200, actions.DIALOGS.answer(body.get("id", ""), body))
+            if u.path == "/api/ask":          # Done, Not needed, Hide or Reopen on a question card
+                asks.set_status(body.get("key"), body.get("id"), body.get("status"))
+                return self.send(200, {"ok": True})
             if u.path == "/api/box-dismiss":
                 outbox.drop_box_saved(body.get("sid", ""), body.get("at"))
                 _live_cache["at"] = 0
@@ -6549,6 +6915,7 @@ def facts_loop(version):
         state = sum(entry[0] for entry in list(_head_cache.values())), len(_scan_cache)
         if state != saved:
             facts_cache.save(version, _head_cache, _scan_cache)
+            asks.save_seen()
             saved = state
 
 
@@ -6656,6 +7023,7 @@ def main():
         return
     version = facts_version()
     facts_cache.load(version, _head_cache, _scan_cache)
+    asks.load_seen()
     TOKEN = actions.new_token()
     Handler.days, Handler.port = a.days, a.port
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)

@@ -84,6 +84,8 @@ export type Session = {
   draft_sources?: string[]
   box_saved?: { text: string; at: number }
   outbox?: import('./delivery').RecordItem[]
+  /** what its agent wants to know from you, open and settled */
+  asks?: import('./questions').Ask[] | null
   lineage?: string
 }
 export type Project = {
@@ -173,6 +175,8 @@ export type Row = {
   pos: number
   ts: string | number
   text: string
+  /** the text cut at its question blocks, when it has any */
+  parts?: (string | import('./questions').AskText | { id: string; done: true })[]
   summary?: string
   id?: string
   name?: string

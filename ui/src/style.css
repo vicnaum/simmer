@@ -5,6 +5,7 @@
   --side-text: #625e55; --side-warm-text: #8a4500; --side-green-text: #24633b; --side-yellow-text: #765800;
   --side-red-text: #a52b2b; --side-selected: #fff; --side-selected-edge: #2f6fde;
   --codex-tag-ink: #552991; --agent-tag-ink: #14594e; --agent-tag-fill: #d3ebe4;
+  --ask: #6a3fc0; --ask-bg: #4b2a86; --ask-line: #7d5cc0; --ask-ink: #f7f3ff; --ask-mute: #d0c0f0;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -15,6 +16,7 @@
     --side-text: #bbb8ae; --side-warm-text: #ffb56b; --side-green-text: #75ce99; --side-yellow-text: #e2c36b;
     --side-red-text: #ff8e8e; --side-selected: #2b3c58; --side-selected-edge: #8ab0ff;
     --codex-tag-ink: #e0ccff; --agent-tag-ink: #b0f0df; --agent-tag-fill: #20453d;
+    --ask: #a688ee; --ask-bg: #38235f; --ask-line: #654a9c; --ask-ink: #f1ebff; --ask-mute: #b9a7dd;
     color-scheme: dark;
   }
 }
@@ -23,7 +25,7 @@ html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink);
   font: 14px/1.5 ui-sans-serif, -apple-system, "SF Pro Text", system-ui, sans-serif; overflow: hidden; }
 .mono, code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-/* The answer addressed to the user (last text of a turn they started): a soft green card, like their own bubbles */
+/* The answers to look at (turns.ts, finalAnswers): a soft green card, like the user's own bubbles */
 .msg.md.final { background: color-mix(in srgb, var(--ok) 9%, var(--panel)); border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--line));
   border-left: 3px solid var(--ok); border-radius: 10px; padding: 6px 14px; margin: 8px 0 4px; }
 /* "Hide tools": conversations show only messages and text (tool calls, results and thinking hidden) */
@@ -232,7 +234,14 @@ aside.resorting .item, aside.resorting .proj { will-change: transform; }
 .fam:hover { color: var(--ink); }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
 .dot.idle { background: var(--ok); } .dot.busy { background: var(--busy); animation: pulse 1.2s infinite; }
-.dot.shell { background: var(--ok); } .dot.waiting { background: var(--warm); box-shadow: 0 0 0 3px var(--hl); }
+.dot.shell { background: var(--ok); }
+/* Waiting for your answer: the badge flashes (there is no separate "Needs you" list). */
+.dot.waiting { background: var(--warm); animation: waiting-flash 1.4s ease-in-out infinite; }
+@keyframes waiting-flash {
+  0%, 100% { box-shadow: 0 0 0 2px var(--hl); transform: scale(1); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--warm) 45%, transparent); transform: scale(1.25); }
+}
+@media (prefers-reduced-motion: reduce) { .dot.waiting { animation: none; box-shadow: 0 0 0 3px var(--hl); } }
 .dot.closed { background: transparent; border: 1.5px solid var(--faint); }
 @keyframes pulse { 50% { opacity: .3; } }
 .needs { background: var(--side-warm-text); color: var(--bg); border-radius: 99px; font-size: 10px; padding: 0 6px; font-weight: 600; }
@@ -881,3 +890,59 @@ button.archgroup { border-top: 1px solid var(--line); }
 .gear { text-decoration: none; color: var(--mute); font-size: 15px; padding: 0 4px; }
 .gear:hover { color: var(--fg, inherit); }
 .settings-page .setting { display: flex; gap: 6px; align-items: center; font-size: 14px; margin: 6px 0; cursor: pointer; }
+
+/* Questions to the user: deep purple cards in the message and in the list beside the chat. */
+.chat-row { flex: 1; min-height: 0; display: flex; position: relative; }
+.chat-column { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.ask { background: var(--ask-bg); color: var(--ask-ink); border: 1px solid var(--ask-line); border-radius: 12px; padding: 10px 13px;
+  margin: 10px 0; display: flex; flex-direction: column; gap: 8px; }
+.ask-q { font-weight: 600; } .ask-q > :first-child { margin-top: 0; } .ask-q > :last-child { margin-bottom: 0; }
+.ask .md a, .ask .md .fpath { color: inherit; text-decoration: underline; }
+.ask .md code, .ask .md pre { background: rgb(0 0 0 / 25%); }
+.ask button { color: var(--ask-ink); background: rgb(255 255 255 / 9%); border-color: var(--ask-line); }
+.ask button:hover:not(:disabled) { background: rgb(255 255 255 / 17%); border-color: var(--ask-mute); }
+.ask-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-options button { text-align: left; display: flex; flex-direction: column; max-width: 100%; }
+.ask-options span { font-size: 12px; color: var(--ask-mute); }
+.ask-options button[aria-pressed=true], .ask-options button[aria-pressed=true]:hover { background: var(--ask-ink); color: #35205f; border-color: var(--ask-ink); }
+.ask-options button[aria-pressed=true] span { color: #5b478a; }
+.ask textarea { width: 100%; resize: none; overflow: hidden; color: var(--ask-ink); background: rgb(0 0 0 / 22%); border-color: var(--ask-line); }
+.ask textarea::placeholder { color: var(--ask-mute); }
+.ask :is(button, textarea):focus-visible { outline: 2px solid var(--ask-mute); outline-offset: 1px; }
+.ask-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-actions button { font-size: 12px; padding: 2px 8px; }
+.ask-send.primary, .ask .ask-send.primary:hover:not(:disabled) { background: var(--ask-ink); color: #35205f; border-color: var(--ask-ink); font-weight: 600; }
+.ask.settled { background: color-mix(in srgb, var(--ask) 10%, var(--panel)); color: var(--ink); border-color: color-mix(in srgb, var(--ask) 35%, var(--line)); }
+.ask.settled .ask-q { font-weight: 400; } .ask.settled .md code { background: var(--code); }
+.ask.settled button { color: var(--ink); background: var(--panel); }
+.ask-was { margin: 0; padding-left: 20px; font-size: 13px; color: var(--mute); }
+.ask-outcome { font-size: 12px; color: var(--mute); overflow-wrap: anywhere; }
+.questions { position: relative; width: min(var(--questions-width, 400px), 100% - 420px); min-width: 280px; flex: none; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--side); }
+.questions header, .questions footer { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; }
+.questions header button { font-size: 12px; padding: 2px 8px; }
+.questions footer { border-top: 1px solid var(--line); }
+.questions footer .ask-send { flex: 1; background: var(--ask); border-color: var(--ask); color: var(--accent-ink); }
+.questions-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 8px; font-size: 13px; }
+.questions-list .ask { margin: 0 0 10px; padding: 9px 11px; }
+.questions .ask-options button { width: 100%; }
+.questions-past { border: 0; background: transparent; color: var(--side-text); font-size: 12px; padding: 2px 0; margin-bottom: 6px; }
+.questions-edge { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 6; }
+.questions-edge:hover, .questions-edge.on { background: color-mix(in srgb, var(--ask) 45%, transparent); }
+.questions-strip { flex: none; writing-mode: vertical-rl; padding: 12px 4px; border: 0; border-radius: 0; background: var(--ask-bg); color: var(--ask-ink); font-size: 12px; font-weight: 600; }
+.questions-strip:hover:not(:disabled) { background: var(--ask); color: #fff; }
+/* Beside a narrow chat: over it, never squeezing it. */
+.questions.over { position: absolute; inset: 0 0 0 auto; width: min(var(--questions-width, 400px), 100%); z-index: 5; box-shadow: -8px 0 24px rgb(0 0 0 / 22%); }
+.questions-strip.over { position: absolute; right: 12px; top: 32px; z-index: 5; writing-mode: horizontal-tb; padding: 3px 10px; border-radius: 99px; }
+.ask-count { background: var(--ask-bg); color: var(--ask-ink); border-radius: 99px; font-size: 10px; line-height: 15px; padding: 0 6px; margin-right: 3px; font-weight: 650; }
+.answers-along { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--ask); }
+.answer-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 3px 5px 3px 10px; border-radius: 99px;
+  background: var(--ask-bg); color: var(--ask-ink); border: 1px solid var(--ask-line); }
+.answer-chip b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; padding-right: 5px; }
+.answer-chip button { border: 0; background: none; color: var(--ask-mute); padding: 0 4px; }
+.answer-chip button:hover { color: var(--ask-ink); }
+.answers { display: flex; flex-direction: column; gap: 8px; white-space: normal; border-left: 3px solid var(--ask); padding-left: 10px; margin: 2px 0; }
+.answers.after { margin-top: 10px; }
+.answers > div { display: flex; flex-direction: column; gap: 1px; }
+.answers span { font-size: 12px; line-height: 1.4; color: var(--mute); }
+.answers b { font-weight: 600; white-space: pre-wrap; }
+.answers i { color: var(--mute); }

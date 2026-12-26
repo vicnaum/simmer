@@ -1040,6 +1040,18 @@ def _waiting(session_id, job):
     return rec
 
 
+def wait_composer(session_id, job):
+    """Read-only: True once the session's input box is drawn. A big conversation keeps drawing for a few seconds
+    after Claude reports idle; typing into it before that can lose the box mid-message."""
+    with _terminal_action(job, session_id) as action:
+        a = _attach(session_id, job, rows=60)
+        a.action = action
+        try:
+            return bool(a.wait_ready())
+        finally:
+            a.close()
+
+
 def read_screen_question(session_id, job):
     with _terminal_action(job, session_id) as action:
         _waiting(session_id, job)

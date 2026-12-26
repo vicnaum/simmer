@@ -685,6 +685,15 @@ def _remember_launch(sid, job, cwd, *, distiller=False, profile=None):
             d[sid]["distiller"] = True
 
 
+def remember_distiller(sid, cwd, source):
+    """A distiller copy sess made before it runs (Recover): hidden from the session list from the start."""
+    profile = claude_profiles.for_session(source)
+    claude_profiles.remember(sid, profile.id)
+    with edit_json(LAUNCHED, {}) as d:
+        d[sid] = {"job": None, "at": time.time(), "cwd": os.path.realpath(cwd), "folder": workspace_identity(cwd),
+                  "account": profile.id, "distiller": True}
+
+
 def remember_resume_quote(sid, quote, now):
     with edit_json(os.path.join(SESS, "resume-quotes.json"), {}) as quotes:
         for stale in [key for key, entry in quotes.items() if entry.get("expires", 0) <= now]:
@@ -714,6 +723,7 @@ def write_hooks_settings():
         "ElicitationResult": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 5}]}],
         "Notification": [{"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}],
         "Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}],
+        "SessionStart": [{"hooks": [{"type": "command", "command": cmd, "timeout": 5}]}],
     }}
     for event, entry in chat_hooks().items():
         settings["hooks"].setdefault(event, []).append(entry)
@@ -1108,13 +1118,16 @@ def _verified_launch(job, profile):
     raise ValueError(f"Claude launched job {job}, but its session ID could not be verified")
 
 
-def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False):
-    """Launch a separate distiller without changing the source job or branch binding."""
+def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False, resume=None):
+    """Launch a separate distiller without changing the source job or branch binding.
+    resume: continue that transcript (a stripped copy sess made of a distiller) as the distiller itself."""
     profile = claude_profiles.for_session(sid)
     if not os.path.isfile(hooks_settings(profile)):
         write_hooks_settings()
     cmd = ["claude", "--bg"]
-    if not fresh:
+    if resume:
+        cmd += ["--resume", resume]
+    elif not fresh:
         cmd += ["--resume", sid, "--fork-session"]
     cmd += _launch_flags(perm_mode, name, model, profile=profile)
     cmd += ["--", driver.sanitize(prompt)]
@@ -1127,6 +1140,8 @@ def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False):
         actual = _verified_launch(job, profile)
         if actual == sid:
             raise ValueError("Claude returned the original session instead of a separate distiller.")
+        if resume and actual != resume:
+            raise ValueError("Claude did not continue the slimmed distiller as the same session.")
         remember_permission(actual, perm_mode)
         _remember_launch(actual, job, os.path.realpath(cwd), distiller=True, profile=profile)
     except Exception:

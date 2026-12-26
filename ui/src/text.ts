@@ -112,7 +112,39 @@ function inline(s: string, base = '') {
 }
 const quoteBlock = (html: string) =>
   `<div class="quoteblock"><button type="button" class="copy-code" data-tip="Copy quote">Copy</button><blockquote>${html || '<br>'}</blockquote></div>`
-export function renderPromptText(text: string) {
+/** A message with answers to questions (see questions.ts, compose): what was typed itself, then the answers. */
+export function answerParts(text: string) {
+  const heads = [...text.matchAll(/(?:^|\n\n)(Answer to|Not needed:) "([^"\n]*)" \(([\w.:-]+)\)(?:: )?/g)]
+  return {
+    own: heads.length ? text.slice(0, heads[0].index) : text,
+    answers: heads.map((m, i) => ({
+      id: m[3],
+      question: m[2],
+      answer: m[1] === 'Answer to' ? text.slice(m.index! + m[0].length, heads[i + 1]?.index).trim() : undefined,
+    })),
+  }
+}
+/** The agent gets the plain text. The page shows each question small, with the answer under it. */
+export function renderPromptText(text: string, asked?: { id: string; question: string }[] | null) {
+  const { own, answers } = answerParts(text)
+  if (!answers.length) return renderTyped(text)
+  return (
+    (own.trim() ? renderTyped(own.trim()) : '') +
+    `<div class="answers${own.trim() ? ' after' : ''}">` +
+    answers
+      .map(({ id, question, answer }) => {
+        // The message carries a shortened question. The whole one is known while it is on the session's list.
+        const whole = asked?.find((a) => a.id === id)?.question.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim()
+        const same = whole?.replace(/"/g, "'").startsWith(question.replace(/…$/, ''))
+        return `<div><span>${esc(same ? whole! : question)}</span>${
+          answer === undefined ? '<i>Not needed</i>' : `<b>${renderTyped(answer)}</b>`
+        }</div>`
+      })
+      .join('') +
+    '</div>'
+  )
+}
+function renderTyped(text: string) {
   // Only links and quotes are rendered. The rest of the user's message stays literal, including its spacing.
   const snippets: string[] = []
   const keep = (html: string) => `\u0000${snippets.push(html) - 1}\u0000`

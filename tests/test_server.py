@@ -463,6 +463,31 @@ class WakeForkBranchTest(unittest.TestCase):
                                                 splits=[self.fork], links={self.fork: other})
         self.assertNotEqual(ids[self.fork], ids[other])
 
+    def test_strip_with_inherited_marker_joins_its_source_through_the_link(self):
+        # A strip renames the source's own fork marker (pointing at the source's parent) to the copy, so the
+        # copy's evidence names the grandparent. sess's link to the source still wins, because that
+        # grandparent is in the source's own chain.
+        facts = {self.fork: {"parent": self.ancestor, "marked": self.ancestor, "birth": 10, "mtime": 99},
+                 self.source: {"parent": self.ancestor, "continuation": True, "birth": 5, "mtime": 8},
+                 self.ancestor: {"mtime": 4}}
+        ids, _, _, _ = sess_branches.branch_ids(facts, tracked=[self.fork], splits=[self.fork])
+        self.assertNotEqual(ids[self.fork], ids[self.source])  # without sess's link: unchanged
+        ids, _, _, _ = sess_branches.branch_ids(facts, tracked=[self.fork], splits=[self.fork],
+                                                links={self.fork: self.source})
+        self.assertEqual(ids[self.fork], ids[self.source])
+        # A link to a session outside that chain is still ignored.
+        other = "4" * 8 + "-4444-4444-4444-444444444444"
+        ids, _, _, _ = sess_branches.branch_ids({**facts, other: {"mtime": 1}}, tracked=[self.fork],
+                                                splits=[self.fork], links={self.fork: other})
+        self.assertNotEqual(ids[self.fork], ids[other])
+        # When another copy already continues the source, the two diverged lines stay two rows.
+        sibling = "5" * 8 + "-5555-5555-5555-555555555555"
+        ids, _, _, _ = sess_branches.branch_ids(
+            {**facts, sibling: {"parent": self.source, "continuation": True, "birth": 9, "mtime": 50}},
+            tracked=[self.fork, sibling], splits=[self.fork], links={self.fork: self.source})
+        self.assertNotEqual(ids[self.fork], ids[self.source])
+        self.assertEqual(ids[sibling], ids[self.source])
+
     def test_ordered_derived_from_precedes_inherited_fork_marker(self):
         fact = self.facts([
             {"type": "user", "sessionId": self.fork, "forkedFrom": {"sessionId": self.ancestor}},
@@ -1217,8 +1242,8 @@ class FilePathTest(unittest.TestCase):
             index.assert_not_called()
 
     def test_path_that_repeats_the_project_folder_name_resolves_inside_it(self):
-        # "edeon/edeon-site/draft/out/index.html" written from ~/github while the session runs in ~/github/edeon,
-        # which also has an unrelated edeon/ subfolder: the literal path pointed there and showed "Not created yet".
+        # "site/site-web/draft/out/index.html" written from ~/github while the session runs in ~/github/site,
+        # which also has an unrelated site/ subfolder: the literal path pointed there and showed "Not created yet".
         name = self.cwd.name
         page = self.cwd / "site" / "out" / "index.html"
         page.parent.mkdir(parents=True)
@@ -2154,6 +2179,22 @@ class RewoundTranscriptTest(unittest.TestCase):
         with open(path, "a") as f:
             for record in records:
                 f.write(json.dumps(record) + "\n")
+
+    def test_message_sent_while_working_keeps_its_picture(self):
+        # "Send now" with a picture: Claude records it as a queued_command whose blocks are under "prompt".
+        import base64
+        png = base64.b64encode(b"\x89PNG fake").decode()
+        record = {"type": "attachment", "attachment": {"type": "queued_command", "humanTurn": True, "prompt": [
+            {"type": "text", "text": "[Image #1] look at this"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}}]}}
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.join(temp, "midturn.jsonl")
+            self.append(path, [self.user("u1", None, "first"), record])
+            pos = os.path.getsize(path) - len(json.dumps(record)) - 1
+            rows = transcript.rows_from_record(record, pos)
+            self.assertEqual(rows[0]["k"], "prompt")
+            self.assertEqual(rows[0]["images"], [{"pos": pos, "i": 1, "media": "image/png"}])
+            self.assertEqual(transcript.image(path, pos, 1), ("image/png", b"\x89PNG fake"))
 
     def test_active_chain_hides_dropped_branch_and_keeps_queued_prompt(self):
         with tempfile.TemporaryDirectory() as temp:

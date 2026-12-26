@@ -4,6 +4,7 @@ from contextlib import closing
 import fcntl
 import hashlib
 import json
+import fastjson
 import os
 from pathlib import Path
 import re
@@ -130,7 +131,7 @@ def _topology(files, sess):
     from skills_api import API
 
     try:
-        launched = json.loads((sess / "launched.json").read_bytes())
+        launched = fastjson.loads((sess / "launched.json").read_bytes())
     except (OSError, ValueError):
         launched = {}
     if not isinstance(launched, dict):
@@ -208,7 +209,7 @@ def _ingest(conn, stream, file_id, sid, size, offset, line):
                                 tag in raw for tag in (b'"human"', b'"typed"', b'"queued"'))))
             if relevant:
                 try:
-                    record = json.loads(raw)
+                    record = fastjson.loads(raw)
                     if isinstance(record, dict):
                         if codex and _codex_subagent(record):
                             _delete_messages(conn, file_id)

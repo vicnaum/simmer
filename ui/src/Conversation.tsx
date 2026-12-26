@@ -13,6 +13,7 @@ import { earlier, get } from './stream'
 import { resize } from './common'
 import { useScroll } from './scroll'
 import { Dock } from './Dock'
+import { Questions } from './Asks'
 import { Running, type Child } from './Activity'
 import { Messages } from './Messages'
 import type { Session, Transcript } from './types'
@@ -467,20 +468,25 @@ export function Conversation(props: Props) {
           <span>{child.type + (writable ? '' : ' · read-only')}</span>
         </div>
       )}
-      {!child && <ToolsToggle />}
-      {props.searchHit ? (
-        <SearchHistory key={searchHref(props.searchHit)} hit={props.searchHit} s={props.s} />
-      ) : (
-        <TranscriptView
-          key={child?.id || 'parent'}
-          {...props}
-          child={child}
-          open={(a) => {
-            restore.current = { top: document.querySelector('.conv')!.scrollTop, id: a.id }
-            setChild(a)
-          }}
-        />
-      )}
+      <div className="chat-row">
+        <div className="chat-column">
+          {!child && <ToolsToggle />}
+          {props.searchHit ? (
+            <SearchHistory key={searchHref(props.searchHit)} hit={props.searchHit} s={props.s} />
+          ) : (
+            <TranscriptView
+              key={child?.id || 'parent'}
+              {...props}
+              child={child}
+              open={(a) => {
+                restore.current = { top: document.querySelector('.conv')!.scrollTop, id: a.id }
+                setChild(a)
+              }}
+            />
+          )}
+        </div>
+        {!child && props.s && <Questions key={props.s.key} s={props.s} />}
+      </div>
       {child && writable && <TellAgent key={'tell:' + child.id} sid={props.sid} agent={child.id} />}
       {!child &&
         (props.original ? (

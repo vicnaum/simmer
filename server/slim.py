@@ -371,7 +371,7 @@ def distill_plan(raw, work, *, final=None):
         raise ValueError("The plan must cover every turn in order.")
     # Remembered for the whole discussion (a final plan that omits it still gets the sections); a plan saved
     # by sess is already expanded (_inlined) and must not get them twice.
-    inline = raw.get("inline_file") or (None if raw.get("_inlined") else work.get("inline_file"))
+    inline = None if raw.get("_inlined") else raw.get("inline_file") or work.get("inline_file")
     sections = _inline_sections(inline, work)
     result, start = [], 1
     for epoch in epochs:
@@ -398,13 +398,16 @@ def distill_plan(raw, work, *, final=None):
         fields = {k: epoch.get(k, "") for k in ("topic", "outcome", "facts", "summary")}
         if not all(isinstance(v, str) for v in fields.values()) or not fields["topic"].strip():
             raise ValueError("Each epoch needs a topic and text fields.")
-        if final is not None and decision == "summarize" and not fields["summary"].strip():
-            raise ValueError("A summarized epoch is missing its final summary.")
         extra = sections.get((first.get("id"), last.get("last_id") or last.get("id"))) if decision != "keep" else None
-        if extra:
+        if extra and not fields["summary"].strip():
+            # A plan assembled by file reference: the epoch's summary is the file section itself.
+            fields["summary"] = extra
+        elif extra:
             # Written into the slim fork's text itself, so it survives later strips (file reads would not).
             fields["summary"] = (fields["summary"].rstrip() + "\n\nUser decisions in this part "
                                  "(extracted from the user's own messages):\n" + extra).strip()
+        if final is not None and decision == "summarize" and not fields["summary"].strip():
+            raise ValueError(f"The summarized epoch {first.get('id')} is missing its final summary.")
         before = sum(sum(r["tokens"].values()) for r in rows[start - 1:end])
         after = before if decision == "keep" else 60
         if decision == "summarize":
@@ -425,32 +428,111 @@ def distill_plan(raw, work, *, final=None):
             "inline_file": raw.get("inline_file") or None}
 
 
+INLINE_LIMIT = 400_000
+SUMMARY_FIELDS = ("topic", "decision", "outcome", "facts")
+
+
+def _inline_path(name, work):
+    base = Path(work.get("cwd") or work.get("directory") or ".")
+    path = Path(os.path.expanduser(name))
+    return (path if path.is_absolute() else base / path).resolve()
+
+
 def _inline_sections(name, work):
     """Optional plan field inline_file: a markdown file (e.g. extracted decisions) with sections headed
-    '## #<first_id>..#<last_id>'. Each section is appended to the matching epoch's summary at Apply, so the
+    '## #<first_id>..#<last_id>', or a folder of such files (one per epoch, read in name order). Each section is
+    appended to the matching epoch's summary at Apply, or is the summary when the plan left it empty, so the
     content lives in the slim fork's own text. -> {(first_id, last_id): body}"""
     if not isinstance(name, str) or not name.strip():
         return {}
-    base = Path(work.get("cwd") or work.get("directory") or ".")
-    path = Path(os.path.expanduser(name))
-    path = (path if path.is_absolute() else base / path).resolve()
-    home = Path.home().resolve()
-    if home not in path.parents or not path.is_file() or path.stat().st_size > 400_000:
-        raise ValueError(f"inline_file must be a readable file under your home folder (≤400 KB): {name}")
-    sections, key, body = {}, None, []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        m = re.match(r"^##\s+(#\S+)\.\.(#\S+)", line)
-        if m:
-            if key:
-                sections[key] = "\n".join(body).strip()
-            key, body = (m.group(1), m.group(2)), []
-        elif key:
-            body.append(line)
-    if key:
-        sections[key] = "\n".join(body).strip()
-    return {k: v for k, v in sections.items() if v}
+    path = _inline_path(name, work)
+    own = Path(work["summaries"]).resolve() if work.get("summaries") else None
+    allowed = Path.home().resolve() in path.parents or (own and (path == own or own in path.parents))
+    if not allowed or not (path.is_file() or path.is_dir()):
+        raise ValueError(f"inline_file must be a readable file or folder under your home folder: {name}")
+    sections = {}
+    for section in summary_sections(path):
+        # topic and decision describe the epoch; outcome and facts are content and stay in the text.
+        text = "\n".join([f"{key.capitalize()}: {section[key]}" for key in ("outcome", "facts") if section.get(key)]
+                         + ([section["summary"]] if section["summary"] else []))
+        if text:
+            sections[(section["first_id"], section["last_id"])] = text
+    return sections
+
+
+def summary_sections(path):
+    """Epoch sections from one markdown file or every *.md file in a folder, in order. A section starts with
+    '## #<first_id>..#<last_id>'. Lines right after the header in the exact form 'topic: ...', 'decision: keep|
+    summarize|drop', 'outcome: ...' or 'facts: ...' (lower case, up to the first other or blank line) are its
+    fields; the rest is its summary. -> [{first_id, last_id, file, summary, topic?, ...}]"""
+    path = Path(path)
+    files = sorted(p for p in path.glob("*.md") if p.is_file()) if path.is_dir() else [path]
+    if sum(p.stat().st_size for p in files) > INLINE_LIMIT:
+        raise ValueError(f"The summaries in {path} are larger than {INLINE_LIMIT // 1000} KB.")
+    sections = []
+    for file in files:
+        current = None
+        for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = re.match(r"^##\s+(#\S+)\.\.(#\S+)", line)
+            if m:
+                current = {"first_id": m.group(1), "last_id": m.group(2), "file": str(file), "lines": [],
+                           "fields": True}
+                sections.append(current)
+            elif current is not None:
+                field = re.match(r"^(%s): (.*)$" % "|".join(SUMMARY_FIELDS), line) if current["fields"] else None
+                if field and field.group(1) == "decision" and field.group(2).strip() not in ("keep", "summarize", "drop"):
+                    field = None
+                if field and field.group(1) not in current:
+                    current[field.group(1)] = field.group(2).strip()
+                else:
+                    current["fields"] = False
+                    current["lines"].append(line)
+    for section in sections:
+        section.pop("fields")
+        section["summary"] = "\n".join(section.pop("lines")).strip()
+    return sections
 
 
 def distill_decisions(plan):
     return {"epochs": [[e["first_uuid"], e["last_uuid"], e["decision"]] for e in plan["epochs"]],
             "rules": plan["rules"]}
+
+
+def saved_plan(folder, work, token):
+    """A final plan built only from what the distiller saved on disk, for Apply without the distiller:
+    folder/plan.json (the plan JSON, which may point to its summaries by inline_file), or else one *.md file per
+    epoch (see summary_sections) covering every turn. Validated like a final plan; ValueError says what is
+    missing."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise ValueError(f"No saved summaries: {folder} does not exist.")
+    plan_file = folder / "plan.json"
+    if plan_file.is_file():
+        try:
+            raw = json.loads(plan_file.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise ValueError(f"{plan_file} is not valid JSON: {error}") from None
+        if not isinstance(raw, dict):
+            raise ValueError(f"{plan_file} is not a plan.")
+        raw = {**raw, "work": work["id"], "finalized": token}
+    else:
+        sections = summary_sections(folder)
+        if not sections:
+            raise ValueError(f"No saved summaries in {folder}: expected plan.json or *.md files with "
+                             "'## #first..#last' headers.")
+        rules_file = folder / "rules.md"
+        rules = ([line.lstrip("-* ").strip() for line in rules_file.read_text(encoding="utf-8").splitlines()
+                  if line.strip().startswith(("-", "*"))] if rules_file.is_file() else [])
+        epochs = []
+        for section in sections:
+            decision = (section.get("decision") or "summarize").lower()
+            epochs.append({"first_id": section["first_id"], "last_id": section["last_id"], "decision": decision,
+                           "topic": section.get("topic") or f"{section['first_id']}..{section['last_id']}",
+                           "outcome": section.get("outcome", ""), "facts": section.get("facts", ""),
+                           "summary": section["summary"]})
+        # _inlined: the sections are the summaries already, so an inline_file remembered earlier is not added.
+        raw = {"work": work["id"], "finalized": token, "rules": rules, "epochs": epochs, "_inlined": True}
+    try:
+        return distill_plan(raw, work, final=token)
+    except ValueError as error:
+        raise ValueError(f"The saved summaries in {folder} are incomplete: {error}") from None

@@ -1,4 +1,5 @@
 import { isUnread } from './unread'
+import { openCount, useAsks } from './questions'
 import { Name } from './Menus'
 import { stick, menu, keep } from './controls'
 import { startDrag } from './drag'
@@ -58,6 +59,14 @@ export function Stick({ s }: { s: Session }) {
     </button>
   )
 }
+/** Open questions to you, on a session row and on a collapsed project. */
+export function AskCount({ n }: { n: number }) {
+  return (
+    <span className="ask-count" data-tip={n + (n === 1 ? ' question to you' : ' questions to you')}>
+      {n}
+    </span>
+  )
+}
 function Cache({ s }: { s: Session }) {
   const [expired, setExpired] = useState(0)
   if (s.warm_until > now() && s.warm_until !== expired)
@@ -107,6 +116,8 @@ export const SessionRow = memo(function SessionRow({
   const s = useStore((state) => state.data?.sessions[branch])
   const selected = useStore((state) => state.selected === branch || state.selected === s?.sid)
   const unread = useStore((state) => !kid && isUnread(s, state.seen, selected)) // workers under a lead never glow
+  const marks = useAsks((st) => st.marks)
+  const asks = useStore((st) => (kid ? 0 : openCount(s, marks, st.local)))
   const moving = useStore((st) => st.busy['move-project:' + branch])
   const keeping = useStore((st) => st.busy['keep:' + branch])
   const showTask = useStore((st) => st.prefs.onlyWorking)
@@ -247,6 +258,7 @@ export const SessionRow = memo(function SessionRow({
                 <span className="needs" data-tip="Waiting for your input">needs you</span>{' '}
               </>
             )}
+            {asks > 0 && <AskCount n={asks} />}
             {!kid && !s.agent_only && (
               <span
                 className={'star ' + (s.kept ? 'on' : '') + (keeping ? ' control-pending' : '')}
