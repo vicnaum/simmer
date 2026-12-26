@@ -543,6 +543,14 @@ export const Sidebar = memo(function Sidebar() {
           <Stats />
           <span style={{ marginLeft: 'auto' }} />
           <FoldAll />
+          <a
+            className="gear"
+            href="#settings"
+            data-tip="Settings"
+            aria-label="Settings"
+          >
+            ⚙
+          </a>
           <button data-tip="Start a new session (⌘N)" onClick={() => startNew()} style={{ fontSize: 12, padding: '2px 9px' }}>
             ＋ New
           </button>
