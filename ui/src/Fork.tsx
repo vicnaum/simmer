@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { MailOption, useMailOption } from './MailOption'
+import { Fragment, useEffect, useState } from 'react'
 import { useStore } from './store'
 import { failure, post } from './actions'
 import { panel } from './controls'
@@ -8,7 +9,7 @@ import type { Session } from './types'
 
 type Estimate = {
   ctx: number
-  modes?: Record<string, { ctx: number; cost: number; error?: string }>
+  modes?: Record<string, { mail?: number; count?: number; ctx: number; cost: number; error?: string }>
   error?: string
 }
 const kinds = [
@@ -40,6 +41,7 @@ export function ForkForTask({ s }: { s: Session }) {
       .then((q) => price(q.choices?.fresh?.cost))
       .catch(() => price(undefined))
   }, [s.sid, s.ctx])
+  const mail = useMailOption(s.sid, estimate?.modes?.stripmail)
   const size = (m: string) =>
     m === 'asis'
       ? k(estimate?.ctx ?? s.ctx)
@@ -61,7 +63,7 @@ export function ForkForTask({ s }: { s: Session }) {
     try {
       const r = await post<{ fork?: string }>('fork', {
         sid: s.sid,
-        mode,
+        mode: mail.mode(mode),
         task,
         name: name.trim(),
         cwd: cwd.trim(),
@@ -131,15 +133,19 @@ export function ForkForTask({ s }: { s: Session }) {
       <fieldset className="fork-kinds" disabled={busy}>
         <legend>What it takes along</legend>
         {kinds.map(([value, label, what]) => (
-          <label key={value} className={'slimrow ' + (mode === value ? 'on' : '')}>
-            <input type="radio" name="fork-kind" checked={mode === value} onChange={() => pick(value)} />
-            <span className="sl">
-              {label}
-              <br />
-              <span className="hint">{what}</span>
-            </span>
-            <span className="sp">{size(value)}</span>
-          </label>
+          <Fragment key={value}>
+            <label className={'slimrow ' + (mode === value ? 'on' : '')}>
+              <input type="radio" name="fork-kind" checked={mode === value} onChange={() => pick(value)} />
+              <span className="sl">
+                {label}
+                <br />
+                <span className="hint">{value === 'strip' && mail.checked ? 'without old tool output, thinking and older agent mail' : what}</span>
+              </span>
+              <span className="sp">{size(mail.mode(value))}</span>
+            </label>
+            {value === 'strip' && <MailOption option={estimate?.modes?.stripmail} {...mail}
+              onChange={(value) => { mail.onChange(value); pick('strip') }} />}
+          </Fragment>
         ))}
       </fieldset>
       {mode === 'smart' && (

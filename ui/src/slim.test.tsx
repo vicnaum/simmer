@@ -1,3 +1,4 @@
+import { MailOption, useMailOption } from './MailOption'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { Slim, nudgeDue } from './Slim'
@@ -61,4 +62,19 @@ test('Continue with a turn running lists it and offers Stop it and continue', ()
   expect(html).toContain('Running now: the current turn.')
   expect(html).toContain('Stop it and continue on B')
   expect(html).not.toContain('Wait until the session is idle')
+})
+
+test('mail option hides without mail and selects the quoted mode above a third', () => {
+  function Example({ count, mail }: { count: number; mail: number }) {
+    const option = { count, mail, ctx: 5000 }
+    const props = useMailOption('fixture', option)
+    return <><MailOption option={option} {...props} />{props.mode('strip')}</>
+  }
+  expect(renderToStaticMarkup(<Example count={0} mail={0} />)).toBe('strip')
+  const html = renderToStaticMarkup(<Example count={5} mail={.4} />)
+  expect(html).toContain('Also remove agent mail')
+  expect(html).toContain('5 mails, 40%')
+  expect(html).toContain('checked')
+  expect(html).toContain('stripmail')
+  expect(renderToStaticMarkup(<Example count={5} mail={.3} />)).not.toContain('checked')
 })

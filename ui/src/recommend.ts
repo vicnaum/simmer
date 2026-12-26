@@ -19,7 +19,7 @@ const PAYBACK_LIMIT = 50 // R4: turns
 const BIG = 700_000 // R5
 const MAX_GOAL = 4000
 
-export type Mode = { ctx?: number; cost?: number; error?: string; results?: number }
+export type Mode = { mail?: number; count?: number; ctx?: number; cost?: number; error?: string; results?: number }
 export type Place = 'slim' | 'cold' | 'continue' | 'card'
 export type Facts = {
   place: Place
@@ -71,14 +71,18 @@ export function afterOf(mode: string, f: Pick<Facts, 'ctx' | 'modes'>) {
   return f.modes?.[mode]?.ctx ?? f.ctx
 }
 
-export function recommend(f: Facts): Advice {
-  const strip = f.modes?.strip
+export function mailDefault(option?: Mode) {
+  return usable(option) && !!option?.count && (option.mail ?? 0) > 1 / 3
+}
+
+export function recommend(f: Facts, mail = mailDefault(f.modes?.stripmail)): Advice {
+  const strip = mail ? f.modes?.stripmail : f.modes?.strip
   const cut = usable(strip) && f.ctx > 0 ? 1 - strip!.ctx! / f.ctx : undefined
   const fallback = usable(f.modes?.offload) ? 'offload' : 'strip'
   const deep = f.distill ? 'sdistill' : fallback
   const deepName = f.distill ? 'Smart distill' : 'Strip + offload'
   let mode = 'strip',
-    reason = 'Strip drops tool output and thinking; every word of the dialogue stays.'
+    reason = mail ? 'Strip drops tool output, thinking and older agent mail.' : 'Strip drops tool output and thinking; every word of the dialogue stays.'
   const said = namesGoalOrBreak(f.message)
   if (f.slims > 0 && cut !== undefined && cut < REPEAT_CUT) {
     mode = deep
@@ -92,13 +96,13 @@ export function recommend(f: Facts): Advice {
   if (f.place === 'card') return { mode, reason }
   if (f.place === 'cold' || f.place === 'continue') {
     // R3: As is stays the default; a slim is preselected only when it saves $1 or more on this cold wake.
-    const saving = (f.ctx - afterOf(mode, f)) * f.write
+    const saving = (f.ctx - afterOf(mode === 'strip' && mail ? 'stripmail' : mode, f)) * f.write
     if (saving >= COLD_SAVING) return { mode, reason: reason + ' Saves about $' + saving.toFixed(2) + ' at API prices on this wake.' }
     return { mode: 'asis', reason: 'A slim would save under $' + COLD_SAVING + ' at API prices on this wake.' }
   }
   // R4: a warm session that isn't near the wall: slim only when the fresh cache write pays back soon.
   if (f.warm && f.window && f.ctx < NUDGE_AT * f.window) {
-    const n = payback(f.ctx, afterOf(mode, f), f.write, f.read)
+    const n = payback(f.ctx, afterOf(mode === 'strip' && mail ? 'stripmail' : mode, f), f.write, f.read)
     if (n > PAYBACK_LIMIT)
       return {
         mode: 'asis',

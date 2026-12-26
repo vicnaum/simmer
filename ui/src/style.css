@@ -979,3 +979,4 @@ button.archgroup { border-top: 1px solid var(--line); }
 .answers span { font-size: 12px; line-height: 1.4; color: var(--mute); }
 .answers b { font-weight: 600; white-space: pre-wrap; }
 .answers i { color: var(--mute); }
+label.mail-option, .fork-kinds label.mail-option { display: flex; align-items: baseline; gap: 8px; margin: 0 8px 6px 34px; font-size: 13px; cursor: pointer; }

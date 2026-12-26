@@ -17,10 +17,11 @@ const server = await createServer({
     import {createRoot} from 'react-dom/client'
     import {useStore} from './src/store'
     import {Slim, SlimNudge} from './src/Slim'
+    import {ForkForTask} from './src/Fork'
     import {DistillSetup} from './src/Distill'
     import {SlimSetting as SettingsPage} from './src/Setup'
     import './src/style.css'
-    export {h, createRoot, useStore, Slim, SlimNudge, DistillSetup, SettingsPage}
+    export {h, createRoot, useStore, Slim, SlimNudge, ForkForTask, DistillSetup, SettingsPage}
   `
           : null,
     },
@@ -48,7 +49,7 @@ const quote = {
   ctx: 900000, window: 1000000, space: 'ok', free: 100000, used_percent: 90,
 }
 
-async function open(render, est) {
+async function open(render, est, view) {
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e))
@@ -71,7 +72,7 @@ async function open(render, est) {
     route.fulfill({ contentType: 'text/html', body: '<div id="root" style="width:640px"></div>' }),
   )
   await page.goto(server.resolvedUrls.local[0])
-  await page.evaluate(render, { s: session(), SID })
+  await page.evaluate(render, { s: session(), SID, view })
   return { page, calls, errors }
 }
 
@@ -211,6 +212,32 @@ try {
     const go = calls.find(([n, b]) => n === 'continue-account' && b?.mode)
     assert.equal(go?.[1].stop_work, true)
     assert.equal(go?.[1].ticket, 't-stop')
+    assert.deepEqual(errors, [])
+    await page.close()
+  }
+  // Mail changes both the quote and the submitted mode. An explicit opt out wins.
+  for (const view of ['Slim', 'SlimNudge', 'ForkForTask']) {
+    const est = estimate(800000, 1)
+    est.modes.stripmail = { ctx: 400000, cost: 3.2, mail: .4, count: 15 }
+    const { page, calls, errors } = await open(async ({ s, view }) => {
+      const fixture = await import('/next/fixture.js')
+      const { h, createRoot, useStore } = fixture
+      useStore.setState({ data: { sessions: { [s.key]: s } } })
+      createRoot(document.querySelector('#root')).render(h(fixture[view], { s, blocked: false, close: () => {} }))
+    }, est, view)
+    const toggle = page.getByRole('checkbox', { name: /Also remove agent mail/ })
+    await toggle.waitFor({ timeout: 5000 })
+    assert.equal(await toggle.isChecked(), true)
+    assert.match(await page.locator('#root').innerText(), /400k/)
+    await toggle.click()
+    assert.match(await page.locator('#root').innerText(), /800k/)
+    if (view !== 'Slim') await toggle.click()
+    if (view === 'ForkForTask') await page.locator('textarea').fill('Review the example')
+    const name = { Slim: 'Resume', SlimNudge: 'Slim now', ForkForTask: 'Fork' }[view]
+    await page.getByRole('button', { name, exact: true }).click()
+    await page.waitForTimeout(200)
+    const body = calls.find(([n]) => n === (view === 'ForkForTask' ? 'fork' : 'slim'))?.[1]
+    assert.equal(body?.mode ?? body?.slim, view === 'Slim' ? 'strip' : 'stripmail')
     assert.deepEqual(errors, [])
     await page.close()
   }

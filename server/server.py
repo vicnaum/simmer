@@ -2541,7 +2541,7 @@ def slim_estimate(sid, keep):
         raise ValueError("no transcript")
     f = scan(path, 0)
     pin, _ = api.prices(f["model"])
-    return {**slim.estimate(path, f["ctx"], keep, pin), "auto": "asis", "slims": slim.slims_before(path)}
+    return {**slim.estimate(path, f["ctx"], keep, pin, **slim_options("stripmail")), "auto": "asis", "slims": slim.slims_before(path)}
 
 
 def distill_file(key, suffix):
@@ -3679,6 +3679,20 @@ def api_distill(body):
         return {"ok": True}
 
 
+def slim_options(mode):
+    """Use the last session list, including agents whose registration has gone away."""
+    if mode != "stripmail":
+        return {}
+    agents = {}
+    for project in (_snapshot.get("result") or {}).get("projects", []):
+        for row in project["sessions"]:
+            name = row.get("agent") or row.get("agent_was")
+            if name and (row.get("agent") or name not in agents):
+                state = ("running" if row.get("running") else "stopped") if row.get("agent") else "gone"
+                agents[name] = dict(state=state, task=(row.get("first_prompt") or "")[:120])
+    return {"agents": agents}
+
+
 def slim_into_fork(sid, mode, keep):
     """closed session -> slimmed new fork (the original transcript is never modified); returns the fork id"""
     path = transcript_of(sid)
@@ -3686,7 +3700,7 @@ def slim_into_fork(sid, mode, keep):
         raise ValueError("no Claude transcript for that session")
     if driver.registry_record(sid):
         raise ValueError("the source session is still running")
-    fork, _ = slim.slim(path, mode, int(keep or 10))
+    fork, _ = slim.slim(path, mode, int(keep or 10), **slim_options(mode))
     claude_profiles.inherit(sid, fork, path)
     actions.remember_permission(fork, actions.session_permission(sid))
     PATHS.pop(fork, None)
@@ -3924,7 +3938,7 @@ def run_agent_slim(entry):
             before = facts["ctx"]
             try:
                 pin, _ = skills_api.require().prices(facts["model"])
-                after = slim.estimate(path, before, entry["keep"], pin)["modes"][entry["mode"]]["ctx"]
+                after = slim.estimate(path, before, entry["keep"], pin, **slim_options(entry["mode"]))["modes"][entry["mode"]]["ctx"]
             except Exception:     # only the number the divider shows: never let it stop the slim
                 after = before
             result = restart_slim(sid, entry["mode"], entry["keep"])
@@ -4010,7 +4024,7 @@ def auto_slim_mode(path, ctx, model, window):
     session, so a slim that leaves it at 90% would be queued again for the copy, a cold write every time."""
     try:
         pin, _ = skills_api.require().prices(model)
-        modes = slim.estimate(path, ctx, AUTO_SLIM_KEEP, pin)["modes"]
+        modes = slim.estimate(path, ctx, AUTO_SLIM_KEEP, pin, **slim_options("stripmail"))["modes"]
     except Exception as error:
         print(f"auto slim: no estimate for {Path(path).stem[:8]}: {error!r}", flush=True)
         return None
@@ -4023,9 +4037,10 @@ def auto_slim_mode(path, ctx, model, window):
         size = after(mode)
         return size is not None and size < AUTO_SLIM_AT * window and size <= (1 - AUTO_SLIM_MIN_CUT) * ctx
 
-    strip = after("strip")
+    strip_mode = "stripmail" if after("stripmail") is not None and modes["stripmail"]["mail"] > 1 / 3 else "strip"
+    strip = after(strip_mode)
     repeat_weak = strip is not None and ctx and 1 - strip / ctx < REPEAT_STRIP_CUT and slim.slims_before(path)
-    for mode in (("offload", "strip") if repeat_weak else ("strip", "offload")):
+    for mode in (("offload", strip_mode) if repeat_weak else (strip_mode, "offload")):
         if enough(mode):
             return mode
     return None
@@ -4225,7 +4240,7 @@ def move_closed_session(sid, path, cwd):
     _head_cache.pop(path, None)
 
 
-FORK_MODES = ("asis", "strip", "offload", "smart")
+FORK_MODES = ("asis", "strip", "stripmail", "offload", "smart")
 
 
 def fork_request(body):
@@ -4281,7 +4296,7 @@ def api_fork(body):
         made = skills_api.require()._stripper("fork", path, "--fork-title", name, "--operation", "fork for a task")
         fork = made.get("fork") or Path(made.get("path", "")).stem
     else:
-        fork, _ = slim.slim(path, mode, keep)
+        fork, _ = slim.slim(path, mode, keep, **slim_options(mode))
     claude_profiles.inherit(sid, fork, path)
     actions.remember_permission(fork, actions.session_permission(sid))
     PATHS.pop(fork, None)
@@ -5749,7 +5764,7 @@ def api_continue_account(body):
         if mode != "asis":
             if account_destination(account) != target:
                 raise ValueError("The destination changed before slimming.")
-            dest, _ = slim.slim(path, mode, keep, summary_profile=target, owner=owner)
+            dest, _ = slim.slim(path, mode, keep, summary_profile=target, owner=owner, **slim_options(mode))
         elif copy:
             dest = slim.copy_whole(path, f"{title or 'Session ' + sid[:8]} (Branch)", owner)
         if dest != sid:

@@ -107,6 +107,16 @@ class RequestTest(Sandboxed):
         with self.assertRaisesRegex(ValueError, "not listed its sessions yet"):
             server.slim_target(OTHER)
 
+    def test_stripmail_can_be_queued_and_auto_uses_strict_threshold(self):
+        self.live[SID] = {"kind": "bg", "jobId": "j", "status": "busy"}
+        request = server.api_agent_slim({"target": SID, "mode": "stripmail", "by": "writer"})
+        self.assertEqual(request["mode"], "stripmail")
+        modes = dict(strip=dict(ctx=500), stripmail=dict(ctx=300, mail=1/3))
+        with patch.object(server.slim, "estimate", return_value={"modes": modes}):
+            self.assertEqual(server.auto_slim_mode("test", 950, "opus", 1000), "strip")
+            modes["stripmail"]["mail"] = .34
+            self.assertEqual(server.auto_slim_mode("test", 950, "opus", 1000), "stripmail")
+
     def test_request_validates_and_marks_a_self_slim(self):
         self.live[SID] = {"kind": "bg", "jobId": "j", "status": "busy"}
         with self.assertRaisesRegex(ValueError, "choose a mode"):

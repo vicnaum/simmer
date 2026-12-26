@@ -1,6 +1,7 @@
 """Build a smaller fork of a closed Claude Code transcript.
 
   strip    session-stripper strip-all: tool output, thinking and superseded reminders go; dialogue stays
+  stripmail  also replace old agent mail with pointers to the original
   offload  strip, then collapse everything before the last N prompts into one <persisted-range> marker; the
            originals are saved one file per message beside the transcript, and the marker points to them
   distill  like offload, but the marker carries a summary of the old part written by a cheap model (Haiku) in a
@@ -26,7 +27,7 @@ import skills_api
 import transcript
 
 HAIKU = "claude-haiku-5-5"
-MODES = ("strip", "offload", "distill", "smart")
+MODES = ("strip", "stripmail", "offload", "distill", "smart")
 CHUNK_CHARS = 400_000     # ~100k tokens per Haiku call
 SMART_MIN_CHARS = 4_000
 SMART_NOTE_CHARS = 1_000
@@ -88,21 +89,23 @@ def slims_before(path, limit=50):
     return count
 
 
-def estimate(path, ctx, keep, price_in):
+def estimate(path, ctx, keep, price_in, *, agents=None):
     """estimated context after each mode, its wake cost, and the Haiku cost of distilling"""
     path = Path(path).absolute()
     stat = path.stat()
     api = skills_api.require()
     haiku_in, _ = api.prices(HAIKU)
     # Account previews annotate individual choices. Never share those edits.
-    return deepcopy(_estimate(path, stat.st_size, stat.st_mtime_ns, keep, ctx, price_in, haiku_in))
+    roster = json.dumps(agents, sort_keys=True) if agents and getattr(api, "MAIL_PREVIEW", False) else None
+    return deepcopy(_estimate(path, stat.st_size, stat.st_mtime_ns, keep, ctx, price_in, haiku_in, roster))
 
 
 @lru_cache(maxsize=128)
-def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in):
+def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in, roster):
     api = skills_api.require()
     if hasattr(api, "slim_preview"):
-        preview = api.slim_preview(path, SMART_MIN_CHARS)
+        options = {"agents": json.loads(roster)} if roster else {}
+        preview = api.slim_preview(path, SMART_MIN_CHARS, **options)
     else:
         preview = {"tokens_saved": api.strip_all(path, dry_run=True)["tokens_saved"], "chain": api.chain_of(path)}
         try:
@@ -130,6 +133,10 @@ def _estimate(path, size, mtime_ns, keep, ctx, price_in, haiku_in):
              "offload": {"ctx": offload, "cost": cost(offload)},
              "distill": {"ctx": distill, "cost": cost(distill),
                          "extra": round(head_chars / 4 * haiku_in / 1e6 + 0.005, 3) if cut is not None else 0}}
+    mail = preview.get("mail")
+    if mail and mail["count"]:
+        after_mail = max(after_strip - mail["tokens_saved"], 0)
+        modes["stripmail"] = dict(ctx=after_mail, cost=cost(after_mail), mail=mail["share"], count=mail["count"])
     if "tool_error" in preview:
         modes["smart"] = {"error": "Smart estimate unavailable: " + preview["tool_error"]}
     else:
@@ -180,7 +187,7 @@ def _signature(path):
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
-def slim(path, mode, keep=10, *, summary_profile=None, owner=None):
+def slim(path, mode, keep=10, *, summary_profile=None, owner=None, agents=None):
     """-> (fork session id, info). The original transcript is not modified. owner: the login the fork is for,
     when it isn't the source's (claude_profiles.login_owner)."""
     if mode not in MODES:
@@ -202,6 +209,8 @@ def slim(path, mode, keep=10, *, summary_profile=None, owner=None):
         if _signature(path) != original:
             raise ValueError("the source transcript changed during summarization")
         result = api.persist_tool_summaries(path, summaries)
+    elif mode == "stripmail":
+        result = api.strip_all(path, mail=True, agents=agents)
     else:
         result = api.strip_all(path)
     fork, fp = result["fork"], Path(result["path"])

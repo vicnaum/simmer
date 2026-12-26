@@ -79,3 +79,14 @@ test('the goal box starts with the default instruction and ends in "Next goal: "
   expect(distillGoal('x'.repeat(5000)).length).toBe(4000)
   expect(DISTILL_INSTRUCTION).not.toMatch(/[\u2013\u2014]/)
 })
+
+test('mail over a third changes weak strip, cold savings and manual overrides', () => {
+  const modes = { strip: { ctx: 850000 }, stripmail: { ctx: 400000, mail: .4, count: 5 } }
+  const f = base({ modes, slims: 1 })
+  expect(recommend(f).mode).toBe('strip')
+  expect(recommend(f, false).mode).toBe('sdistill')
+  expect(recommend({ ...f, place: 'cold' }).mode).toBe('strip')
+  modes.stripmail.mail = 1 / 3
+  expect(recommend(f).mode).toBe('sdistill')
+  expect(recommend(f, true).mode).toBe('strip')
+})

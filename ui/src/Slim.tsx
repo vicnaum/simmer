@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { MailOption, useMailOption } from './MailOption'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore, save, load, needs } from './store'
 import { getSlimEstimate } from './stream'
 import { post, report, perform, follow, notice, failure } from './actions'
@@ -24,7 +25,7 @@ const more = [
   ['smart', 'Shorten tool results', 'Haiku summarizes large inline text tool results and saves each full result to a file'],
 ]
 const modes = [...main, ...more]
-type Choice = { ctx: number; cost: number; extra?: number; error?: string; results?: number }
+type Choice = { mail?: number; count?: number; ctx: number; cost: number; extra?: number; error?: string; results?: number }
 type Estimate = { pending?: boolean; ticket?: string; workspace?: { cwd: string; ticket: string }; reuse?: boolean; copy?: boolean; modes?: Record<string, Choice>; prompts?: number; slims?: number; error?: string }
 export function availableMode(mode: string, preview: Estimate) {
   const valid = (name: string) => {
@@ -41,12 +42,12 @@ export function mergePreview(quick: Estimate | undefined, full: Estimate): Estim
 function prices(s: Session) {
   return { write: s.ctx > 0 ? s.cost.turn_cold / s.ctx : 0, read: (s.cost.cache_read_per_million || 0) / 1e6 }
 }
-export function advise(s: Session, place: Place, est: Estimate | undefined, message: string, distill: boolean) {
+export function advise(s: Session, place: Place, est: Estimate | undefined, message: string, distill: boolean, mail?: boolean) {
   if (!est?.modes || est.pending) return undefined
   return recommend({
     place, ctx: s.ctx, window: s.window, slims: est.slims ?? 0, modes: est.modes,
     warm: s.running && s.warm_until > now(), message, distill, ...prices(s),
-  })
+  }, mail)
 }
 /** Open the Smart distill setup with the default instruction; a message that was waiting becomes the goal. */
 export async function openDistill(s: Session, item?: Item) {
@@ -141,17 +142,18 @@ export function Slim({
         ? 'A Smart distill is already open'
         : ''
   const place: Place = destination ? 'continue' : item || !s.running ? 'cold' : 'slim'
+  const mail = useMailOption(s.sid, est?.modes?.stripmail)
   const advice = useMemo(
-    () => advise(s, place, est, item?.text ?? s.last_prompt, !distillBlock && !restriction),
+    () => advise(s, place, est, item?.text ?? s.last_prompt, !distillBlock && !restriction, mail.checked),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [est, place, item?.text, s.sid, s.ctx, s.running, !distillBlock && !restriction],
+    [est, mail.checked, place, item?.text, s.sid, s.ctx, s.running, !distillBlock && !restriction],
   )
   const choice = (m: string): Choice | undefined =>
     m === 'sdistill'
       ? undefined
       : m === 'asis' && quote
         ? { ctx: quote.ctx ?? s.ctx, cost: quote.cost! }
-        : (est?.modes?.[m] ?? (m === 'asis' ? { ctx: s.ctx, cost: s.cost.turn_cold } : undefined))
+        : (est?.modes?.[mail.mode(m)] ?? (m === 'asis' ? { ctx: s.ctx, cost: s.cost.turn_cold } : undefined))
   const unavailable = (m: string) =>
     m === 'sdistill'
       ? restriction || distillBlock
@@ -168,7 +170,7 @@ export function Slim({
   const { write, read } = prices(s)
   const turns = (m: string) => {
     if (!warm || m === 'asis' || !s.ctx) return ''
-    const n = payback(s.ctx, afterOf(m, { ctx: s.ctx, modes: est?.modes }), write, read)
+    const n = payback(s.ctx, afterOf(mail.mode(m), { ctx: s.ctx, modes: est?.modes }), write, read)
     return Number.isFinite(n) ? ' · pays back after about ' + n + ' turns' : ''
   }
   const go = () =>
@@ -184,7 +186,7 @@ export function Slim({
           throw Error('Session changed. Reopen the account choices.')
         const c = choice(mode)!
         const result = await post<{ sid: string; account: string; fork?: string }>('continue-account', {
-          sid, account, target: destination, mode, keep, ticket: est.ticket, trust_ticket: est.workspace?.ticket,
+          sid, account, target: destination, mode: mail.mode(mode), keep, ticket: est.ticket, trust_ticket: est.workspace?.ticket,
           cold_quote: { ctx: c.ctx, cost: c.cost }, ...(stopWork ? { stop_work: true } : {}),
         })
         if (result.account !== destination || !result.sid) throw Error('Could not verify the account change.')
@@ -194,17 +196,18 @@ export function Slim({
         return
       }
       if (item) {
-        await drain(s, mode, keep)
+        await drain(s, mail.mode(mode), keep)
         return
       }
       if (s.running && mode === 'asis') {
         close()
         return
       }
-      await slimNow(s, mode, keep, choice(mode)!, leftover)
+      await slimNow(s, mail.mode(mode), keep, choice(mode)!, leftover)
       close()
     })
   const row = ([m, label, what]: string[]) => {
+    if (m === 'strip' && mail.checked) what = 'drop tool output, thinking and older agent mail'
     const c = choice(m)
     return (
       <label key={m} className={'slimrow ' + (mode === m ? 'on' : '')}>
@@ -290,7 +293,13 @@ export function Slim({
       )}
       {est?.error && <div className="err-row">{est.error}</div>}
       <div className="slimrows">
-        {main.map(row)}
+        {main.map((entry) => (
+          <Fragment key={entry[0]}>
+            {row(entry)}
+            {entry[0] === 'strip' && <MailOption option={est?.modes?.stripmail} {...mail} disabled={busy || !!restriction}
+              onChange={(value) => { mail.onChange(value); pick('strip') }} />}
+          </Fragment>
+        ))}
         <details className="slimmore" open={opened || folded} onToggle={(e) => unfold((e.target as HTMLDetailsElement).open)}>
           <summary>More options…</summary>
           {more.map(row)}
@@ -411,7 +420,8 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
       .then(estimate)
       .catch((e) => estimate({ error: failure(e) }))
   }, [due, s.sid])
-  const advice = useMemo(() => advise(s, 'card', est, s.last_prompt, true), [est, s])
+  const mail = useMailOption(s.sid, est?.modes?.stripmail)
+  const advice = useMemo(() => advise(s, 'card', est, s.last_prompt, true, mail.checked), [est, s, mail.checked])
   useEffect(() => {
     if (advice && !mode) choose(advice.mode)
   }, [advice, mode])
@@ -421,12 +431,12 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
     ['sdistill', 'Smart distill'],
     ['offload', 'Strip + offload'],
   ]
-  const c = est?.modes?.[mode]
+  const c = est?.modes?.[mail.mode(mode)]
   const go = () =>
     perform(s.sid, 'resume:' + s.sid, async () => {
       if (mode === 'sdistill') return openDistill(s)
       if (!c || c.error) throw Error('No estimate for this option yet.')
-      await slimNow(s, mode, 10, c, false)
+      await slimNow(s, mail.mode(mode), 10, c, false)
     })
   const pct = Math.round((s.ctx / s.window) * 100)
   return (
@@ -451,14 +461,16 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
               name={'nudge-' + s.sid}
               value={m}
               checked={mode === m}
-              disabled={busy || (m !== 'sdistill' && (!est?.modes?.[m] || !!est.modes[m].error))}
+              disabled={busy || (m !== 'sdistill' && (!est?.modes?.[mail.mode(m)] || !!est.modes[mail.mode(m)].error))}
               onChange={() => choose(m)}
             />{' '}
             {label}
-            {m !== 'sdistill' && est?.modes?.[m]?.ctx != null && <span className="hint"> → {k(est.modes[m].ctx)}</span>}
+            {m !== 'sdistill' && est?.modes?.[mail.mode(m)]?.ctx != null && <span className="hint"> → {k(est.modes[mail.mode(m)].ctx)}</span>}
           </label>
         ))}
       </div>
+      <MailOption option={est?.modes?.stripmail} {...mail} disabled={busy || blocked}
+        onChange={(value) => { mail.onChange(value); choose('strip') }} />
       <div className="hint">{est?.error || advice?.reason || 'Estimating…'}</div>
       <div className="row">
         <button className="primary" disabled={busy || blocked || !mode || (mode !== 'sdistill' && !c)} onClick={go}>
