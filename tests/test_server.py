@@ -2552,3 +2552,16 @@ class PendingSettingTests(unittest.TestCase):
         server.api_command({"sid": "s1", "cmd": "model", "arg": "claude-opus-5-6"})
         self.assertEqual(self.send.call_args.args[0]["text"], "/model claude-opus-5-6")
         self.assertEqual(server._pending_settings["s1"], {})
+
+
+class ScratchPathTest(unittest.TestCase):
+    def test_scratch_and_dot_scratch_are_disposable(self):
+        home = "/Users/x"
+        roots = (home + "/scratch", home + "/.scratch", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
+        with patch.object(server, "HOME", home), patch.object(server, "SCRATCH_ROOTS", roots):
+            for p in (home + "/scratch/x", home + "/.scratch/hub-test/run",
+                      home + "/github/sess/.scratch/probe", "/tmp/t", "/private/var/folders/z"):
+                self.assertTrue(server.is_scratch_path(p), p)
+            for p in (home + "/github/edeon", home + "/github/sess",
+                      home + "/scratchpad", home + "/github/scratchy/app"):
+                self.assertFalse(server.is_scratch_path(p), p)

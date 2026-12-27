@@ -1227,6 +1227,17 @@ def apply_session_costs(costs, rows, groups, topology, view, live, hist):
     return {cwd: combine_costs(parts) for cwd, parts in by_project.items()}
 
 
+SCRATCH_ROOTS = (os.path.join(HOME, "scratch"), os.path.join(HOME, ".scratch"),
+                 "/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
+
+
+def is_scratch_path(path):
+    """A disposable folder: a scratch root, or any ".scratch" folder inside a project (its tests, builds, probes)."""
+    path = os.path.normpath(path)
+    return (any(path == root or path.startswith(root + os.sep) for root in SCRATCH_ROOTS)
+            or os.sep + ".scratch" + os.sep in path + os.sep)
+
+
 def collect(days, wait_codex=False):
     now = time.time()
     rev = revision()
@@ -1358,13 +1369,12 @@ def collect(days, wait_codex=False):
     project_costs = apply_session_costs(known_costs, rows, groups, topology, view, live_by_sid, hist)
     out = []
     gh = os.path.join(HOME, "github") + os.sep
-    scratch_roots = (os.path.join(HOME, "scratch"), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
     for cwd, rs in projects.items():
         rs.sort(key=lambda r: (not r["running"], -(r["last_prompt_at"] or r["last_activity"] or 0)))
         folder = cwd[len(gh):] if cwd.startswith(gh) else cwd.replace(HOME, "~")
         project = st["projects"].get(cwd, {})
         path = os.path.normpath(cwd)
-        scratch = any(path == root or path.startswith(root + os.sep) for root in scratch_roots)
+        scratch = is_scratch_path(path)
         total = project_costs.get(cwd)
         out.append(dict(cwd=cwd, short=cwd.replace(HOME, "~"), folder=folder, name=project.get("name") or folder,
                         sessions=rs, archived=project.get("archived", scratch), scratch=scratch,
