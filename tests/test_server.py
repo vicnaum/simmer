@@ -2605,6 +2605,6 @@ class ScratchPathTest(unittest.TestCase):
             for p in (home + "/scratch/x", home + "/.scratch/hub-test/run",
                       home + "/github/sess/.scratch/probe", "/tmp/t", "/private/var/folders/z"):
                 self.assertTrue(server.is_scratch_path(p), p)
-            for p in (home + "/github/edeon", home + "/github/sess",
+            for p in (home + "/github/myproject", home + "/github/sess",
                       home + "/scratchpad", home + "/github/scratchy/app"):
                 self.assertFalse(server.is_scratch_path(p), p)
