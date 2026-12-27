@@ -383,8 +383,14 @@ export const Messages = memo(function Messages({
             <div className="error-actions">
               {(() => {
                 // After "Prompt is too long" and a slim, a bare "continue" leaves Claude guessing why its context changed.
-                const slimmed =
-                  /prompt is too long/i.test(r.text || '') && !!session.window && session.ctx < session.window * 0.9
+                const tooLong = /prompt is too long/i.test(r.text || '') && !!session.window
+                const slimmed = tooLong && session.ctx < session.window! * 0.9
+                // Still full: to continue would only bring the same error again.
+                if (tooLong && !slimmed) return <>
+                  <button className="primary" data-tip="Make room first: a smaller copy of this session, then continue in it"
+                    onClick={() => useStore.setState({ slim: session.sid })}>Slim…</button>
+                  <span className="small">There is no room left to continue. After the slim, Continue appears here.</span>
+                </>
                 const text = slimmed
                   ? 'You ran out of context in the middle of the task, so I slimmed this session: older tool output and thinking are gone. Please continue where you left off.'
                   : 'continue'

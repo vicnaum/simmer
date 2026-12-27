@@ -334,7 +334,7 @@ main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   white-space: pre-wrap; max-height: 180px; overflow: auto; }
 .divider { text-align: center; font-size: 11px; color: var(--faint); margin: 16px 0; }
 .err-row { color: var(--bad); font-size: 13px; white-space: pre-wrap; }
-.error-actions { margin-top: 6px; }
+.error-actions { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .think { font-size: 12px; color: var(--faint); cursor: pointer; }
 .peerline { margin: 6px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .peerline .pv { color: var(--mute); }
