@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { isFolded } from './Asks'
 import { change, drain, enqueue, local } from './delivery'
 import { answerOf, compose, current, openCount, prepare, questions, sendAnswers, setStatus, useAsks, type Ask } from './questions'
 import { draft } from './drafts'
@@ -209,4 +210,14 @@ test('reports do not count as questions, replies go along, replacement ignores a
   const next = session({ ...report, ts: 2, at: 2 })
   expect(shown(next).build).toBe('open')
   expect(current(next).ready).toHaveLength(0)
+})
+
+test('the card list is open by default; folding holds until another card comes, on a phone it stays folded', () => {
+  expect(isFolded(undefined, ['decision:a@1'], false)).toBe(false)
+  expect(isFolded(['ask:a@1'], ['ask:a@1'], false)).toBe(true)
+  expect(isFolded(['ask:a@1', 'todo:b@1'], ['todo:b@1'], false)).toBe(true) // one was settled
+  expect(isFolded(['ask:a@1'], ['ask:a@1', 'report:c@2'], false)).toBe(false)
+  expect(isFolded(['ask:a@1'], ['ask:a@3'], false)).toBe(false) // asked again
+  expect(isFolded(undefined, ['ask:a@1'], true)).toBe(true)
+  expect(isFolded(['ask:a@1'], ['ask:a@1', 'todo:b@2'], true)).toBe(true)
 })

@@ -282,7 +282,12 @@ const edge = {
   },
 }
 
-const NARROW = 900 // beside a narrower chat the list lies over it, and starts folded
+const NARROW = 900 // beside a narrower chat the list lies over it
+const PHONE = 540 // there it would hide the whole chat, so it opens only by hand
+const FOLDS = 'sess.cards-folded'
+/** The list is open unless the user folded it, and a card that came after that opens it again. */
+export const isFolded = (folded: string[] | undefined, cards: string[], phone: boolean) =>
+  phone || (!!folded && cards.every((card) => folded.includes(card)))
 export function Questions({ s }: { s: Session }) {
   const list = useQuestions(s)
   const open = list.filter((a) => a.status === 'open')
@@ -290,8 +295,8 @@ export function Questions({ s }: { s: Session }) {
   const settled = list.filter((a) => a.status !== 'open' && !a.tell).sort((a, b) => a.at - b.at)
   const drafts = useAsks((st) => st.drafts[s.key])
   const [narrow, setNarrow] = useState(() => (document.getElementById('main')?.clientWidth || 0) < NARROW)
-  const [shown, setShown] = useState(() => ({ wide: true, narrow: false, ...load('sess.questions', {}) }))
-  const [infoShown, setInfoShown] = useState(false)
+  const [folds, setFolds] = useState(() => load<Record<string, string[]>>(FOLDS, {}))
+  const [opened, setOpened] = useState(false) // by hand, on a phone
   const [past, setPast] = useState(false)
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < NARROW))
@@ -305,16 +310,15 @@ export function Questions({ s }: { s: Session }) {
       if (ask.status === 'answered' || (ask.kind === 'decision' && ask.status === 'done')) prepare(s.key, cardKey(ask))
     }
   }, [s.asks, s.key, drafts])
-  const infoOnly = !!open.length && !untold.length && open.every((a) => a.kind === 'decision' || a.kind === 'report')
-  useEffect(() => {
-    if (!infoOnly) setInfoShown(false)
-  }, [infoOnly])
   if (!open.length && !untold.length) return null
+  const openCards = open.map((a) => `${cardKey(a)}@${a.ts}`)
+  const phone = (document.getElementById('main')?.clientWidth || 0) <= PHONE
   const show = (value: boolean) => {
-    if (infoOnly) return setInfoShown(value)
-    const next = { ...shown, [narrow ? 'narrow' : 'wide']: value }
-    setShown(next)
-    save('sess.questions', next)
+    const { [s.key]: _, ...others } = folds
+    const next = Object.fromEntries([...Object.entries(others).slice(-99), ...(value ? [] : [[s.key, openCards]])])
+    setFolds(next)
+    setOpened(value)
+    save(FOLDS, next)
   }
   const width = load(WIDTH, 0)
   const groups = (['todo', 'ask', 'report', 'decision'] as Kind[]).map((kind) => {
@@ -323,7 +327,7 @@ export function Questions({ s }: { s: Session }) {
     const name = { report: 'Reports', todo: 'To do', ask: 'Questions', decision: 'Decisions' }[kind]
     return { kind, cards, name }
   }).filter(({ cards }) => cards.length)
-  if (!(infoOnly ? infoShown : shown[narrow ? 'narrow' : 'wide']))
+  if (isFolded(folds[s.key], openCards, phone && !opened))
     return (
       <button className={'questions-strip' + (narrow ? ' over' : '')} data-tip="Show cards" onClick={() => show(true)}>
         {groups.map(({ kind, name, cards }) => <span key={kind} style={{ color: `var(--${kind})` }}>{name} {cards.length}</span>)}

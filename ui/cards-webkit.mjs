@@ -76,12 +76,15 @@ try {
           h('div', { className: 'ph' }, 'Distribution'),
           ...rows.map((r) => h(SessionRow, { key: r.key, branch: r.key, waiting: r.status === 'waiting' }))))
       }
-      createRoot(main).render(h('div', { className: 'chat-row' },
+      const root = createRoot(main)
+      const render = (s) => root.render(h('div', { className: 'chat-row' },
         h('div', { className: 'conv', style: { padding: 30 } }, h('div', null,
           h(AskParts, { parts: asks.slice(0, 3), pos: 1 }),
           reports && h('div', { style: { height: 900 } }),
           reports && h(AskParts, { parts: [report], pos: 1, sid: s.sid }))),
         h(Questions, { s })))
+      render(s)
+      window.addCard = (away) => render(away ? s : { ...s, asks: [...asks, { ...card('report', 'The import is through.'), id: 'import', ts: 3, at: 3, state: 'finished' }] })
     }, reports)
     const panel = page.locator('.questions')
     const button = (name) => panel.getByRole('button', { name, exact: true })
@@ -136,7 +139,14 @@ try {
     await page.locator('.decision-summary').click()
     await page.locator('.conv .decision').getByText('Instead of CSV').waitFor()
     await button('Fold').click()
+    await page.locator('.questions-strip').waitFor()
+    await page.evaluate(() => window.addCard())
+    await panel.getByText('The import is through.').waitFor() // a new card opens a folded list
+    await page.evaluate(() => window.addCard(true)) // that one settled: folded again, as the user left it
     await page.locator('.questions-strip').click()
+    await page.setViewportSize({ width: 800, height: 860 })
+    await page.locator('.questions.over').waitFor() // beside a narrow chat it is open too
+    await page.setViewportSize({ width: 1100, height: 860 })
     await button('Challenge…').click()
     await panel.getByLabel('Your challenge').fill('Keep CSV.')
     if (theme === 'light') await button('Done!').click()
@@ -164,7 +174,6 @@ try {
     } else {
       await panel.locator('.todo').getByText('Hide').click()
       await button('Done').click()
-      await page.locator('.questions-strip').click()
       await button('All seen').click()
       await panel.waitFor({ state: 'hidden' })
       assert.equal(sent.length, 2)
