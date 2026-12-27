@@ -103,3 +103,34 @@ class ListRebuildTest(unittest.TestCase):
             for delta in (0, 3601, 1):
                 with patch.object(time, "time", return_value=now + delta):
                     self.assertEqual(bool(self.rows()[self.sid]["warm_until"]), delta < 3600)
+
+    def test_stats_are_local_to_one_pass(self):
+        real_stat = os.stat
+        seen = []
+
+        def track(path, *args, **kwargs):
+            if str(path) == str(self.path):
+                seen.append(path)
+            return real_stat(path, *args, **kwargs)
+
+        self.rows()
+        with patch.object(server.os, "stat", track):
+            self.rows(False)
+        self.assertEqual(len(seen), 2)  # discovery in the CLI store, then the web collector
+        first = server.stat_key(self.path)
+        with self.path.open("a") as stream:
+            stream.write('{"type":"custom-title","customTitle":"Edited"}\n')
+        self.assertNotEqual(server.stat_key(self.path), first)
+        self.rows()
+
+    def test_switching_lookback_preserves_reuse(self):
+        self.live.clear()
+        when = time.time() - 3 * 86400
+        os.utime(self.path, (when, when))
+        self.enterContext(patch.object(server, "history", return_value={
+            self.sid: dict(last=when, first=when, n=1, text="x", first_text="x")}))
+        self.assertIn(self.sid, self.rows())
+        with patch.object(server, "make_row", wraps=server.make_row) as make:
+            self.assertEqual(server.collect(1)["totals"]["sessions"], 0)
+            self.assertIn(self.sid, self.rows(False))
+            self.assertEqual(make.call_count, 0)

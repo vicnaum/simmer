@@ -15,6 +15,7 @@ import logging
 from collections import defaultdict, OrderedDict
 from contextlib import contextmanager, nullcontext
 import ctypes
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
@@ -393,9 +394,23 @@ _hist_cache = {"key": None, "rows": None}
 _live_cache = {"at": 0, "rows": []}
 
 
+_list_stats = ContextVar("list_stats", default=None)
+
+
+def _file_stat(path):
+    # A collection reads the same transcript for titles, history and agent
+    # registrations. Share its stat only within this pass, never across threads.
+    stats = _list_stats.get()
+    if stats is None:
+        return os.stat(path)
+    if path not in stats:
+        stats[path] = os.stat(path)
+    return stats[path]
+
+
 def stat_key(path):
     try:
-        s = os.stat(path)
+        s = _file_stat(path)
         return s.st_mtime_ns, s.st_size
     except OSError:
         return None
@@ -716,7 +731,7 @@ def historical_registrations(paths, *, wait=False):
     for sid, path in paths.items():
         path = os.fspath(path)
         try:
-            signature = registration_signature(os.stat(path))
+            signature = registration_signature(_file_stat(path))
         except OSError:
             continue
         key = sid, path
@@ -1274,7 +1289,7 @@ def is_scratch_path(path):
 def file_mark(path):
     if path:
         try:
-            st = os.stat(path)
+            st = _file_stat(path)
             return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
         except OSError:
             pass
@@ -1316,7 +1331,11 @@ def collect(days, wait_codex=False, *, verify=False):
     """verify is for isolated replays with fixed inputs, never the live request path."""
     now = time.time()
     rev = revision()
-    result = _collect(days, wait_codex, now, rev, _list_cache)
+    token = _list_stats.set({})
+    try:
+        result = _collect(days, wait_codex, now, rev, _list_cache)
+    finally:
+        _list_stats.reset(token)
     if verify:
         reference = RowCache()
         reference.check_at = 0
@@ -1370,6 +1389,7 @@ def _collect(days, wait_codex, now, rev, cache):
     for sid in facts:
         lineages[roots.get(sid, sid)].append(sid)
     return_mark = file_mark(RETURNER.path)
+    shared = claude_profiles.shared(claude_profiles.configured())
     for bid, members in groups.items():
         members = [sid for sid in members if not launched_by_sess.get(sid, {}).get("distiller")]
         if not members:
@@ -1408,7 +1428,7 @@ def _collect(days, wait_codex, now, rev, cache):
         titles = title_heads(view, cur, heads, None if cache.check else lineages[lid])
         recs = live_by_sid.get(cur, [])
         rec = recs[0] if recs else {}
-        account = row_account(cur, rec, paths[cur])
+        account = row_account(cur, rec, paths[cur], shared)
         # Include ordered heads (title tie breaks) and every member (agent-only
         # and prompt history). Compare the actual clock predicates, not a TTL.
         marks = tuple((sid, path, file_mark(path)) for sid, path in paths.items())
@@ -1434,8 +1454,9 @@ def _collect(days, wait_codex, now, rev, cache):
         warnings.append(f"Couldn't read the questions to you: {e!r}")
     kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
     rows.extend(codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths, cache=cache))
-    cache.rows = {r["key"]: cache.rows[r["key"]] for r in rows if r["key"] in cache.rows}
     if cache.check:
+        # Keep rows outside a shorter lookback until the next safety rebuild.
+        cache.rows = {r["key"]: cache.rows[r["key"]] for r in rows if r["key"] in cache.rows}
         cache.check_at = time.monotonic() + 180
     registrations = historical_registrations({r["sid"]: agent_paths[r["sid"]] for r in rows
                                                if not r["agent"] and r["sid"] in agent_paths}, wait=wait_codex)
@@ -1570,12 +1591,13 @@ def lineage_twins(live_by_sid, roots, names):
     return out
 
 
-def row_account(cur, rec, path):
+def row_account(cur, rec, path, shared=None):
     account = rec.get("account") or claude_profiles.saved(cur)
     if account:
         return account
-    profiles = claude_profiles.configured()
-    return "a" if claude_profiles.shared(profiles) else session_profile(cur, path).id
+    if shared is None:
+        shared = claude_profiles.shared(claude_profiles.configured())
+    return "a" if shared else session_profile(cur, path).id
 
 
 def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, names, ka_lines, holds, now,
