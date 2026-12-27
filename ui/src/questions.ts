@@ -101,7 +101,7 @@ export function compose(answers: { ask: AskText; answer: Answer }[], notneeded: 
   return [
     ...answers.map(({ ask, answer }) => {
       const ref = `"${title(ask.question.split('\n')[0])}" (${ask.id})`
-      const comment = answer.pick === 'Not needed' ? '' : answer.text?.trim()
+      const comment = answer.text?.trim()
       if (ask.kind === 'todo') return `${answer.pick || 'Done'}: ${ref}${comment ? ': ' + comment : ''}`
       if (ask.kind === 'decision') return `Challenged your decision ${ref}: ${comment}`
       const pick = answer.pick && answer.pick + (/[.!?]$/.test(answer.pick) ? '' : '.')

@@ -48,9 +48,26 @@ The question in one or two plain sentences, understandable on its own.
 - When a question is settled or no longer matters, and the user did not answer on its card, write <ask id="short-kebab-id" done/>.
 - Only for the user: never in messages to other agents, and not for rhetorical questions or offers you don't need answered.
 
-- <decision id="short-kebab-id">What you settled, instead of what, and why.</decision> Workers too. Usually 0 to 2 per task. Only choices that matter weeks later or others build on (architecture, format, library, tool, data structure, a discarded approach and why, rules for agents). Skip small steps, names, work order and the user's own decisions. Keep going without an answer. If challenged, stop building on it until settled.
-- <todo id="short-kebab-id">One action only the user can take, exact steps and what you do meanwhile.</todo> Examples include logging in, registering, pressing a device button, restarting a machine or paying. Do everything you can yourself. When you see it is done, write <todo id="short-kebab-id" done/>.
-Never put a question in either kind or repeat the same thing in two blocks."""
+When you settle something yourself that will still matter in some weeks or that others build on, mark it in the message where you settle it:
+
+<decision id="short-kebab-id">
+What you chose, in one sentence.
+- Instead of: what you did not take
+- Because: the reason
+</decision>
+
+- Only architecture, formats, libraries, tools, data structures, a dropped approach, rules for other agents. Not small steps, names, the order of work or what the user decided himself. Usually 0 to 2 per task; workers write them too.
+- Go on without waiting. If the user challenges it, stop building on it until the two of you settled it.
+
+When only the user can do something (log in, register, press a button on a device, restart a machine, pay):
+
+<todo id="short-kebab-id">
+The one thing to do, and what you do meanwhile.
+- The exact steps
+</todo>
+
+- Do everything yourself that you can. When you see it is done, write <todo id="short-kebab-id" done/>.
+- Never a question in a decision or a todo, and never the same thing in two blocks."""
 
 
 def holders(sid):

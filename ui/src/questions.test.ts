@@ -194,6 +194,6 @@ test('one id across kinds, a todo click sends only that action and leaves the ot
   expect(local('sid')[0].text).toBe('Done: "Sign in." (db): Ready.')
   expect(questions(s, {}, useStore.getState().local).map((a) => a.status)).toEqual(['open', 'answered', 'open'])
   expect(current(s).ready).toHaveLength(2)
-  expect(compose([{ ask: todo, answer: { pick: 'Not needed', text: 'Draft' } }], [])).toBe('Not needed: "Sign in." (db)')
+  expect(compose([{ ask: todo, answer: { pick: 'Not needed', text: 'Draft' } }], [])).toBe('Not needed: "Sign in." (db): Draft')
   expect(compose([{ ask: todo, answer: { pick: "Won't do", text: 'Later' } }], [])).toBe(`Won't do: "Sign in." (db): Later`)
 })

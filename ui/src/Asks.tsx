@@ -103,7 +103,7 @@ function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) 
       <Reply s={s} ask={ask} send={() => send('Done')} />
       <div className="ask-actions" data-tip={terminal ? 'Move this session to the background to reply here' : undefined}>
         <button className="todo-done" disabled={terminal || busy} onClick={() => send('Done')}>{text?.trim() ? 'Done, with comment' : 'Done!'}</button>
-        <button disabled={terminal || busy} onClick={() => send('Not needed')} data-tip="Tell the agent without the comment">Not needed</button>
+        <button disabled={terminal || busy} onClick={() => send('Not needed')} data-tip="Tell the agent, with your comment if you wrote one">Not needed</button>
         <button disabled={terminal || busy} onClick={() => send("Won't do")}>Don't want to</button>
         {hide}{go}
       </div>
