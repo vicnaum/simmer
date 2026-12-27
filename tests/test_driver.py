@@ -353,6 +353,10 @@ class InputBoxTextTests(unittest.TestCase):
                          self.box("why your session clo", "sed? it was")):
             self.assertEqual(self.take(composer, known=[message], others=True), [])
 
+    def test_blank_space_is_nobodys_draft(self):
+        for composer in (self.box(""), self.box("  "), self.box("", "")):
+            self.assertEqual(self.take(composer, known=["hello"], others=True), [])
+
     def test_unknown_text_is_kept_when_nobody_is_attached(self):
         self.assertEqual(self.take(self.box("buy milk", "call Igor"), known=["hello"]), ["buy milk\ncall Igor"])
 

@@ -549,11 +549,10 @@ def _shortened(shown, text):
 
 
 def _is_ours(composer, known):
-    """Leftover attachment marks, or (the start of) a message sess sent."""
-    text = composer.text()
-    plain = _comparable(text)
+    """Blank space, leftover attachment marks, or (the start of) a message sess sent: nobody's draft."""
+    plain = _comparable(composer.text())
     if not plain:
-        return bool(text.strip())
+        return True
     return len(plain) >= 4 and any(_comparable(k).startswith(plain) or _shortened(composer, k) for k in known if k)
 
 

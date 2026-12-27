@@ -140,6 +140,8 @@ BOX_SAVED = os.path.join(actions.SESS, "box-saved.json")
 
 def set_aside(sid, text):
     """Keep a draft that was sitting in Claude's input box before sess cleared it."""
+    if not text.strip():
+        return
     with actions.edit_json(BOX_SAVED, {}) as d:
         d.setdefault(sid, []).append({"text": text, "at": time.time()})
         d[sid] = d[sid][-5:]
@@ -149,7 +151,10 @@ def box_saved():
     try:
         with open(BOX_SAVED) as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        kept = {sid: [x for x in rows if (x.get("text") or "").strip()] for sid, rows in data.items()}
+        return {sid: rows for sid, rows in kept.items() if rows}
     except (FileNotFoundError, ValueError):
         return {}
 
