@@ -1,4 +1,4 @@
-import { MailOption, useMailOption } from './MailOption'
+import { StripOptions, stripMode, useStripOptions, withStrip } from './StripOptions'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { Slim, keepNumber, nudgeDue } from './Slim'
@@ -64,19 +64,20 @@ test('Continue with a turn running lists it and offers Stop it and continue', ()
   expect(html).not.toContain('Wait until the session is idle')
 })
 
-test('mail option hides without mail and selects the quoted mode above a third', () => {
-  function Example({ count, mail }: { count: number; mail: number }) {
-    const option = { count, mail, ctx: 5000 }
-    const props = useMailOption('fixture', option)
-    return <><MailOption option={option} {...props} />{props.mode('strip')}</>
+test('Strip removes everything but the words unless a tick is taken off', () => {
+  const groups = { mail: { count: 5, tokens: 3000 }, calls: { count: 9, tokens: 2000 }, hooks: { count: 0, tokens: 0 }, notices: { count: 2, tokens: 10 } }
+  function Example({ agent, old }: { agent?: boolean; old?: boolean }) {
+    const o = useStripOptions('fixture', { modes: { strip: { ctx: 10000, cost: 1 } }, groups: old ? undefined : groups }, agent)
+    return <><StripOptions {...o} />{o.mode('strip')}|{o.mode('trim')}|{o.modes?.[o.name]?.ctx}</>
   }
-  expect(renderToStaticMarkup(<Example count={0} mail={0} />)).toBe('strip')
-  const html = renderToStaticMarkup(<Example count={5} mail={.4} />)
-  expect(html).toContain('Also remove agent mail')
-  expect(html).toContain('5 mails, 40%')
-  expect(html).toContain('checked')
-  expect(html).toContain('stripmail')
-  expect(renderToStaticMarkup(<Example count={5} mail={.3} />)).not.toContain('checked')
+  const html = renderToStaticMarkup(<Example />)
+  expect(html).toContain('strip+mail+calls+hooks+notices+files|trim|4990')
+  expect(html).toContain('Agent chat')
+  expect(html).not.toContain('Hook output')
+  expect(renderToStaticMarkup(<Example agent />)).toContain('strip+calls+hooks+notices+files|trim|7990')
+  expect(renderToStaticMarkup(<Example old />)).toBe('strip|trim|10000')
+  expect(stripMode(['mail', 'calls', 'hooks', 'notices', 'files'], groups)).toBe('strip')
+  expect(withStrip({ strip: { ctx: 10000, cost: 1 } }, groups, 'strip+calls')!['strip+calls']).toMatchObject({ ctx: 8000, cost: 0.8 })
 })
 
 test('the box for untouched messages: empty means the usual 10, 0 slims everything', () => {

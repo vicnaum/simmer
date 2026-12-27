@@ -1924,7 +1924,7 @@ def send_claude(body, sid, iid, phase, *, command_only=False, session_only=False
     api = skills_api.require()
     source_sid = sid
     mode, keep = body.get("slim"), body.get("keep", 0)
-    if mode is not None and (mode not in slim.MODES or not slim.keep_ok(keep)):
+    if mode is not None and (not slim.mode_ok(mode) or not slim.keep_ok(keep)):
         raise ValueError("choose a slim mode and keep between 0 and 200 messages")
     path = transcript_of(sid)          # None for a fresh session that hasn't been sent anything yet
     rec = driver.registry_record(sid)
@@ -3768,7 +3768,7 @@ def api_distill(body):
 
 def slim_options(mode):
     """Use the last session list, including agents whose registration has gone away."""
-    if mode not in ("stripmail", "trim"):
+    if mode not in ("stripmail", "trim") and "mail" not in (slim.extras(mode) or ()):
         return {}
     agents = {}
     for project in (_snapshot.get("result") or {}).get("projects", []):
@@ -3829,7 +3829,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
     """stop_work: the user saw that background work still runs after the last turn, and chose to end it.
     untouched: leave the last `keep` messages as they are (not for the slims of agents and the automatic one)."""
     api = skills_api.require()
-    if mode not in slim.MODES or not slim.keep_ok(keep):
+    if not slim.mode_ok(mode) or not slim.keep_ok(keep):
         raise ValueError("choose a slim mode and keep between 0 and 200 messages")
     path = transcript_of(sid)
     if not path:
@@ -3889,7 +3889,8 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
         fork = slim_into_fork(sid, mode, keep, untouched=untouched)
         if phase:
             phase("waking")
-        r = resume_fork(fork, transcript_of(fork), f, name=title, cwd=cwd)
+        # Asked of the original: the copy may no longer have the record of the switch to a weaker model.
+        r = resume_fork(fork, transcript_of(fork), {**f, "model": wake_model(h, f, path)}, name=title, cwd=cwd)
         return {**r, "fork": r["sid"]}
     except (OSError, RuntimeError, ValueError, driver.DriverError, subprocess.SubprocessError) as e:
         if fork:
@@ -3957,7 +3958,7 @@ def api_agent_slim(body):
     mode, keep = body.get("mode") or "strip", body.get("keep", 10)
     if mode == "trim":
         raise ValueError("trim costs several dollars: only the user starts it, in Simmer")
-    if mode not in slim.MODES or not slim.keep_ok(keep):
+    if not slim.mode_ok(mode) or not slim.keep_ok(keep):
         raise ValueError(f"choose a mode ({', '.join(slim.MODES)}) and keep between 0 and 200 messages")
     by = " ".join(str(body.get("by") or "").split())
     if not SLIM_BY.fullmatch(by):
@@ -4120,12 +4121,17 @@ AUTO_SLIM_MIN_CUT = 0.10   # an automatic slim must free at least this much, or 
 
 
 def auto_slim_mode(path, ctx, model, window):
-    """Strip, or Strip + offload when this lineage was stripped before and a strip would free under 25% (R1).
+    """Strip, or Strip without the emptied tool calls, hooks and notices when this lineage was stripped before and a
+    strip would free under 25% (R1). Never what only the user starts: offload, summaries, readers.
     None when no mode would bring the session under 90% of its window and free 10%: each slim makes a new
     session, so a slim that leaves it at 90% would be queued again for the copy, a cold write every time."""
     try:
         pin, _ = skills_api.require().prices(model)
-        modes = slim.estimate(path, ctx, AUTO_SLIM_KEEP, pin, untouched=False, **slim_options("stripmail"))["modes"]
+        estimate = slim.estimate(path, ctx, AUTO_SLIM_KEEP, pin, untouched=False, **slim_options("stripmail"))
+        modes, groups = dict(estimate["modes"]), estimate.get("groups")
+        if groups and "ctx" in (modes.get("strip") or {}):
+            freed = sum((groups.get(name) or {}).get("tokens", 0) for name in slim.extras(slim.AGENT_STRIP))
+            modes[slim.AGENT_STRIP] = {"ctx": max(modes["strip"]["ctx"] - freed, 0)}
     except Exception as error:
         print(f"auto slim: no estimate for {Path(path).stem[:8]}: {error!r}", flush=True)
         return None
@@ -4141,7 +4147,7 @@ def auto_slim_mode(path, ctx, model, window):
     strip_mode = "stripmail" if after("stripmail") is not None and modes["stripmail"]["mail"] > 1 / 3 else "strip"
     strip = after(strip_mode)
     repeat_weak = strip is not None and ctx and 1 - strip / ctx < REPEAT_STRIP_CUT and slim.slims_before(path)
-    for mode in (("offload", strip_mode) if repeat_weak else (strip_mode, "offload")):
+    for mode in ((slim.AGENT_STRIP, strip_mode) if repeat_weak else (strip_mode, slim.AGENT_STRIP)):
         if enough(mode):
             return mode
     return None
@@ -4285,16 +4291,18 @@ def api_resume(body):
     if not path:
         raise ValueError("no transcript for that session")
     mode, choice = body.get("slim"), resume_cost_choice(body)
-    if mode is not None and mode != "asis" and mode not in slim.MODES:
+    if mode is not None and mode != "asis" and not slim.mode_ok(mode):
         raise ValueError("choose a resume mode")
     if not slim.keep_ok(body.get("keep") or 0):
         raise ValueError("keep between 0 and 200 messages")
     source = sid
     forked = None
-    if mode in slim.MODES:
+    if slim.mode_ok(mode):
         forked = slim_into_fork(sid, mode, body.get("keep"))
         sid, path = forked, transcript_of(forked)
     facts = scan(path, 0)
+    if forked:      # the copy may no longer have the record of the switch to a weaker model
+        facts = {**facts, "model": wake_model({}, facts, transcript_of(source))}
     r = (resume_fork if forked else resume_claude)(sid, path, facts, name=body.get("name"))
     if mode is not None:
         acknowledge_resume(source, r, choice, facts)
@@ -4388,7 +4396,7 @@ def open_fork(source, fork, *, task, name, cwd, start, model=None):
 def api_fork(body):
     """Fork a session, closed or running, into a new session for another task. The source is never touched."""
     sid, mode, keep = body.get("sid", ""), body.get("mode"), body.get("keep", 0)
-    if mode not in FORK_MODES or not slim.keep_ok(keep):
+    if not (mode in FORK_MODES or slim.extras(mode)) or not slim.keep_ok(keep):
         raise ValueError("choose how much to take along, and keep between 0 and 200 messages")
     if not re.fullmatch(r"[0-9a-f-]{36}", sid):
         raise ValueError("only Claude sessions can be forked")
@@ -5802,7 +5810,7 @@ def continue_context(body, *, menu=False):
 def api_continue_account(body):
     sid, account, keep = body.get("sid"), body.get("account"), body.get("keep", 0)
     mode = body.get("mode")
-    if not slim.keep_ok(keep) or mode not in (None, "asis", *slim.MODES):
+    if not slim.keep_ok(keep) or not (mode in (None, "asis") or slim.mode_ok(mode)):
         raise ValueError("Choose a Slim option and keep between 0 and 200 messages.")
     stop_work = body.get("stop_work") is True
     target, source, path, target_job, rec, facts, head, cwd, folder = continue_context(body)

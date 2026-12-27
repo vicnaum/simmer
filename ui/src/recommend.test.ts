@@ -23,11 +23,11 @@ test('payback matches the arithmetic in the doc', () => {
   expect(payback(900_000, 900_000, 8e-6, 0.2e-6)).toBe(Infinity)
 })
 
-test('R1: a repeat strip that frees under 25% leads with Smart distill, else Strip + offload', () => {
+test('R1: a repeat strip that frees under 25% leads with Smart distill, never with an advanced option', () => {
   const weak = { asis: { ctx: 900_000 }, strip: { ctx: 760_000 }, offload: { ctx: 300_000 } }
   expect(recommend(base({ slims: 1, modes: weak })).mode).toBe('sdistill')
   expect(recommend(base({ slims: 1, modes: weak })).reason).toContain('16%')
-  expect(recommend(base({ slims: 1, modes: weak, distill: false })).mode).toBe('offload')
+  expect(recommend(base({ slims: 1, modes: weak, distill: false })).mode).toBe('strip')
   expect(recommend(base({ slims: 0, modes: weak })).mode).toBe('strip') // a first strip: Strip
   expect(recommend(base({ slims: 3 })).mode).toBe('strip') // a repeat strip that still frees 50%
 })
@@ -80,32 +80,19 @@ test('the goal box starts with the default instruction and ends in "Next goal: "
   expect(DISTILL_INSTRUCTION).not.toMatch(/[\u2013\u2014]/)
 })
 
-test('mail over a third changes weak strip, cold savings and manual overrides', () => {
-  const modes = { strip: { ctx: 850000 }, stripmail: { ctx: 400000, mail: .4, count: 5 } }
-  const f = base({ modes, slims: 1 })
-  expect(recommend(f).mode).toBe('strip')
-  expect(recommend(f, false).mode).toBe('sdistill')
-  expect(recommend({ ...f, place: 'cold' }).mode).toBe('strip')
-  modes.stripmail.mail = 1 / 3
+test('the ticks under Strip decide what it is worth', () => {
+  const name = 'strip+mail+calls+files'
+  const f = base({ slims: 1, modes: { strip: { ctx: 850_000 }, [name]: { ctx: 400_000 } } })
   expect(recommend(f).mode).toBe('sdistill')
-  expect(recommend(f, true).mode).toBe('strip')
+  expect(recommend(f, name).mode).toBe('strip')
+  expect(recommend({ ...f, place: 'cold' }, name).mode).toBe('strip')
 })
 
-test('a weak repeat strip leads to Trim dialogue when it can run, else to Smart distill', () => {
-  const facts = {
-    place: 'card' as const, ctx: 900_000, window: 1_000_000, slims: 2, warm: false, write: 0, read: 0, distill: true,
-    modes: { strip: { ctx: 800_000 }, trim: { ctx: 300_000 } } as Record<string, { ctx?: number; error?: string }>,
-  }
-  expect(recommend(facts).mode).toBe('trim')
-  facts.modes.trim = { error: 'nothing to trim' }
-  expect(recommend(facts).mode).toBe('sdistill')
-})
-
-test('the readers of Trim count against what it saves on a cold wake', () => {
-  const facts = {
-    place: 'cold' as const, ctx: 500_000, window: 1_000_000, slims: 1, warm: false, write: 8 / 1e6, read: 0, distill: true,
-    modes: { strip: { ctx: 450_000 }, trim: { ctx: 200_000, extra: 1 } },
-  }
-  expect(recommend(facts)).toMatchObject({ mode: 'trim', reason: expect.stringContaining('$1.40') })
-  expect(recommend({ ...facts, modes: { ...facts.modes, trim: { ctx: 200_000, extra: 2 } } }).mode).toBe('asis')
+test('Trim, offload, summaries and shortened results are never preselected', () => {
+  const modes = { strip: { ctx: 880_000 }, trim: { ctx: 100_000 }, offload: { ctx: 90_000 }, distill: { ctx: 90_000 }, smart: { ctx: 90_000 } }
+  for (const place of ['slim', 'cold', 'continue', 'card'] as const)
+    for (const distill of [true, false])
+      for (const slims of [0, 1, 3])
+        for (const all of [modes, { ...modes, strip: { error: 'no' } }])
+          expect(['asis', 'strip', 'sdistill']).toContain(recommend(base({ place, distill, slims, modes: all, message: 'see you tomorrow' })).mode)
 })

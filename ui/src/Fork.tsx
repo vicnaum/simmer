@@ -1,4 +1,4 @@
-import { MailOption, useMailOption } from './MailOption'
+import { StripOptions, useStripOptions, type Groups } from './StripOptions'
 import { Fragment, useEffect, useState } from 'react'
 import { useStore } from './store'
 import { KEEP } from './recommend'
@@ -9,6 +9,7 @@ import { k, usd } from './format'
 import type { Session } from './types'
 
 type Estimate = {
+  groups?: Groups
   ctx: number
   modes?: Record<string, { mail?: number; count?: number; ctx: number; cost: number; error?: string }>
   error?: string
@@ -42,7 +43,7 @@ export function ForkForTask({ s }: { s: Session }) {
       .then((q) => price(q.choices?.fresh?.cost))
       .catch(() => price(undefined))
   }, [s.sid, s.ctx])
-  const mail = useMailOption(s.sid, estimate?.modes?.stripmail)
+  const strip = useStripOptions(s.sid, estimate)
   const size = (m: string) =>
     m === 'asis'
       ? k(estimate?.ctx ?? s.ctx)
@@ -52,8 +53,8 @@ export function ForkForTask({ s }: { s: Session }) {
           : smart < 0.001
             ? 'reading < 0.1¢'
             : 'reading ≈' + usd(smart, s.account)
-        : estimate?.modes?.[m]
-          ? k(estimate.modes[m].ctx)
+        : strip.modes?.[m]
+          ? k(strip.modes[m].ctx)
           : estimate
             ? '-'
             : 'Estimating…'
@@ -64,7 +65,7 @@ export function ForkForTask({ s }: { s: Session }) {
     try {
       const r = await post<{ fork?: string }>('fork', {
         sid: s.sid,
-        mode: mail.mode(mode),
+        mode: strip.mode(mode),
         task,
         name: name.trim(),
         cwd: cwd.trim(),
@@ -140,12 +141,11 @@ export function ForkForTask({ s }: { s: Session }) {
               <span className="sl">
                 {label}
                 <br />
-                <span className="hint">{value === 'strip' && mail.checked ? 'without old tool output, thinking and older agent mail' : what}</span>
+                <span className="hint">{value === 'strip' && strip.groups ? 'your messages and the agent\'s text, without tool output and thinking' : what}</span>
               </span>
-              <span className="sp">{size(mail.mode(value))}</span>
+              <span className="sp">{size(strip.mode(value))}</span>
             </label>
-            {value === 'strip' && <MailOption option={estimate?.modes?.stripmail} {...mail}
-              onChange={(value) => { mail.onChange(value); pick('strip') }} />}
+            {value === 'strip' && <StripOptions {...strip} disabled={busy} onPick={() => pick('strip')} />}
           </Fragment>
         ))}
       </fieldset>

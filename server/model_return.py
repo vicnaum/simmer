@@ -183,6 +183,13 @@ def chosen_since(path, at):
 def users_model(path):
     """The model to wake a session on when its last answer came from the one the safeguards chose: the user's.
     None if the last switch is over or the user picked another model since."""
+    try:
+        return _users_model(path)
+    except OSError:     # waking a session never fails over this
+        return None
+
+
+def _users_model(path):
     with open(path, "rb") as f:
         try:
             data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)

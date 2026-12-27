@@ -1,4 +1,4 @@
-import { MailOption, useMailOption } from './MailOption'
+import { StripOptions, useStripOptions, type Groups } from './StripOptions'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore, save, load, needs } from './store'
 import { getSlimEstimate } from './stream'
@@ -31,13 +31,13 @@ const more = [
 ]
 const modes = [...main, ...more]
 type Choice = { mail?: number; count?: number; ctx: number; cost: number; extra?: number; error?: string; results?: number }
-type Estimate = { pending?: boolean; ticket?: string; workspace?: { cwd: string; ticket: string }; reuse?: boolean; copy?: boolean; modes?: Record<string, Choice>; prompts?: number; kept?: number; slims?: number; error?: string }
+type Estimate = { groups?: Groups; pending?: boolean; ticket?: string; workspace?: { cwd: string; ticket: string }; reuse?: boolean; copy?: boolean; modes?: Record<string, Choice>; prompts?: number; kept?: number; slims?: number; error?: string }
 export function availableMode(mode: string, preview: Estimate) {
   const valid = (name: string) => {
     const option = preview.modes?.[name]
     return option && !option.error && !(name === 'smart' && option.results === 0)
   }
-  return valid(mode) ? mode : modes.find(([name]) => valid(name))?.[0] ?? mode
+  return valid(mode) ? mode : main.find(([name]) => name !== 'trim' && valid(name))?.[0] ?? mode
 }
 export function mergePreview(quick: Estimate | undefined, full: Estimate): Estimate {
   const asis = quick?.modes?.asis
@@ -47,12 +47,12 @@ export function mergePreview(quick: Estimate | undefined, full: Estimate): Estim
 function prices(s: Session) {
   return { write: s.ctx > 0 ? s.cost.turn_cold / s.ctx : 0, read: (s.cost.cache_read_per_million || 0) / 1e6 }
 }
-export function advise(s: Session, place: Place, est: Estimate | undefined, message: string, distill: boolean, mail?: boolean) {
+export function advise(s: Session, place: Place, est: Estimate | undefined, message: string, distill: boolean, strip?: string) {
   if (!est?.modes || est.pending) return undefined
   return recommend({
     place, ctx: s.ctx, window: s.window, slims: est.slims ?? 0, modes: est.modes,
     warm: s.running && s.warm_until > now(), message, distill, ...prices(s),
-  }, mail)
+  }, strip)
 }
 /** Open the Smart distill setup with the default instruction; a message that was waiting becomes the goal. */
 export async function openDistill(s: Session, item?: Item) {
@@ -153,18 +153,18 @@ export function Slim({
         ? 'A Smart distill is already open'
         : ''
   const place: Place = destination ? 'continue' : item || !s.running ? 'cold' : 'slim'
-  const mail = useMailOption(s.sid, est?.modes?.stripmail)
+  const strip = useStripOptions(s.sid, est, s.role === 'worker' || !!s.agent_only)
   const advice = useMemo(
-    () => advise(s, place, est, item?.text ?? s.last_prompt, !distillBlock && !restriction, mail.checked),
+    () => advise(s, place, est && { ...est, modes: strip.modes }, item?.text ?? s.last_prompt, !distillBlock && !restriction, strip.name),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [est, mail.checked, place, item?.text, s.sid, s.ctx, s.running, !distillBlock && !restriction],
+    [est, strip.name, place, item?.text, s.sid, s.ctx, s.running, !distillBlock && !restriction],
   )
   const choice = (m: string): Choice | undefined =>
     m === 'sdistill'
       ? undefined
       : m === 'asis' && quote
         ? { ctx: quote.ctx ?? s.ctx, cost: quote.cost! }
-        : (est?.modes?.[mail.mode(m)] ?? (m === 'asis' ? { ctx: s.ctx, cost: s.cost.turn_cold } : undefined))
+        : (strip.modes?.[strip.mode(m)] ?? (m === 'asis' ? { ctx: s.ctx, cost: s.cost.turn_cold } : undefined))
   const unavailable = (m: string) =>
     m === 'sdistill'
       ? restriction || distillBlock
@@ -181,7 +181,7 @@ export function Slim({
   const { write, read } = prices(s)
   const turns = (m: string) => {
     if (!warm || m === 'asis' || !s.ctx) return ''
-    const n = payback(s.ctx, afterOf(mail.mode(m), { ctx: s.ctx, modes: est?.modes }), write, read)
+    const n = payback(s.ctx, afterOf(strip.mode(m), { ctx: s.ctx, modes: strip.modes }), write, read)
     return Number.isFinite(n) ? ' · pays back after about ' + n + ' turns' : ''
   }
   const go = () =>
@@ -197,7 +197,7 @@ export function Slim({
           throw Error('Session changed. Reopen the account choices.')
         const c = choice(mode)!
         const result = await post<{ sid: string; account: string; fork?: string }>('continue-account', {
-          sid, account, target: destination, mode: mail.mode(mode), keep, ticket: est.ticket, trust_ticket: est.workspace?.ticket,
+          sid, account, target: destination, mode: strip.mode(mode), keep, ticket: est.ticket, trust_ticket: est.workspace?.ticket,
           cold_quote: { ctx: c.ctx, cost: c.cost }, ...(stopWork ? { stop_work: true } : {}),
         })
         if (result.account !== destination || !result.sid) throw Error('Could not verify the account change.')
@@ -207,18 +207,18 @@ export function Slim({
         return
       }
       if (item) {
-        await drain(s, mail.mode(mode), keep)
+        await drain(s, strip.mode(mode), keep)
         return
       }
       if (s.running && mode === 'asis') {
         close()
         return
       }
-      await slimNow(s, mail.mode(mode), keep, choice(mode)!, leftover)
+      await slimNow(s, strip.mode(mode), keep, choice(mode)!, leftover)
       close()
     })
   const row = ([m, label, what]: string[]) => {
-    if (m === 'strip' && mail.checked) what = 'drop tool output, thinking and older agent mail'
+    if (m === 'strip' && strip.groups) what = 'your messages and the agent\'s text stay, tool output and thinking go'
     const c = choice(m)
     return (
       <label key={m} className={'slimrow ' + (mode === m ? 'on' : '')}>
@@ -307,8 +307,7 @@ export function Slim({
         {main.map((entry) => (
           <Fragment key={entry[0]}>
             {row(entry)}
-            {entry[0] === 'strip' && <MailOption option={est?.modes?.stripmail} {...mail} disabled={busy || !!restriction}
-              onChange={(value) => { mail.onChange(value); pick('strip') }} />}
+            {entry[0] === 'strip' && <StripOptions {...strip} disabled={busy || !!restriction} onPick={() => pick('strip')} />}
           </Fragment>
         ))}
         <details className="slimmore" open={opened || folded} onToggle={(e) => unfold((e.target as HTMLDetailsElement).open)}>
@@ -432,8 +431,8 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
       .then(estimate)
       .catch((e) => estimate({ error: failure(e) }))
   }, [due, s.sid])
-  const mail = useMailOption(s.sid, est?.modes?.stripmail)
-  const advice = useMemo(() => advise(s, 'card', est, s.last_prompt, true, mail.checked), [est, s, mail.checked])
+  const strip = useStripOptions(s.sid, est, s.role === 'worker' || !!s.agent_only)
+  const advice = useMemo(() => advise(s, 'card', est && { ...est, modes: strip.modes }, s.last_prompt, true, strip.name), [est, s, strip.name])
   useEffect(() => {
     if (advice && !mode) choose(advice.mode)
   }, [advice, mode])
@@ -442,14 +441,13 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
     ['strip', 'Strip'],
     ['trim', 'Trim dialogue'],
     ['sdistill', 'Smart distill'],
-    ['offload', 'Strip + offload'],
   ]
-  const c = est?.modes?.[mail.mode(mode)]
+  const c = strip.modes?.[strip.mode(mode)]
   const go = () =>
     perform(s.sid, 'resume:' + s.sid, async () => {
       if (mode === 'sdistill') return openDistill(s)
       if (!c || c.error) throw Error('No estimate for this option yet.')
-      await slimNow(s, mail.mode(mode), KEEP, c, false)
+      await slimNow(s, strip.mode(mode), KEEP, c, false)
     })
   const pct = Math.round((s.ctx / s.window) * 100)
   return (
@@ -474,16 +472,15 @@ export function SlimNudge({ s, blocked }: { s: Session; blocked: boolean }) {
               name={'nudge-' + s.sid}
               value={m}
               checked={mode === m}
-              disabled={busy || (m !== 'sdistill' && (!est?.modes?.[mail.mode(m)] || !!est.modes[mail.mode(m)].error))}
+              disabled={busy || (m !== 'sdistill' && (!strip.modes?.[strip.mode(m)] || !!strip.modes![strip.mode(m)].error))}
               onChange={() => choose(m)}
             />{' '}
             {label}
-            {m !== 'sdistill' && est?.modes?.[mail.mode(m)]?.ctx != null && <span className="hint"> → {k(est.modes[mail.mode(m)].ctx)}{m === 'trim' && est.modes.trim.extra ? ', ' + usd(est.modes.trim.extra, s.account || 'a') + ' to read it' : ''}</span>}
+            {m !== 'sdistill' && strip.modes?.[strip.mode(m)]?.ctx != null && <span className="hint"> → {k(strip.modes![strip.mode(m)].ctx)}{m === 'trim' && strip.modes!.trim.extra ? ', ' + usd(strip.modes!.trim.extra, s.account || 'a') + ' to read it' : ''}</span>}
           </label>
         ))}
       </div>
-      <MailOption option={est?.modes?.stripmail} {...mail} disabled={busy || blocked}
-        onChange={(value) => { mail.onChange(value); choose('strip') }} />
+      <StripOptions {...strip} disabled={busy || blocked} onPick={() => choose('strip')} />
       <div className="hint">{est?.error || advice?.reason || 'Estimating…'}</div>
       <div className="row">
         <button className="primary" disabled={busy || blocked || !mode || (mode !== 'sdistill' && !c)} onClick={go}>

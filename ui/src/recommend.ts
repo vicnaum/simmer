@@ -73,39 +73,33 @@ export function afterOf(mode: string, f: Pick<Facts, 'ctx' | 'modes'>) {
   return f.modes?.[mode]?.ctx ?? f.ctx
 }
 
-export function mailDefault(option?: Mode) {
-  return usable(option) && !!option?.count && (option.mail ?? 0) > 1 / 3
-}
-
-export function recommend(f: Facts, mail = mailDefault(f.modes?.stripmail)): Advice {
-  const strip = mail ? f.modes?.stripmail : f.modes?.strip
+/** `name`: which Strip the ticks make (StripOptions). Only As is, Strip and Smart distill are ever preselected. */
+export function recommend(f: Facts, name = 'strip'): Advice {
+  const strip = f.modes?.[name]
   const cut = usable(strip) && f.ctx > 0 ? 1 - strip!.ctx! / f.ctx : undefined
-  const fallback = usable(f.modes?.offload) ? 'offload' : 'strip'
-  const deep = f.distill ? 'sdistill' : fallback
-  const deepName = f.distill ? 'Smart distill' : 'Strip + offload'
+  const deep = f.distill ? 'sdistill' : 'strip'
   let mode = 'strip',
-    reason = mail ? 'Strip drops tool output, thinking and older agent mail.' : 'Strip drops tool output and thinking; every word of the dialogue stays.'
+    reason = name.includes('+') ? 'Strip keeps your messages and the agent\'s text.' : 'Strip drops tool output and thinking; every word of the dialogue stays.'
   const said = namesGoalOrBreak(f.message)
   if (f.slims > 0 && cut !== undefined && cut < REPEAT_CUT) {
-    const trim = usable(f.modes?.trim)
-    mode = trim ? 'trim' : deep
-    reason = 'Already stripped before, and Strip would free only ' + pct(cut) + ': ' + (trim ? 'Trim dialogue' : deepName) + ' frees more' + (trim ? ' and keeps the real words.' : '.')
-  } else if (f.ctx >= BIG && f.slims >= 2 && said) {
     mode = deep
-    reason = 'A big session slimmed ' + f.slims + ' times, and your message names ' + said + ': ' + deepName + ' fits.'
+    reason = 'Already stripped before, and Strip would free only ' + pct(cut) + (f.distill ? ': Smart distill frees more.' : '.')
+  } else if (f.ctx >= BIG && f.slims >= 2 && said && f.distill) {
+    mode = deep
+    reason = 'A big session slimmed ' + f.slims + ' times, and your message names ' + said + ': Smart distill fits.'
   } else if (!usable(strip)) {
-    mode = usable(f.modes?.offload) ? 'offload' : f.distill ? 'sdistill' : 'strip'
+    mode = deep
   }
   if (f.place === 'card') return { mode, reason }
   if (f.place === 'cold' || f.place === 'continue') {
     // R3: As is stays the default; a slim is preselected only when it saves $1 or more on this cold wake.
-    const saving = (f.ctx - afterOf(mode === 'strip' && mail ? 'stripmail' : mode, f)) * f.write - (f.modes?.[mode]?.extra ?? 0)
+    const saving = (f.ctx - afterOf(mode === 'strip' ? name : mode, f)) * f.write - (f.modes?.[mode]?.extra ?? 0)
     if (saving >= COLD_SAVING) return { mode, reason: reason + ' Saves about $' + saving.toFixed(2) + ' at API prices on this wake.' }
     return { mode: 'asis', reason: 'A slim would save under $' + COLD_SAVING + ' at API prices on this wake.' }
   }
   // R4: a warm session that isn't near the wall: slim only when the fresh cache write pays back soon.
   if (f.warm && f.window && f.ctx < NUDGE_AT * f.window) {
-    const n = payback(f.ctx, afterOf(mode === 'strip' && mail ? 'stripmail' : mode, f), f.write, f.read)
+    const n = payback(f.ctx, afterOf(mode === 'strip' ? name : mode, f), f.write, f.read)
     if (n > PAYBACK_LIMIT)
       return {
         mode: 'asis',

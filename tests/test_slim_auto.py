@@ -88,11 +88,11 @@ class AutoSlimTest(Sandboxed):
         with self.assertRaises(ValueError):
             server.api_auto_slim({"agents": "no"})
 
-    def test_a_repeat_strip_that_frees_little_offloads(self):
+    def test_a_repeat_strip_that_frees_little_removes_the_emptied_calls_too(self):
         self.live = {LEAD: {"kind": "bg", "jobId": "j2", "status": "idle"}}
-        self.estimate.return_value = {"modes": {"strip": {"ctx": 800_000}, "offload": {"ctx": 300_000}}}
+        self.estimate.return_value = {"modes": {"strip": {"ctx": 800_000}, "offload": {"ctx": 300_000}}, "groups": {"calls": {"tokens": 300_000}, "mail": {"tokens": 500_000}, "hooks": {"tokens": 100_000}}}
         (entry,) = server.queue_auto_slims([row(LEAD, 950_000, agent_only=True)])
-        self.assertEqual(entry["mode"], "offload")
+        self.assertEqual(entry["mode"], server.slim.AGENT_STRIP)
 
     def test_a_repeat_strip_that_still_frees_a_quarter_strips(self):
         self.live = {LEAD: {"kind": "bg", "jobId": "j2", "status": "idle"}}
@@ -108,14 +108,17 @@ class AutoSlimTest(Sandboxed):
         # freeing under 10% is not worth a cold write either
         self.estimate.return_value = {"modes": {"strip": {"ctx": 880_000}, "offload": {"ctx": 880_000}}}
         self.assertEqual(server.queue_auto_slims([row(SID, 905_000, role="worker")]), [])
+        # never offload on its own: only the user starts that
+        self.estimate.return_value = {"modes": {"strip": {"ctx": 930_000}, "offload": {"ctx": 300_000}}}
+        self.assertEqual(server.queue_auto_slims([row(SID, 950_000, role="worker")]), [])
         # no estimate: nothing queued
         self.estimate.side_effect = RuntimeError("stripper failed")
         self.assertEqual(server.queue_auto_slims([row(SID, 950_000, role="worker")]), [])
 
-    def test_strip_not_enough_on_a_first_slim_offloads(self):
-        self.estimate.return_value = {"modes": {"strip": {"ctx": 930_000}, "offload": {"ctx": 300_000}}}
+    def test_strip_not_enough_on_a_first_slim_removes_the_emptied_calls_too(self):
+        self.estimate.return_value = {"modes": {"strip": {"ctx": 930_000}, "offload": {"ctx": 300_000}}, "groups": {"calls": {"tokens": 300_000}, "mail": {"tokens": 500_000}, "hooks": {"tokens": 100_000}}}
         (entry,) = server.queue_auto_slims([row(SID, 950_000, role="worker")])
-        self.assertEqual(entry["mode"], "offload")
+        self.assertEqual(entry["mode"], server.slim.AGENT_STRIP)
 
     def test_the_divider_reads_the_auto_slim_name(self):
         text = agent_slim.message(server.AUTO_SLIM_BY, 905_000, 400_000, SID)

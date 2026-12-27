@@ -10,8 +10,8 @@ test('Continue keeps As is unless a slim saves a dollar on the cold start (R3)',
   expect(advise(s, 'continue', { modes: modes(250000) }, '', false)?.mode).toBe('asis')
   expect(advise(s, 'continue', { modes: modes(150000) }, '', false)?.mode).toBe('strip')
   expect(advise(s, 'continue', { pending: true, modes: modes(150000) }, '', false)).toBeUndefined()
-  // a repeat strip that frees little: Smart distill can't run on Continue, so Strip + offload
-  expect(advise(s, 'continue', { slims: 1, modes: modes(280000) }, '', false)?.mode).toBe('offload')
+  // a repeat strip that frees little: Smart distill can't run on Continue, so it stays As is: offload is only the user's choice
+  expect(advise(s, 'continue', { slims: 1, modes: modes(280000) }, '', false)?.mode).toBe('asis')
 })
 
 test('Continue is never blocked by running work, only by a terminal or another holder (item 7)', () => {

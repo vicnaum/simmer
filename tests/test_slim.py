@@ -50,6 +50,11 @@ class EstimateTests(unittest.TestCase):
         api.strip_all.assert_called_once_with(path, mail=True, agents={})
         api.verify.assert_called_once_with(path.parent / "copy")
 
+    def test_strip_with_extras_names_what_it_removes(self):
+        self.assertEqual(slim.extras("strip+calls+files"), ("calls", "files"))
+        self.assertEqual([slim.mode_ok(m) for m in ("strip", "trim", "strip+", "strip+calls+calls", "trim+calls",
+                                                    "strip+rm", None, 3)], [True, True] + [False] * 6)
+
     def test_stripmail_with_installed_preview_and_session_list(self):
         import json
         import server
