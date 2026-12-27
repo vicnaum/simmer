@@ -6,6 +6,8 @@
   --side-red-text: #a52b2b; --side-selected: #2563d9;
   --codex-tag-ink: #552991; --agent-tag-ink: #14594e; --agent-tag-fill: #d3ebe4;
   --ask: #6a3fc0; --ask-bg: #4b2a86; --ask-line: #7d5cc0; --ask-ink: #f7f3ff; --ask-mute: #d0c0f0;
+  --todo: #126139; --todo-bg: #125336; --todo-line: #528b70;
+  --decision: #175499; --decision-bg: #184580; --decision-line: #537eb2;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -17,6 +19,8 @@
     --side-red-text: #ff8e8e; --side-selected: #2b66dd;
     --codex-tag-ink: #e0ccff; --agent-tag-ink: #b0f0df; --agent-tag-fill: #20453d;
     --ask: #a688ee; --ask-bg: #38235f; --ask-line: #654a9c; --ask-ink: #f1ebff; --ask-mute: #b9a7dd;
+    --todo: #71dba4; --todo-bg: #113f2d; --todo-line: #35775a;
+    --decision: #8dbfff; --decision-bg: #15355c; --decision-line: #416995;
     color-scheme: dark;
   }
 }
@@ -924,7 +928,7 @@ button.archgroup { border-top: 1px solid var(--line); }
 .gear:hover { color: var(--fg, inherit); }
 .settings-page .setting { display: flex; gap: 6px; align-items: center; font-size: 14px; margin: 6px 0; cursor: pointer; }
 
-/* Questions to the user: deep purple cards in the message and in the list beside the chat. */
+/* Cards in the message and in the list beside the chat. */
 .chat-row { flex: 1; min-height: 0; display: flex; position: relative; }
 .chat-column { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .ask { background: var(--ask-bg); color: var(--ask-ink); border: 1px solid var(--ask-line); border-radius: 12px; padding: 10px 13px;
@@ -961,8 +965,17 @@ button.archgroup { border-top: 1px solid var(--line); }
 .questions-past { border: 0; background: transparent; color: var(--side-text); font-size: 12px; padding: 2px 0; margin-bottom: 6px; }
 .questions-edge { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 6; }
 .questions-edge:hover, .questions-edge.on { background: color-mix(in srgb, var(--ask) 45%, transparent); }
-.questions-strip { flex: none; writing-mode: vertical-rl; padding: 12px 4px; border: 0; border-radius: 0; background: var(--ask-bg); color: var(--ask-ink); font-size: 12px; font-weight: 600; }
-.questions-strip:hover:not(:disabled) { background: var(--ask); color: #fff; }
+.ask.todo { --ask: var(--todo); --ask-bg: var(--todo-bg); --ask-line: var(--todo-line); --ask-ink: #f2fff7; --ask-mute: #c3ebd6; }
+.ask.decision { --ask: var(--decision); --ask-bg: var(--decision-bg); --ask-line: var(--decision-line); --ask-ink: #f4f9ff; --ask-mute: #c7dfff; }
+.ask .todo-done, .ask .todo-done:hover:not(:disabled) { background: var(--ask-ink); color: var(--todo-bg); font-weight: 650; }
+.ask :is(ul, ol) { font-weight: 400; padding-left: 20px; }
+.ask :is(.ask-q, .ask-actions) { overflow-wrap: anywhere; min-width: 0; }
+.ask.decision:has(.decision-summary) { padding: 4px 9px; }
+.ask .decision-summary { background: transparent; padding: 0; text-align: left; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; }
+.card-heading { font-weight: 650; display: flex; align-items: center; justify-content: space-between; margin: 3px 1px 6px; }
+.card-heading button { color: inherit; background: transparent; padding: 2px 6px; font-size: 12px; }
+.questions-strip { flex: none; display: flex; gap: 16px; writing-mode: vertical-rl; padding: 12px 4px; border: 0; border-radius: 0; background: var(--side); color: var(--ask); font-size: 12px; font-weight: 600; }
+.questions-strip:hover:not(:disabled) { background: var(--panel); }
 /* Beside a narrow chat: over it, never squeezing it. */
 .questions.over { position: absolute; inset: 0 0 0 auto; width: min(var(--questions-width, 400px), 100%); z-index: 5; box-shadow: -8px 0 24px rgb(0 0 0 / 22%); }
 .questions-strip.over { position: absolute; right: 12px; top: 32px; z-index: 5; writing-mode: horizontal-tb; padding: 3px 10px; border-radius: 99px; }

@@ -181,7 +181,7 @@ export type Row = {
   ts: string | number
   text: string
   /** the text cut at its question blocks, when it has any */
-  parts?: (string | import('./questions').AskText | { id: string; done: true })[]
+  parts?: (string | import('./questions').AskText | { kind?: import('./questions').Kind; id: string; done: true })[]
   summary?: string
   id?: string
   name?: string

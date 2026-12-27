@@ -1,16 +1,16 @@
-"""Find the <ask> blocks an agent writes to put a question to the user (the rule is in hooks/sess_hook.py).
-
-Conversations also talk about this tag, so a block counts only when it starts a line, is closed, holds a question
-and is outside code."""
+"""Find question, decision and todo blocks outside code. See hooks/sess_hook.py."""
 import re
 
 # A fence may be indented (in a list) and may still be open. Four spaces or a tab make code too.
 _CODE = re.compile(r"^[ \t]*(?P<f>`{3,}(?=[^`\n]*$)|~{3,}).*?(?:^[ \t]*(?P=f)[`~]*[ \t]*$|\Z)"
                    r"|^(?: {4}| {0,3}\t)[^\n]*"
                    r"|(?<!`)(?P<t>`+)(?!`)[^\n]*?(?<!`)(?P=t)(?!`)", re.M | re.S)
-_OPEN = r"""<ask[ \t]+id[ \t]*=[ \t]*["']?([A-Za-z0-9][\w.-]{0,63})["']?[ \t]*"""
-_DONE = _OPEN + r"done[ \t]*(?:/>|>[ \t]*</ask>)"
-_TAG = re.compile(rf"^[ \t]*{_OPEN}>((?:(?!<ask\b).)*?)</ask>|^[ \t]*{_DONE}|{_DONE}(?=[ \t]*$)", re.M | re.S)
+_KINDS = r"ask|todo|decision"
+# A normal block must start a line. A done tag may instead end one.
+_TAG = re.compile(
+    rf"""(?P<start>^[ \t]*)?<(?P<kind>{_KINDS})[ \t]+id[ \t]*=[ \t]*["']?(?P<id>[A-Za-z0-9][\w.-]{{0,63}})["']?[ \t]*"""
+    rf"(?:(?(start)>(?P<body>(?:(?!<(?:{_KINDS})\b).)*?)</(?P=kind)>|(?!))"
+    r"|done[ \t]*(?:/>|>[ \t]*</(?P=kind)>)(?(start)|(?=[ \t]*$)))", re.M | re.S)
 _ITEM = re.compile(r"[ \t]{0,3}(?:[-*•]|\d+[.)])[ \t]+(\S.*)")
 EXAMPLE = "short-kebab-id"      # the rule's own example, when an agent quotes it
 
@@ -39,22 +39,26 @@ def _question(body):
 
 def parts(text):
     """The text cut at its blocks: strings, {id, question, options} and {id, done}. None when it has no block."""
-    if "<ask" not in text:
+    if not any(tag in text for tag in ("<ask", "<todo", "<decision")):
         return None
     # Code is blanked at the same length, so a block found in the rest keeps its place in the real text.
     plain = _CODE.sub(lambda m: re.sub(r"[^\n]", "\0", m[0]), text)
     out, at = [], 0
     for m in _TAG.finditer(plain):
-        iid = m[1] or m[3] or m[4]
+        iid, kind = m["id"], m["kind"]
         if iid == EXAMPLE:
             continue
-        if m[2] is None:
+        if m["body"] is None:
             part = {"id": iid, "done": True}
         else:
-            question, options = _question(text[m.start(2):m.end(2)])
+            body = text[m.start("body"):m.end("body")]
+            # Steps and reasons are ordinary Markdown, not selectable answers.
+            question, options = _question(body) if kind == "ask" else (body.strip(), [])
             if not re.search(r"\w", question):
                 continue
             part = {"id": iid, "question": question, "options": options}
+        if kind != "ask":  # missing kind is a legacy question
+            part["kind"] = kind
         if text[at:m.start()].strip():
             out.append(text[at:m.start()])
         out.append(part)

@@ -33,7 +33,7 @@ MAX_WAIT = 3500          # below the 3600 s hook timeout in hooks-settings.json
 ELICITATION_WAIT = 585   # leave time for the last poll and cleanup before the 600 s hook timeout
 MAX_OUTAGE = 15
 # The blocks are read by ask_blocks.py. Changing this text costs nothing in running sessions: they get it at a start.
-ASK_RULE = """How to ask the user something (this session runs in sess, an app that shows your questions as cards):
+ASK_RULE = """sess shows questions, decisions and user actions as cards. Start each block on its own line.
 When you need a decision or an answer from the user, put each question in its own block, in the message where you raise it:
 
 <ask id="short-kebab-id">
@@ -43,10 +43,14 @@ The question in one or two plain sentences, understandable on its own.
 </ask>
 
 - One question per block. Leave the options out when it is an open question.
-- Everything you need from the user goes in a block, also a path, a file or a value: nothing you ask for stays only in the text beside it.
+- Ask for paths, files and values here too. Never leave a request only in surrounding text.
 - Don't repeat an open question: the user keeps seeing its card until it is settled. To change it, send the block again with the same id.
 - When a question is settled or no longer matters, and the user did not answer on its card, write <ask id="short-kebab-id" done/>.
-- Only for the user: never in messages to other agents, and not for rhetorical questions or offers you don't need answered."""
+- Only for the user: never in messages to other agents, and not for rhetorical questions or offers you don't need answered.
+
+- <decision id="short-kebab-id">What you settled, instead of what, and why.</decision> Workers too. Usually 0 to 2 per task. Only choices that matter weeks later or others build on (architecture, format, library, tool, data structure, a discarded approach and why, rules for agents). Skip small steps, names, work order and the user's own decisions. Keep going without an answer. If challenged, stop building on it until settled.
+- <todo id="short-kebab-id">One action only the user can take, exact steps and what you do meanwhile.</todo> Examples include logging in, registering, pressing a device button, restarting a machine or paying. Do everything you can yourself. When you see it is done, write <todo id="short-kebab-id" done/>.
+Never put a question in either kind or repeat the same thing in two blocks."""
 
 
 def holders(sid):

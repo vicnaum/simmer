@@ -61,9 +61,9 @@ export function Stick({ s }: { s: Session }) {
   )
 }
 /** Open questions to you, on a session row and on a collapsed project. */
-export function AskCount({ n }: { n: number }) {
+export function AskCount({ n, todos }: { n: number; todos: number }) {
   return (
-    <span className="ask-count" data-tip={n + (n === 1 ? ' question to you' : ' questions to you')}>
+    <span className="ask-count" data-tip={`${n - todos} question${n - todos === 1 ? '' : 's'}, ${todos} to-do${todos === 1 ? '' : 's'}`}>
       {n}
     </span>
   )
@@ -120,6 +120,7 @@ export const SessionRow = memo(function SessionRow({
   const selected = useStore((state) => state.selected === branch || state.selected === s?.sid)
   const unread = useStore((state) => !kid && isUnread(s, state.seen, selected)) // workers under a lead never glow
   const marks = useAsks((st) => st.marks)
+  const todos = useStore((st) => (kid ? 0 : openCount(s, marks, st.local, 'todo')))
   const asks = useStore((st) => (kid ? 0 : openCount(s, marks, st.local)))
   const moving = useStore((st) => st.busy['move-project:' + branch])
   const keeping = useStore((st) => st.busy['keep:' + branch])
@@ -268,7 +269,7 @@ export const SessionRow = memo(function SessionRow({
                 {s.failed ? { context: 'full', limit: 'limit', login: 'logged out', flagged: 'flagged', error: 'error' }[s.failed] : modelLabel(s.downgraded!.to)}
               </span>
             )}
-            {asks > 0 && <AskCount n={asks} />}
+            {asks > 0 && <AskCount n={asks} todos={todos} />}
             {!kid && !s.agent_only && (
               <span
                 className={'star ' + (s.kept ? 'on' : '') + (keeping ? ' control-pending' : '')}

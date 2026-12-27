@@ -36,6 +36,17 @@ class BlockTest(unittest.TestCase):
         self.assertEqual(parts[2].strip(), "After.")
         self.assertEqual(parts[3], {"id": "old", "done": True})
 
+    def test_other_kinds_preserve_markdown_and_respect_boundaries(self):
+        for kind in ("todo", "decision"):
+            body = "Sign in.\n- Open https://example.com/login\n- Click Continue"
+            block = f'<{kind} id="db">{body}</{kind}>'
+            self.assertEqual(found(block), [dict(kind=kind, id="db", question=body, options=[])])
+            self.assertEqual(found(f'<{kind} id="db" done/>'), [dict(kind=kind, id="db", done=True)])
+            for ignored in (f"Before {block}", f"```\n{block}\n```", block.replace("db", "short-kebab-id"),
+                            block.replace(f"</{kind}>", "</ask>")):
+                self.assertEqual(found(ignored), [])
+            self.assertEqual(found(block.split("</")[0] + "\n" + DB), found(DB))
+
     def test_shapes_agents_write(self):
         self.assertEqual(found('<ask id="a">Where is it?</ask>')[0]["options"], [])
         self.assertEqual([o["label"] for o in found(
@@ -101,6 +112,39 @@ class StoreTest(unittest.TestCase):
     def look(self, name, key="k", lineage="k", rewound_from=None, own_since=0):
         asks.collect([(key, lineage, name, str(self.root / f"{name}.jsonl"), rewound_from, own_since)])
         return {r["id"]: r for r in asks.rows().get(key, ())}
+
+    def test_upgrade_scans_once_and_same_ids_do_not_collide(self):
+        self.say("s", DB)
+        self.look("s")
+        asks.set_status("k", "db", "hidden")
+        self.say("s", '<todo id="db">Sign in</todo>\n<decision id="db">Use SQL</decision>')
+        path = str(self.root / "s.jsonl")
+        old = asks._read(path)
+        old["found"] = old["found"][:1]
+        Path(asks.SEEN).write_text(json.dumps({path: old}))
+        asks._files.clear()
+        asks.load_seen()
+        self.look("s")
+        def cards():
+            return {r.get("kind", "ask"): r for r in asks.rows()["k"]}
+        self.assertEqual({k: r["status"] for k, r in cards().items()}, {"ask": "hidden", "todo": "open", "decision": "done"})
+        self.assertEqual({r["id"] for r in cards().values()}, {"db"})
+        asks.set_status("k", "decision:db", "open")
+        self.assertEqual(cards()["decision"]["status"], "open")
+        self.say("s", '<todo id="db">Register</todo>\n<todo id="db" done/>')
+        self.look("s")
+        self.assertEqual(cards()["todo"]["question"], "Register")
+        self.assertEqual(cards()["todo"]["status"], "done")
+        asks.answered({"key": "k", "answers": {"decision:db": {"text": "Why?"}}}, "missing")
+        self.assertEqual(cards()["decision"]["status"], "open")
+        self.assertEqual(cards()["decision"]["answer"], {"text": "Why?"})
+        self.assertEqual(cards()["ask"]["status"], "hidden")
+
+    def test_decision_expires_even_without_new_text(self):
+        self.say("s", '<decision id="a">Use SQL</decision>')
+        with patch.object(asks.time, "time", return_value=self.clock + 3 * 86400):
+            self.assertEqual(self.look("s")["a"]["status"], "open")
+        self.assertEqual(asks.rows()["k"][0]["status"], "done")
 
     def test_same_id_updates_and_done_closes(self):
         self.say("s", DB)

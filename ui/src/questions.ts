@@ -8,8 +8,11 @@ import type { Attachment } from './drafts'
 import { answerParts } from './text'
 import type { Session } from './types'
 
-/** A question an agent put to the user in an <ask> block. The server finds them and keeps what became of them. */
-export type AskText = { id: string; question: string; options: { label: string; note: string }[] }
+/** Cards found by the server. An absent kind means a question. */
+export type Kind = 'ask' | 'todo' | 'decision'
+export type AskText = { kind?: Kind; id: string; question: string; options: { label: string; note: string }[] }
+// Only internal keys carry the kind. Old question drafts and store keys stay valid.
+export const cardKey = ({ kind, id }: AskText) => kind && kind !== 'ask' ? kind + ':' + id : id
 export type Ask = AskText & {
   status: 'open' | 'answered' | 'done' | 'notneeded' | 'hidden'
   at: number
@@ -56,7 +59,7 @@ export function taken(item: RecordItem, asks?: AskMessage) {
   if (asks) for (const id of Object.keys(asks.answers)) prepare(asks.key, id)
   else if (item.state !== 'failed')
     for (const s of Object.values(useStore.getState().data?.sessions || {}))
-      for (const ask of s.asks || []) if (ask.message === item.id) prepare(s.key, ask.id)
+      for (const ask of s.asks || []) if (ask.message === item.id) prepare(s.key, cardKey(ask))
 }
 
 const moving = (item: Item) => !['failed', 'cancelled'].includes(item.state)
@@ -64,25 +67,29 @@ const moving = (item: Item) => !['failed', 'cancelled'].includes(item.state)
 /** A session's questions as the page shows them: the server's list, plus what was clicked or sent since. */
 export function questions(s: Pick<Session, 'key' | 'asks'> | undefined, marks: State['marks'], local: Record<string, Item[]>): Ask[] {
   if (!s?.asks?.length) return []
-  const sent = new Set(
-    Object.values(local).flat().flatMap((i) =>
-      i.asks?.key === s.key && moving(i) ? [...Object.keys(i.asks.answers), ...i.asks.notneeded] : []),
-  )
+  const sent = new Map<string, Item>()
+  for (const item of Object.values(local).flat()) {
+    if (item.asks?.key !== s.key || !moving(item)) continue
+    for (const id of [...Object.keys(item.asks.answers), ...item.asks.notneeded]) sent.set(id, item)
+  }
   return s.asks.map((ask) => {
-    const mark = marks[s.key + ' ' + ask.id]
+    const mark = marks[s.key + ' ' + cardKey(ask)]
     const now = mark && mark.at > ask.at ? { ...ask, status: mark.status, tell: mark.status === 'notneeded' } : ask
-    if (!sent.has(ask.id)) return now
-    return now.status === 'open' ? { ...now, status: 'answered' } : { ...now, tell: false }
+    const item = sent.get(cardKey(ask))
+    // A handed message may linger locally until the next stream update after Reopen.
+    if (!item || (item.source && mark?.status === 'open' && item.created != null && mark.at > item.created)) return now
+    return now.status === 'open' ? { ...now, status: 'answered', answer: item.asks?.answers[cardKey(ask)] } : { ...now, tell: false }
   })
 }
-export const openCount = (s: Session | undefined, marks: State['marks'], local: Record<string, Item[]>) =>
+export const openCount = (s: Session | undefined, marks: State['marks'], local: Record<string, Item[]>, kind?: 'todo' | 'ask') =>
   // Workers and agent-only sessions report to their lead, not to the user.
-  !s || s.agent_only || s.role === 'worker' ? 0 : questions(s, marks, local).filter((a) => a.status === 'open').length
+  !s || s.agent_only || s.role === 'worker' ? 0 : questions(s, marks, local).filter((a) =>
+    a.status === 'open' && a.kind !== 'decision' && (!kind || (a.kind || 'ask') === kind)).length
 
 /** The prepared answer. One whose message failed or was cancelled comes back from the server's record. */
 export function answerOf(ask: AskText & Partial<Ask>, drafts?: Record<string, Answer>): Answer {
-  const a = drafts?.[ask.id] ?? (ask.status === 'open' ? ask.answer : undefined) ?? {}
-  return a.pick && !ask.options.some((o) => o.label === a.pick) ? { text: a.text } : a
+  const a = drafts?.[cardKey(ask)] ?? (ask.status === 'open' ? ask.answer : undefined) ?? {}
+  return ask.kind !== 'todo' && a.pick && !ask.options.some((o) => o.label === a.pick) ? { text: a.text } : a
 }
 export const given = (a: Answer) => !!(a.pick || a.text?.trim())
 
@@ -93,6 +100,10 @@ const title = (question: string) => {
 export function compose(answers: { ask: AskText; answer: Answer }[], notneeded: AskText[]) {
   return [
     ...answers.map(({ ask, answer }) => {
+      const ref = `"${title(ask.question.split('\n')[0])}" (${ask.id})`
+      const comment = answer.pick === 'Not needed' ? '' : answer.text?.trim()
+      if (ask.kind === 'todo') return `${answer.pick || 'Done'}: ${ref}${comment ? ': ' + comment : ''}`
+      if (ask.kind === 'decision') return `Challenged your decision ${ref}: ${comment}`
       const pick = answer.pick && answer.pick + (/[.!?]$/.test(answer.pick) ? '' : '.')
       return `Answer to "${title(ask.question)}" (${ask.id}): ${[pick, answer.text?.trim()].filter(Boolean).join(' ')}`
     }),
@@ -112,7 +123,7 @@ export function current(s: Session) {
   const list = questions(s, marks, useStore.getState().local)
   return {
     ready: list
-      .filter((ask) => ask.status === 'open')
+      .filter((ask) => ask.status === 'open' && ask.kind !== 'todo')
       .map((ask) => ({ ask, answer: answerOf(ask, drafts[s.key]) }))
       .filter(({ answer }) => given(answer)),
     notneeded: list.filter((ask) => ask.tell),
@@ -120,22 +131,27 @@ export function current(s: Session) {
 }
 
 /** Everything prepared goes in one message, the normal way: it queues, wakes the session and counts as the user's. */
-export function sendAnswers(s: Session, box?: Box) {
+export function sendAnswers(s: Session, box?: Box, todo?: { ask: Ask; answer: Answer }) {
   return perform(s.sid, 'asks:' + s.key, async () => {
     // An earlier try that failed still sits in the chat with a Retry: these answers replace it.
     const { local, outbox } = useStore.getState()
-    const old = new Set(s.asks?.map((a) => a.message))
+    // A todo click sends just that action, never an unfinished answer or another comment.
+    const list = questions(s, useAsks.getState().marks, local)
+    const ids = new Set(list.filter((a) => todo ? cardKey(a) === cardKey(todo.ask) && a.status === 'open' : a.kind !== 'todo').map(cardKey))
+    if (todo && !ids.size) return
+    const old = new Set(list.filter((a) => ids.has(cardKey(a))).map((a) => a.message))
     const failed = [
-      ...(local[s.sid] || []).filter((i) => i.asks?.key === s.key && i.state === 'failed'),
+      ...(local[s.sid] || []).filter((i) => i.asks?.key === s.key && i.state === 'failed' &&
+        [...Object.keys(i.asks.answers), ...i.asks.notneeded].some((id) => ids.has(id))),
       ...(outbox[s.sid] || []).filter((i) => old.has(i.id) && i.state === 'failed').map((i) => remote(s.sid, i)),
     ]
     for (const item of new Map(failed.map((i) => [i.id, i])).values()) await change(s, item, 'cancel')
-    const { ready, notneeded } = current(s)
+    const { ready, notneeded } = todo ? { ready: [todo], notneeded: [] } : current(s)
     const typed = box?.read()
     if (!ready.length && !notneeded.length && !typed?.text.trim() && !typed?.attachments.length) return
     const sent = enqueue(s, [typed?.text.trim(), compose(ready, notneeded)].filter(Boolean).join('\n\n'), typed?.attachments, {
       key: s.key,
-      answers: Object.fromEntries(ready.map(({ ask, answer }) => [ask.id, answer])),
+      answers: Object.fromEntries(ready.map(({ ask, answer }) => [cardKey(ask), answer])),
       notneeded: notneeded.map((a) => a.id),
     })
     if (!sent) return

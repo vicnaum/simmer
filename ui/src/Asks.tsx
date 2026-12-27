@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { useStore, load, resolve, save } from './store'
-import { answerOf, current, given, prepare, questions, sendAnswers, setStatus, useAsks } from './questions'
-import type { Answer, Ask, AskText } from './questions'
+import { cardKey, answerOf, current, given, prepare, questions, sendAnswers, setStatus, useAsks } from './questions'
+import type { Answer, Ask, AskText, Kind } from './questions'
 import { searchHref } from './search'
 import { Chev } from './common'
 import { md } from './text'
@@ -14,19 +14,20 @@ function useQuestions(s: Pick<Session, 'key' | 'asks'> | undefined) {
 }
 const outcome = (ask: Ask) =>
   ask.status === 'answered'
-    ? 'Answered: ' + ([ask.answer?.pick, ask.answer?.text].filter(Boolean).join('. ') || 'on its way')
-    : { open: '', done: 'Done', notneeded: 'Not needed', hidden: 'Hidden' }[ask.status]
+    ? ([ask.kind === 'decision' ? 'Challenged' : ask.kind === 'todo' ? '' : 'Answered',
+        [ask.answer?.pick, ask.answer?.text].filter(Boolean).join('. ') || 'on its way'].filter(Boolean).join(': '))
+    : { open: '', done: ask.kind === 'decision' ? 'Seen' : 'Done', notneeded: 'Not needed', hidden: 'Hidden' }[ask.status]
 
 function Text({ ask }: { ask: AskText }) {
   return <div className="ask-q md" dangerouslySetInnerHTML={{ __html: md(ask.question) }} />
 }
 
 /** Options and the user's own words for an open question. What they pick and type is a draft until they send it. */
-function Reply({ s, ask }: { s: Session; ask: Ask }) {
-  const answer = useAsks((st) => st.drafts[s.key]?.[ask.id]) ?? answerOf(ask)
-  const { pick, text = '' } = answerOf(ask, { [ask.id]: answer })
+function Reply({ s, ask, send }: { s: Session; ask: Ask; send?: () => void }) {
+  const hint = ask.kind === 'todo' ? 'Comment' : ask.kind === 'decision' ? 'Your challenge' : 'Your own answer'
+  const { pick, text = '' } = answerOf(ask, useAsks((st) => st.drafts[s.key]))
   const box = useRef<HTMLTextAreaElement>(null)
-  const set = (part: Answer) => prepare(s.key, ask.id, { pick, text, ...part })
+  const set = (part: Answer) => prepare(s.key, cardKey(ask), { pick, text, ...part })
   useLayoutEffect(() => {
     const t = box.current!
     t.style.height = 'auto'
@@ -47,14 +48,15 @@ function Reply({ s, ask }: { s: Session; ask: Ask }) {
       <textarea
         ref={box}
         rows={1}
-        aria-label="Your own answer"
-        placeholder={ask.options.length ? 'Or in your own words' : 'Your answer'}
+        aria-label={hint}
+        placeholder={ask.kind === 'todo' || ask.kind === 'decision' ? hint : ask.options.length ? 'Or in your own words' : 'Your answer'}
         value={text}
         onChange={(e) => set({ text: e.target.value })}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return
           e.preventDefault()
-          void sendAnswers(s)
+          if (send) send()
+          else if (!(s.running && s.kind !== 'bg')) void sendAnswers(s)
         }}
       />
     </>
@@ -83,40 +85,84 @@ function Send({ s }: { s: Session }) {
   )
 }
 
+function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) {
+  const id = cardKey(ask)
+  const drafts = useAsks((st) => st.drafts[s.key])
+  const answer = answerOf(ask, drafts)
+  const { text } = answer
+  const [challenge, setChallenge] = useState(false)
+  const busy = useStore((st) => st.busy['asks:' + s.key])
+  const terminal = s.running && s.kind !== 'bg'
+  const go = jump && <button onClick={jump}>Go to</button>
+  const hide = <button data-tip="Take it off this list. Nothing is sent" onClick={() => setStatus(s, id, 'hidden')}>Hide</button>
+  if (ask.kind === 'todo') {
+    const send = (pick: string) => {
+      if (!terminal && !busy) void sendAnswers(s, undefined, { ask, answer: { pick, text: text?.trim() } })
+    }
+    return <>
+      <Reply s={s} ask={ask} send={() => send('Done')} />
+      <div className="ask-actions" data-tip={terminal ? 'Move this session to the background to reply here' : undefined}>
+        <button className="todo-done" disabled={terminal || busy} onClick={() => send('Done')}>{text?.trim() ? 'Done, with comment' : 'Done!'}</button>
+        <button disabled={terminal || busy} onClick={() => send('Not needed')} data-tip="Tell the agent without the comment">Not needed</button>
+        <button disabled={terminal || busy} onClick={() => send("Won't do")}>Don't want to</button>
+        {hide}{go}
+      </div>
+    </>
+  }
+  if (ask.kind === 'decision') return <>
+    {(challenge || text) && <Reply s={s} ask={ask} />}
+    <div className="ask-actions">
+      <button data-tip="Mark seen without sending" onClick={() => setStatus(s, id, 'done')}>OK</button>
+      {challenge || text ? <Send s={s} /> : <button onClick={() => setChallenge(true)}>Challenge…</button>}
+      {go}
+    </div>
+  </>
+  return <>
+    <Reply s={s} ask={ask} />
+    {jump ? <div className="ask-actions">
+      {go}
+      <button data-tip="Settled already. Nothing is sent" onClick={() => setStatus(s, id, 'done')}>Done</button>
+      <button data-tip="No answer needed. The agent hears it when you send" onClick={() => setStatus(s, id, 'notneeded')}>Not needed</button>
+      {hide}
+    </div> : given(answer) &&
+      <div className="ask-actions"><Send s={s} /></div>}
+  </>
+}
+
 /** A question where the agent asked it. Older wordings and other sessions' questions are only shown. */
 function ChatCard({ part, pos }: { part: AskText; pos: number }) {
   const s = useStore((st) => resolve(st.data, st.selected))
-  const ask = useQuestions(s).find((a) => a.id === part.id)
-  const draft = useAsks((st) => !!s && !!ask && given(answerOf(ask, st.drafts[s.key])))
+  const ask = useQuestions(s).find((a) => cardKey(a) === cardKey(part))
+  const [expanded, expand] = useState(false)
   const same = ask && ask.question === part.question && JSON.stringify(ask.options) === JSON.stringify(part.options)
   const live = s && ask && same && ask.status === 'open'
   return (
-    <div className={'ask' + (live ? '' : ' settled')} data-ask={part.id} data-ask-pos={pos}>
-      <Text ask={part} />
-      {live ? (
-        <>
-          <Reply s={s} ask={ask} />
-          {draft && (
-            <div className="ask-actions">
-              <Send s={s} />
-            </div>
-          )}
-        </>
-      ) : (
-        <>
-          {part.options.length > 0 && (
-            <ul className="ask-was">
-              {part.options.map((o, i) => (
-                <li key={i}>
-                  <b>{o.label}</b>
-                  {o.note && ': ' + o.note}
-                </li>
-              ))}
-            </ul>
-          )}
-          {ask && <div className="ask-outcome">{same ? outcome(ask) : 'Asked again later'}</div>}
-        </>
+    <div className={`ask ${part.kind || ''}${live ? '' : ' settled'}`} data-ask={cardKey(part)} data-ask-pos={pos}>
+      {part.kind === 'decision' && (
+        <button className="decision-summary" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+          <Chev open={expanded} />{expanded ? 'Decision' : part.question.split(/(?<=[.!?])\s|\n/)[0].replace(/[*`]/g, '')}
+        </button>
       )}
+      {(part.kind !== 'decision' || expanded) && <>
+        <Text ask={part} />
+        {live ? (
+          <Actions s={s} ask={ask} />
+        ) : (
+          <>
+            {part.options.length > 0 && (
+              <ul className="ask-was">
+                {part.options.map((o, i) => (
+                  <li key={i}>
+                    <b>{o.label}</b>
+                    {o.note && ': ' + o.note}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {ask && <div className="ask-outcome">{same ? outcome(ask) : 'Asked again later'}</div>}
+          </>
+        )}
+      </>}
     </div>
   )
 }
@@ -128,7 +174,7 @@ export function AskParts({ parts, pos }: { parts: NonNullable<Row['parts']>; pos
     ) : 'question' in part ? (
       <ChatCard key={i} part={part} pos={pos} />
     ) : (
-      <div key={i} className="small">✓ question settled</div>
+      <div key={i} className="small">✓ {part.kind === 'todo' ? 'task' : part.kind === 'decision' ? 'decision' : 'question'} settled</div>
     ),
   )
 }
@@ -143,9 +189,9 @@ export function AnswersAlong({ s }: { s: Session }) {
     <div className="answers-along" role="status">
       <span>Goes along with your message:</span>
       {ready.map(({ ask, answer }) => (
-        <span className="answer-chip" key={ask.id} data-tip={ask.question}>
+        <span className="answer-chip" key={cardKey(ask)} data-tip={ask.question}>
           <b>{[answer.pick, answer.text?.trim()].filter(Boolean).join(' · ')}</b>
-          <button aria-label="Remove this answer" data-tip="Don't send this answer. The question stays open" onClick={() => prepare(s.key, ask.id, {})}>
+          <button aria-label="Remove this answer" data-tip="Don't send this answer. The question stays open" onClick={() => prepare(s.key, cardKey(ask), {})}>
             ×
           </button>
         </span>
@@ -161,7 +207,7 @@ export function AnswersAlong({ s }: { s: Session }) {
 
 function goTo(s: Session, ask: Ask) {
   const pane = document.querySelector<HTMLElement>('.conv')
-  const card = pane?.querySelector<HTMLElement>(`[data-ask="${CSS.escape(ask.id)}"][data-ask-pos="${ask.pos}"]`)
+  const card = pane?.querySelector<HTMLElement>(`[data-ask="${CSS.escape(cardKey(ask))}"][data-ask-pos="${ask.pos}"]`)
   if (!pane || !card) {
     location.hash = searchHref({ key: s.key, sid: ask.sid, pos: ask.pos, who: 'assistant' })
     return
@@ -206,104 +252,105 @@ export function Questions({ s }: { s: Session }) {
   const drafts = useAsks((st) => st.drafts[s.key])
   const [narrow, setNarrow] = useState(() => (document.getElementById('main')?.clientWidth || 0) < NARROW)
   const [shown, setShown] = useState(() => ({ wide: true, narrow: false, ...load('sess.questions', {}) }))
+  const [infoShown, setInfoShown] = useState(false)
   const [past, setPast] = useState(false)
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < NARROW))
     observer.observe(document.getElementById('main')!)
     return () => observer.disconnect()
   }, [])
-  // An answer that arrived is in the server's record: its draft is finished.
+  // A delivered answer or an acknowledged decision has no pending draft.
   useEffect(() => {
-    for (const ask of s.asks || []) if (ask.status === 'answered' && drafts?.[ask.id]) prepare(s.key, ask.id)
+    for (const ask of s.asks || []) {
+      if (!drafts?.[cardKey(ask)]) continue
+      if (ask.status === 'answered' || (ask.kind === 'decision' && ask.status === 'done')) prepare(s.key, cardKey(ask))
+    }
   }, [s.asks, s.key, drafts])
+  const infoOnly = !!open.length && !untold.length && open.every((a) => a.kind === 'decision')
+  useEffect(() => {
+    if (!infoOnly) setInfoShown(false)
+  }, [infoOnly])
   if (!open.length && !untold.length) return null
   const show = (value: boolean) => {
+    if (infoOnly) return setInfoShown(value)
     const next = { ...shown, [narrow ? 'narrow' : 'wide']: value }
     setShown(next)
     save('sess.questions', next)
   }
   const width = load(WIDTH, 0)
-  const count = open.length ? open.length + (open.length === 1 ? ' question' : ' questions') : 'Not told yet'
-  if (!shown[narrow ? 'narrow' : 'wide'])
+  const groups = (['todo', 'ask', 'decision'] as Kind[]).map((kind) => {
+    const cards = open.filter((a) => (a.kind || 'ask') === kind)
+    const name = { todo: 'To do', ask: 'Questions', decision: 'Decisions' }[kind]
+    return { kind, cards, name }
+  }).filter(({ cards }) => cards.length)
+  if (!(infoOnly ? infoShown : shown[narrow ? 'narrow' : 'wide']))
     return (
-      <button className={'questions-strip' + (narrow ? ' over' : '')} data-tip="Show what the agent wants to know from you" onClick={() => show(true)}>
-        {count}
+      <button className={'questions-strip' + (narrow ? ' over' : '')} data-tip="Show cards" onClick={() => show(true)}>
+        {groups.map(({ kind, name, cards }) => <span key={kind} style={{ color: `var(--${kind})` }}>{name} {cards.length}</span>)}
+        {!open.length && 'Not told yet'}
       </button>
     )
   return (
-    <section className={'questions' + (narrow ? ' over' : '')} aria-label="Questions" style={width ? ({ '--questions-width': width + 'px' } as CSSProperties) : undefined}>
-      <div className="questions-edge" data-tip="Drag to resize the questions. Double-click to reset." {...edge} />
+    <section className={'questions' + (narrow ? ' over' : '')} aria-label="Cards" style={width ? ({ '--questions-width': width + 'px' } as CSSProperties) : undefined}>
+      <div className="questions-edge" data-tip="Drag to resize. Double click to reset." {...edge} />
       <header>
-        <strong>{count}</strong>
-        <button data-tip="Fold the questions to a thin strip" onClick={() => show(false)}>
-          Fold
-        </button>
+        <strong>{open.length ? 'Cards' : 'Not told yet'}</strong>
+        <button data-tip="Fold to a thin strip" onClick={() => show(false)}>Fold</button>
       </header>
       <div className="questions-list">
-        {open.map((ask) => (
-          <div className="ask" key={ask.id}>
-            <Text ask={ask} />
-            <Reply s={s} ask={ask} />
-            <div className="ask-actions">
-              <button
-                data-tip="Show the message where this was asked"
-                onClick={() => {
+        {groups.map(({ kind, cards, name }) => (
+          <section key={kind}>
+            <div className="card-heading" style={{ color: `var(--${kind})` }}>
+              {name} {cards.length}
+              {kind === 'decision' && <button onClick={() => cards.forEach((a) => void setStatus(s, cardKey(a), 'done'))}>All seen</button>}
+            </div>
+            {cards.map((ask) => (
+              <div className={kind === 'ask' ? 'ask' : 'ask ' + kind} key={cardKey(ask)}>
+                <Text ask={ask} />
+                <Actions s={s} ask={ask} jump={() => {
                   goTo(s, ask)
                   if (narrow) show(false)
-                }}
-              >
-                Go to
-              </button>
-              <button data-tip="Settled already. Nothing is sent" onClick={() => setStatus(s, ask.id, 'done')}>
-                Done
-              </button>
-              <button data-tip="No answer needed. The agent hears it when you send" onClick={() => setStatus(s, ask.id, 'notneeded')}>
-                Not needed
-              </button>
-              <button data-tip="Take it off this list. Nothing is sent" onClick={() => setStatus(s, ask.id, 'hidden')}>
-                Hide
-              </button>
-            </div>
-          </div>
+                }} />
+              </div>
+            ))}
+          </section>
         ))}
         {untold.map((ask) => (
-          <div className="ask settled" key={ask.id}>
+          <div className={`ask settled ${ask.kind || ''}`} key={cardKey(ask)}>
             <Text ask={ask} />
             <div className="ask-outcome">Not needed. The agent doesn't know yet</div>
             <div className="ask-actions">
-              <button data-tip="Put it back on the list" onClick={() => setStatus(s, ask.id, 'open')}>
+              <button data-tip="Put it back on the list" onClick={() => setStatus(s, cardKey(ask), 'open')}>
                 Undo
               </button>
-              <button data-tip="Take it off this list without telling the agent" onClick={() => setStatus(s, ask.id, 'hidden')}>
+              <button data-tip="Take it off this list without telling the agent" onClick={() => setStatus(s, cardKey(ask), 'hidden')}>
                 Hide
               </button>
             </div>
           </div>
         ))}
         {settled.length > 0 && (
-          <button className="questions-past" aria-expanded={past} data-tip="Questions you answered, closed or hid" onClick={() => setPast(!past)}>
-            <Chev open={past} /> {settled.length} answered or hidden
+          <button className="questions-past" aria-expanded={past} data-tip="Cards you settled or hid" onClick={() => setPast(!past)}>
+            <Chev open={past} /> {settled.length} settled or hidden
           </button>
         )}
         {past &&
           settled.map((ask) => (
-            <div className="ask settled" key={ask.id}>
+            <div className={`ask settled ${ask.kind || ''}`} key={cardKey(ask)}>
               <Text ask={ask} />
               <div className="ask-outcome">{outcome(ask)}</div>
               <div className="ask-actions">
                 <button data-tip="Show the message where this was asked" onClick={() => goTo(s, ask)}>
                   Go to
                 </button>
-                <button data-tip="Put it back on the list" onClick={() => setStatus(s, ask.id, 'open')}>
+                <button data-tip="Put it back on the list" onClick={() => setStatus(s, cardKey(ask), 'open')}>
                   Reopen
                 </button>
               </div>
             </div>
           ))}
       </div>
-      <footer>
-        <Send s={s} />
-      </footer>
+      {(untold.length > 0 || open.some((a) => a.kind !== 'decision' && a.kind !== 'todo')) && <footer><Send s={s} /></footer>}
     </section>
   )
 }

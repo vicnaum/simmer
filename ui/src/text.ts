@@ -130,30 +130,35 @@ const quoteBlock = (html: string) =>
   `<div class="quoteblock"><button type="button" class="copy-code" data-tip="Copy quote">Copy</button><blockquote>${html || '<br>'}</blockquote></div>`
 /** A message with answers to questions (see questions.ts, compose): what was typed itself, then the answers. */
 export function answerParts(text: string) {
-  const heads = [...text.matchAll(/(?:^|\n\n)(Answer to|Not needed:) "([^"\n]*)" \(([\w.:-]+)\)(?:: )?/g)]
+  const heads = [...text.matchAll(/(?:^|\n\n)(Answer to|Not needed:|Done:|Won't do:|Challenged your decision) "([^"\n]*)" \(([\w.:-]+)\)(?:: )?/g)]
   return {
     own: heads.length ? text.slice(0, heads[0].index) : text,
     answers: heads.map((m, i) => ({
       id: m[3],
       question: m[2],
-      answer: m[1] === 'Answer to' ? text.slice(m.index! + m[0].length, heads[i + 1]?.index).trim() : undefined,
+      verb: m[1],
+      answer: text.slice(m.index! + m[0].length, heads[i + 1]?.index).trim(),
     })),
   }
 }
 /** The agent gets the plain text. The page shows each question small, with the answer under it. */
-export function renderPromptText(text: string, asked?: { id: string; question: string }[] | null) {
+export function renderPromptText(text: string, asked?: { kind?: string; id: string; question: string }[] | null) {
   const { own, answers } = answerParts(text)
   if (!answers.length) return renderTyped(text)
   return (
     (own.trim() ? renderTyped(own.trim()) : '') +
     `<div class="answers${own.trim() ? ' after' : ''}">` +
     answers
-      .map(({ id, question, answer }) => {
+      .map(({ id, question, answer, verb }) => {
+        const challenge = verb === 'Challenged your decision'
+        const kind = challenge ? 'decision' : verb === 'Answer to' ? 'ask' : 'todo'
+        const label = challenge ? 'Challenged' : verb === 'Answer to' ? '' : verb.slice(0, -1)
         // The message carries a shortened question. The whole one is known while it is on the session's list.
-        const whole = asked?.find((a) => a.id === id)?.question.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim()
-        const same = whole?.replace(/"/g, "'").startsWith(question.replace(/…$/, ''))
-        return `<div><span>${esc(same ? whole! : question)}</span>${
-          answer === undefined ? '<i>Not needed</i>' : `<b>${renderTyped(answer)}</b>`
+        const matches = asked?.filter((a) => a.id === id && (verb === 'Not needed:' ? a.kind !== 'decision' : (a.kind || 'ask') === kind))
+          .map((a) => a.question.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim())
+          .filter((whole) => whole.replace(/"/g, "'").startsWith(question.replace(/…$/, '')))
+        return `<div><span>${esc(matches?.length === 1 ? matches[0] : question)}</span>${
+          !answer && label ? `<i>${esc(label)}</i>` : `<b>${label ? esc(label) + ': ' : ''}${renderTyped(answer)}</b>`
         }</div>`
       })
       .join('') +

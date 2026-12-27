@@ -113,3 +113,10 @@ test('file:// links open the file on this Mac', () => {
   expect(md('[x](file://server/share/a.html)')).not.toContain('data-path')
   expect(md('[x](file:///a/%22onclick=%22x.html)')).toContain('data-path="/a/&quot;onclick=&quot;x.html"')
 })
+
+test('card outcomes keep the message separate and escape comments', () => {
+  const html = renderPromptText(`Start.\n\nDone: "Sign in" (db): <ready>\n\nChallenged your decision "Use SQL" (db): Why?`)
+  expect(html).toContain('Start.<div class="answers after">')
+  expect(html).toContain('<span>Sign in</span><b>Done: &lt;ready&gt;</b>')
+  expect(html).toContain('<span>Use SQL</span><b>Challenged: Why?</b>')
+})

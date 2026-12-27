@@ -1,4 +1,4 @@
-"""Questions agents put to the user (<ask> blocks, see ask_blocks), kept per branch in ~/.claude/sess/asks.json.
+"""Questions, decisions and todos (see ask_blocks), kept per branch in ~/.claude/sess/asks.json.
 
 The conversation file says what was asked; this store says what became of it, so it survives a slim, a distill and an
 account move: {since, branches: {branch key: {lineage, asks: {id: record}}}}. A record holds the question, where it
@@ -8,6 +8,7 @@ An answer is a message on its way: `message` is its outbox id until it is delive
 failed or cancelled the question counts as open again, with the answer still in the record, so no answer is lost."""
 import json
 import os
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -21,6 +22,9 @@ import transcript
 PATH = os.path.join(actions.SESS, "asks.json")
 SEEN = os.path.join(actions.SESS, "asks-seen.json")
 STATUSES = ("open", "done", "notneeded", "hidden")
+BLOCK = re.compile(rb"<(?:ask|decision|todo)(?: |\\t)")
+SEEN_VERSION = 2  # earlier offsets skipped decisions and todos
+DECISION_LIFETIME = 3 * 86400
 CHUNK = 8 * 1024 * 1024
 SETTLED_SHOWN = 30
 
@@ -68,11 +72,11 @@ def _read(path):
         while chunk := f.read(min(CHUNK, st.st_size - offset - len(rest))):
             data = rest + chunk
             end = data.rfind(b"\n") + 1         # only whole records
-            at = data.find(b"<ask ", 0, end)
-            while at >= 0:
+            stop = 0
+            while match := BLOCK.search(data, stop, end):
+                at = match.start()
                 start, stop = data.rfind(b"\n", 0, at) + 1, data.find(b"\n", at) + 1
                 found += _blocks(data[start:stop], offset + start)
-                at = data.find(b"<ask ", stop, end)
             offset += end
             rest = data[end:]
     dead = ()
@@ -104,13 +108,15 @@ def save_seen():
     """What was read from each conversation, so a restart doesn't read gigabytes again."""
     with _files_lock:
         files = {path: entry for path, entry in _files.items() if entry["state"][0][2] == 0 and os.path.exists(path)}
-    actions.atomic_json(SEEN, files, mode=0o600)
+    actions.atomic_json(SEEN, {"version": SEEN_VERSION, "files": files}, mode=0o600)
 
 
 def load_seen():
     try:
         with open(SEEN) as f:
-            _files.update(json.load(f))
+            cache = json.load(f)
+            if isinstance(cache, dict) and cache.get("version") == SEEN_VERSION:
+                _files.update(cache["files"])
     except (OSError, ValueError):
         pass
 
@@ -161,7 +167,8 @@ def collect(rows):
 def _merge(records, siblings, sid, entry, rewound_from, own_since):
     asked, closed, dropped = {}, {}, {}
     for pos, ts, part in entry["found"]:
-        iid = part["id"]
+        # A colon cannot occur in a block id. Keep existing ask keys unchanged.
+        iid = part["kind"] + ":" + part["id"] if part.get("kind") else part["id"]
         if ts < own_since:
             continue
         if pos in entry["dead"]:
@@ -172,7 +179,7 @@ def _merge(records, siblings, sid, entry, rewound_from, own_since):
             asked[iid] = pos, ts, part
             closed.pop(iid, None)
     for iid, (pos, ts, part) in asked.items():
-        body = {"question": part["question"], "options": part["options"]}
+        body = {k: v for k, v in part.items() if k != "id"}
         rec = records.get(iid)
         if rec is None:
             rec = records[iid] = {**body, "ts": ts, "status": "open", "at": ts}
@@ -234,11 +241,17 @@ def rows():
     branches = load().get("branches", {})
     states = _message_states(branches)
     out = {}
+    now = time.time()
     for key, branch in branches.items():
         shown = []
         for iid, rec in branch["asks"].items():
-            row = {k: rec[k] for k in ("question", "options", "status", "answer", "sid", "pos", "ts", "message", "at")
+            row = {k: rec[k] for k in ("kind", "question", "options", "status", "answer", "sid", "pos", "ts", "message", "at")
                    if k in rec}
+            if rec.get("kind") == "decision" and rec["status"] == "open":
+                # Age on read, including quiet sessions. Reopen starts a fresh interval.
+                expires = max(rec["ts"], rec["at"]) + DECISION_LIFETIME
+                if now > expires:
+                    row.update(status="done", at=expires)
             on_its_way = states.get(rec.get("message")) not in (None, "failed", "cancelled")
             if rec["status"] == "answered" and rec.get("message") and not on_its_way:
                 row["status"] = "open"
@@ -248,7 +261,7 @@ def rows():
         shown.sort(key=lambda r: r["ts"])
         settled = [r for r in shown if r["status"] != "open" and not r.get("tell")]
         hide = {r["id"] for r in sorted(settled, key=lambda r: r["at"])[:-SETTLED_SHOWN]}
-        out[key] = [r for r in shown if r["id"] not in hide]
+        out[key] = [{**r, "id": r["id"].split(":")[-1]} for r in shown if r["id"] not in hide]
     return out
 
 
