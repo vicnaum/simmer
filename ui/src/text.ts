@@ -25,6 +25,20 @@ const looksPath = (p: string) =>
   !/\s|[*?\[\]]/.test(p) &&
   !/^[a-z][a-z0-9+.-]*:\/\//i.test(p) &&
   (p.includes('/') || filePathSegment.test(p))
+/** Link targets are URL-encoded ("Logic%20Pro.app", already escaped for HTML): decode, then escape again. */
+function decoded(u: string) {
+  if (!/%[0-9a-f]{2}/i.test(u)) return u
+  try {
+    return esc(decodeURIComponent(u.replace(/&amp;/g, '&')))
+  } catch {
+    return u
+  }
+}
+/** "file:///Users/me/a%20b.html#top" -> the path on this Mac. Other hosts are not files here. */
+function fileUrl(token: string) {
+  const path = token.match(/^file:\/\/(?:localhost)?(\/[^?#]+)/i)?.[1]
+  return path && !/[\s*\[\]]/.test(path) ? decoded(path) : null
+}
 // A bare prose filename needs a letter in its stem and a letter at the start of its extension.
 // "e.g." loses its final period during tokenization, so exclude the resulting abbreviation here.
 const proseFilename = /\p{L}[^/]*\.[a-z][a-z0-9]{0,11}$/iu
@@ -53,17 +67,12 @@ function linkify(s: string, base: string, keep: (markup: string) => string) {
     if (url) return keep(extLink(url, t))
     // Codex cites with empty or pseudo targets ("[0](ctx)", "[0]()"): show the label, not a broken link.
     if (!u || u === 'ctx') return t
+    const file = fileUrl(u)
+    if (file) return keep(pathLink(file, t, base))
     // Codex links files with a line suffix: "plan.md:25", "app.py:12:3", "file.md#L25". Open the file itself.
     u = u.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/, '')
     if (!looksPath(u)) return m
-    // Markdown link targets are URL-encoded ("Logic%20Pro.app"); decode, then re-escape for the attribute.
-    let target = u
-    if (/%[0-9a-f]{2}/i.test(u)) {
-      try {
-        target = esc(decodeURIComponent(u.replace(/&amp;/g, '&')))
-      } catch {}
-    }
-    return keep(pathLink(target, t, base))
+    return keep(pathLink(decoded(u), t, base))
   })
   return linkUrls(s, keep)
 }
@@ -85,7 +94,14 @@ function linkTokens(s: string, base: string, keep: (markup: string) => string) {
             const path = tail ? token.slice(0, -tail.length) : token
             if (path.includes('\u0000')) return m
             const url = webUrl(path)
-            const link = url ? extLink(url, path) : looksProsePath(path) ? pathLink(path, path, base) : null
+            const file = fileUrl(path)
+            const link = url
+              ? extLink(url, path)
+              : file
+                ? pathLink(file, path, base)
+                : looksProsePath(path)
+                  ? pathLink(path, path, base)
+                  : null
             return link ? `${pre}${keep(link)}${tail}` : m
           }),
     )
@@ -102,7 +118,7 @@ function inline(s: string, base = '') {
     const spacedPath =
       /^(?:~\/|\/)[^\n*?\[\]<>|;&$`"']+$/.test(c) && /\s/.test(c) && !/\s-{1,2}[A-Za-z]/.test(c)
     return keep(
-      `<code>${url ? extLink(url, c) : looksPath(c) || spacedPath ? pathLink(c, c, base) : c}</code>`,
+      `<code>${url ? extLink(url, c) : fileUrl(c) ? pathLink(fileUrl(c)!, c, base) : looksPath(c) || spacedPath ? pathLink(c, c, base) : c}</code>`,
     )
   })
   const styled = linkify(text, base, keep)

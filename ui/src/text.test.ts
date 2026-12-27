@@ -101,3 +101,15 @@ test('sent files written as text, also inside a list, are unpacked', () => {
   expect(sentPaths(['["broken.html'])).toEqual(['["broken.html'])
   expect(sentPaths(undefined)).toEqual([])
 })
+
+test('file:// links open the file on this Mac', () => {
+  const named = md('[seven samples](file:///Users/demo/app/update-3/index.html). Next')
+  expect(named).toContain('data-path="/Users/demo/app/update-3/index.html"')
+  expect(named).toContain('>seven samples</a>. Next')
+  expect(md('see file:///Users/demo/a%20b.html#top, please')).toContain('data-path="/Users/demo/a b.html"')
+  expect(md('`file://localhost/Users/demo/a.html`')).toContain('data-path="/Users/demo/a.html"')
+  expect(renderPromptText('file:///Users/demo/a.html')).toContain('data-path="/Users/demo/a.html"')
+  // Another machine, and a path that tries to leave the attribute.
+  expect(md('[x](file://server/share/a.html)')).not.toContain('data-path')
+  expect(md('[x](file:///a/%22onclick=%22x.html)')).toContain('data-path="/a/&quot;onclick=&quot;x.html"')
+})
