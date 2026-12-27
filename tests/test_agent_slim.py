@@ -1,5 +1,6 @@
 import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -256,6 +257,37 @@ class RunnerTest(Sandboxed):
 def register_record(sid, name, when):
     return json.dumps({"type": "assistant", "sessionId": sid, "timestamp": when, "message": {"content": [
         {"type": "tool_use", "name": "Bash", "input": {"command": f"agent-chat register {name}"}}]}}) + "\n"
+
+
+class ChangingOverTest(Sandboxed):
+    def free(self):
+        with open(self.root / "changing-over.lock", "a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    def test_the_file_tells_whether_a_restart_would_cut_something_off(self):
+        seen = []
+
+        @actions.changing_over
+        def inner():
+            seen.append(self.free())
+
+        @actions.changing_over
+        def outer(fail):
+            inner()                 # steps call each other
+            seen.append(self.free())
+            if fail:
+                raise ValueError("refused")
+            return "done"
+        self.assertEqual(outer(False), "done")
+        self.assertTrue(self.free())
+        with self.assertRaises(ValueError):
+            outer(True)
+        self.assertTrue(self.free())
+        self.assertEqual(seen, [False] * 4)
 
 
 class SendDuringSlimTest(Sandboxed):

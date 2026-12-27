@@ -1,6 +1,7 @@
 """Simmer actions: the hook channel (dialogs waiting for the user), background jobs, resume / stop, uploads."""
 from pathlib import Path
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -67,6 +68,19 @@ def edit_json(path, default):
         yield data
         if json.dumps(data) != before:
             atomic_json(path, data)
+
+
+def changing_over(step):
+    """A step that stops, copies or starts a session: a restart of the server in the middle leaves it stopped. While any
+    runs, a shared lock is held on a file; whoever wants to restart asks for it alone (.scratch/busy.py, the updater).
+    The system drops it when this process ends, however that happens."""
+    @functools.wraps(step)
+    def run(*args, **kwargs):
+        os.makedirs(SESS, exist_ok=True)
+        with open(os.path.join(SESS, "changing-over.lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            return step(*args, **kwargs)
+    return run
 
 
 @contextmanager

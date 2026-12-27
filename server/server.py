@@ -3358,6 +3358,7 @@ def distill_publish_fork(work, plan):
     return done
 
 
+@actions.changing_over
 def distill_finish(sid, work_id, token):
     deadline = time.monotonic() + 900
     idle_since = None
@@ -3531,6 +3532,7 @@ def distill_apply_saved(work):
     return {"ok": True}
 
 
+@actions.changing_over
 def distill_recover(work):
     """The distiller ran out of context: continue it in a copy with tool output and thinking stripped, told
     where its summaries are. The main session is never changed by the strip (it makes a new transcript); in
@@ -3678,6 +3680,7 @@ def distill_revive_status(sid, work_id):
     return {"ready": True, "reason": "", "epochs": len(plan["epochs"]), "context": plan["context"]}
 
 
+@actions.changing_over
 def distill_revive(sid, work_id):
     """Apply this plan: the revived discussion goes through the normal Apply worker and publish."""
     work, raw = distill_revive_work(sid, work_id)
@@ -3777,6 +3780,7 @@ def slim_options(mode):
     return {"agents": agents}
 
 
+@actions.changing_over
 def slim_into_fork(sid, mode, keep, *, untouched=True):
     """closed session -> slimmed new fork (the original transcript is never modified); returns the fork id"""
     path = transcript_of(sid)
@@ -3820,6 +3824,7 @@ class SlimRestartFailed(ValueError):
         self.fork = fork
 
 
+@actions.changing_over
 def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None, stop_work=False, untouched=True):
     """stop_work: the user saw that background work still runs after the last turn, and chose to end it.
     untouched: leave the last `keep` messages as they are (not for the slims of agents and the automatic one)."""
@@ -4247,6 +4252,7 @@ def agent_slim_loop():
 
 
 @locked_session
+@actions.changing_over
 def api_rewind(body):
     import rewind
 
@@ -4267,6 +4273,7 @@ def api_rewind(body):
 
 
 @locked_session
+@actions.changing_over
 def api_resume(body):
     sid = body.get("sid", "")
     if sid.startswith("codex:"):
@@ -4303,6 +4310,7 @@ def projects_root(sid, path):
     return os.path.join(CC if profile.id == "a" or (profile.home / "projects").is_symlink() else profile.home, "projects")
 
 
+@actions.changing_over
 def move_closed_session(sid, path, cwd):
     """File a closed session under another folder, as Claude's own /cd does: a `relocated` record, then the files.
 
@@ -4376,6 +4384,7 @@ def open_fork(source, fork, *, task, name, cwd, start, model=None):
 
 
 @locked_session
+@actions.changing_over
 def api_fork(body):
     """Fork a session, closed or running, into a new session for another task. The source is never touched."""
     sid, mode, keep = body.get("sid", ""), body.get("mode"), body.get("keep", 0)
@@ -5789,6 +5798,7 @@ def continue_context(body, *, menu=False):
 
 
 @locked_session
+@actions.changing_over
 def api_continue_account(body):
     sid, account, keep = body.get("sid"), body.get("account"), body.get("keep", 0)
     mode = body.get("mode")
@@ -5959,6 +5969,7 @@ def stop_for_restart(profile, job, pid):
 
 
 @locked_session
+@actions.changing_over
 def api_restart(body):
     sid, job = body.get("sid"), body.get("job")
     if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
@@ -6332,6 +6343,7 @@ def _apply_file(sid, path, rec, data, first, expected_size):
 
 
 @locked_session
+@actions.changing_over
 def api_edit_messages(body):
     """Correct earlier messages in place, keeping everything after them. The cache stays valid up to the first one."""
     sid, edits = body.get("sid", ""), body.get("edits")
@@ -6368,6 +6380,7 @@ def api_edit_messages(body):
 
 
 @locked_session
+@actions.changing_over
 def api_edit_undo(body):
     sid, stamp = body.get("sid", ""), body.get("undo", "")
     if not re.fullmatch(r"\d{8}-\d{6}", stamp or ""):
