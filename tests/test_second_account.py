@@ -87,6 +87,96 @@ class SecondAccountTest(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "fresh" / "settings.json").read_text())["permissions"],
                          {"allow": ["Bash(*)"]})
 
+    def days(self, home):
+        return share_claude_work.kept_days(json.loads((home / "settings.json").read_text()))
+
+    def linked_with(self, b):
+        """Set b up, and return how long it kept conversations at the moment of each link."""
+        seen, link = [], Path.symlink_to
+
+        def watched(path, target, **options):
+            if path.parent == b:
+                seen.append(self.days(b))
+            return link(path, target, **options)
+        with patch.object(Path, "symlink_to", watched):
+            second_account.choose(str(b))
+        self.assertGreaterEqual(len(seen), len(share_claude_work.DIRECTORIES) + 1)
+        return seen
+
+    def test_nothing_is_linked_before_the_folder_keeps_the_first_accounts_conversations(self):
+        """Seen in a real folder: logged in, no work yet, and a settings.json that Claude had made by itself. It was
+        taken for the user's own and linked without cleanupPeriodDays: Claude would have deleted the first account's
+        conversations after 30 days."""
+        (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 100500, "model": "opus"}))
+        login = {"oauthAccount": {"accountUuid": "u"}, "remoteControlAtStartup": False}
+        for name, settings in (("new", None), ("made-by-claude", {"remoteControlAtStartup": False}),
+                               ("own", {"model": "haiku"}), ("own-short", {"model": "haiku", "cleanupPeriodDays": 7})):
+            with self.subTest(name):
+                b = self.root / name
+                if settings is not None:
+                    (b / "sessions").mkdir(parents=True)
+                    (b / "settings.json").write_text(json.dumps(settings))
+                    (b / ".claude.json").write_text(json.dumps(login))
+                self.assertEqual(set(self.linked_with(b)), {100500})
+                kept = json.loads((b / "settings.json").read_text())
+                self.assertEqual(kept["cleanupPeriodDays"], 100500)
+                self.assertEqual(kept["model"], "haiku" if name.startswith("own") else "opus")
+                if settings is not None:
+                    self.assertEqual(json.loads((b / ".claude.json").read_text()), login)
+                second_account.choose("")
+
+    def test_without_a_setting_of_the_first_account_claudes_30_days_count(self):
+        b = self.root / "own"
+        b.mkdir()
+        (b / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 7}))
+        self.assertEqual(set(self.linked_with(b)), {30})
+        second_account.choose("")
+        longer = self.root / "longer"
+        longer.mkdir()
+        (longer / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 365}))
+        self.assertEqual(set(self.linked_with(longer)), {365})
+
+    def test_unreadable_settings_leave_the_folder_unlinked(self):
+        for broken in (self.a, self.root / "work"):
+            with self.subTest(broken.name):
+                (self.root / "work").mkdir(exist_ok=True)
+                (broken / "settings.json").write_text('{"cleanup')
+                with self.assertRaises(ValueError):
+                    second_account.choose(str(self.root / "work"))
+                self.assertFalse(any(p.is_symlink() for p in (self.root / "work").iterdir()))
+                (broken / "settings.json").unlink()
+
+    def test_a_folder_linked_by_an_earlier_version_is_repaired(self):
+        b = self.root / "work"
+        second_account.choose(str(b))
+        (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 100500}))
+        for mirrored in (True, False):          # both as 0.4.0 and 0.5.0 could leave them
+            with self.subTest(mirrored=mirrored):
+                (self.state / "settings.json").write_text(json.dumps(
+                    {"claude_profile_b": str(b), "claude_profile_b_mirror": mirrored}))
+                (b / "settings.json").write_text('{"remoteControlAtStartup": false}')
+                stamp = actions.sync_b_settings()       # as at every start
+                self.assertEqual(self.days(b), 100500)
+                (b / "settings.json").write_text(json.dumps(
+                    {**json.loads((b / "settings.json").read_text()), "cleanupPeriodDays": 7}))
+                actions.sync_b_settings(stamp)          # and as the watcher does
+                self.assertEqual(self.days(b), 100500)
+
+    def test_a_folder_that_shares_nothing_keeps_its_own_time(self):
+        b = self.root / "own"
+        (b / "projects" / "p").mkdir(parents=True)
+        (b / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 7}))
+        (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 100500}))
+        second_account.choose(str(b))
+        self.assertEqual(self.days(b), 7)
+
+    def test_a_folder_that_followed_the_first_account_follows_it_again(self):
+        (self.a / "settings.json").write_text('{"model": "opus"}')
+        b = self.root / "work"
+        second_account.choose(str(b))
+        second_account.choose("")
+        self.assertFalse(second_account.choose(str(b))["own_settings"])
+
     def test_only_a_running_session_holds_up_remote_control(self):
         b = self.root / "own"
         (b / "projects").mkdir(parents=True)

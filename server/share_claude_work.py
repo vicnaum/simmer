@@ -11,7 +11,20 @@ DIRECTORIES = ("projects", "file-history", "paste-cache", "agents", "hooks", "pl
                "tasks", "notes", "commands", "rules", "output-styles")
 HISTORY = "history.jsonl"
 BACKUP = "pre-link-backup"
+KEEP_DAYS = 30          # what Claude does without a cleanupPeriodDays setting
 SID = re.compile(r"[a-f0-9-]{36}")
+
+
+def kept_days(settings):
+    """How long Claude keeps conversations with these settings. It deletes older ones at a start, also through a
+    link: an account that keeps them for a shorter time than the first one would delete the first one's."""
+    days = settings.get("cleanupPeriodDays")
+    return days if isinstance(days, (int, float)) and not isinstance(days, bool) else KEEP_DAYS
+
+
+def links_work(home):
+    """Whether any of this folder's work is the first account's."""
+    return any((home / name).is_symlink() for name in (*DIRECTORIES, HISTORY))
 
 
 def history_lines(path, tests):
@@ -83,8 +96,11 @@ def preflight(a, b, state, steps):
         path = b / name
         if path.is_symlink() or json.loads(path.read_text()).get("remoteControlAtStartup") is not False:
             raise ValueError(f"Check B Remote Control in {name}")
-    if json.loads((b / "settings.json").read_text()).get("env", {}).get(
-            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") != "1":
+    own = json.loads((b / "settings.json").read_text())
+    first = json.loads((a / "settings.json").read_text()) if (a / "settings.json").exists() else {}
+    if kept_days(own) < kept_days(first):
+        raise ValueError("cleanupPeriodDays in B's settings.json is lower than in A's: B would delete A's conversations")
+    if own.get("env", {}).get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") != "1":
         raise ValueError("Start Simmer with the second account set up first (it mirrors the settings)")
     conflicts, owners = [], set()
     for name in (*DIRECTORIES, HISTORY):

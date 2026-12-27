@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import claude_profiles
 import driver
+import share_claude_work
 
 CLAUDE_HOME = os.path.expanduser(os.environ.get("SESS_CLAUDE_HOME", "~/.claude"))
 SESS = os.path.expanduser(os.environ.get("SESS_DIR") or os.path.join(CLAUDE_HOME, "sess"))
@@ -150,6 +151,22 @@ def sync_skill_links(a, b):
             dest.symlink_to(item)
 
 
+def keep_conversations(settings, first):
+    """These settings of a second account, changed so that it keeps the conversations at least as long as the first."""
+    if share_claude_work.kept_days(settings) >= share_claude_work.kept_days(first):
+        return settings
+    return {**settings, "cleanupPeriodDays": share_claude_work.kept_days(first)}
+
+
+def protect_conversations(first, home):
+    """Before a folder is linked to the first account's conversations: its own settings must not delete them."""
+    with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:b"):
+        settings = read_claude_settings(home / "settings.json")
+        safe = keep_conversations(settings, read_claude_settings(first / "settings.json"))
+        if safe != settings:
+            atomic_json(home / "settings.json", safe, indent=2)
+
+
 def sync_b_settings(previous=None):
     """Mirror A on startup and source changes. Serialize with temporary /model edits."""
     profiles = claude_profiles.configured()
@@ -161,7 +178,7 @@ def sync_b_settings(previous=None):
         return None
     ensure_b_hooks(b)
     if not claude_profiles.mirrors_settings():
-        return guard_b_settings(target)
+        return guard_b_settings(target, source)
     with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:b"):
         raw = source.read_bytes() if source.exists() else b"{}"
         stamp = (target, hashlib.sha256(raw).digest())
@@ -169,7 +186,8 @@ def sync_b_settings(previous=None):
             settings = read_claude_settings(target)
             env = settings.get("env", {})
             if (settings.get("remoteControlAtStartup") is False and settings.get("agentPushNotifEnabled") is False
-                    and isinstance(env, dict) and env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == "1"):
+                    and isinstance(env, dict) and env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == "1"
+                    and keep_conversations(settings, json.loads(raw)) == settings):
                 sync_skill_links(a, b)
                 return stamp
         incoming = json.loads(raw)
@@ -196,6 +214,7 @@ def sync_b_settings(previous=None):
                      and not (_local_env(k) and incoming.get("env", {}).get(k) == v)}
         shared_env = {k: v for k, v in incoming.get("env", {}).items() if not _local_env(k)}
         merged["env"] = {**local_env, **shared_env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        merged = keep_conversations(merged, incoming)
         if merged != local:
             atomic_json(target, merged, indent=2)
         current = {"target": str(target), "keys": sorted(mirrored), "env": sorted(shared_env)}
@@ -205,9 +224,9 @@ def sync_b_settings(previous=None):
         return stamp
 
 
-def guard_b_settings(target):
+def guard_b_settings(target, source):
     """A second account with settings of its own: keep them, and only make sure Remote Control, push notifications
-    and Claude's non-essential traffic stay off for it."""
+    and Claude's non-essential traffic stay off for it, and that it doesn't delete conversations it shares."""
     with session_lock("claude-user-settings:b"):
         local = read_claude_settings(target) if target.exists() else {}
         env = local.get("env", {})
@@ -215,6 +234,8 @@ def guard_b_settings(target):
             raise ValueError("Claude settings env must be an object")
         wanted = {**local, "remoteControlAtStartup": False, "agentPushNotifEnabled": False,
                   "env": {**env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}}
+        if share_claude_work.links_work(target.parent):
+            wanted = keep_conversations(wanted, read_claude_settings(source))
         if wanted != local:
             atomic_json(target, wanted, indent=2)
     return (target, b"own settings")

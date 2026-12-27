@@ -9,8 +9,11 @@ similar folders are links to the first account's. Then a session can continue on
 already holds its own work is used as it is (its sessions show, but they can't move to the other account); moving
 existing work over is share_claude_work.py's job and is not done from the page.
 
-A folder without a settings.json of its own follows the first account's settings (actions.sync_b_settings). One that
-already has its own keeps them; Simmer only turns Remote Control, push notifications and non-essential traffic off."""
+A folder without settings of its own follows the first account's settings (actions.sync_b_settings). One that
+already has its own keeps them; Simmer only turns Remote Control, push notifications and non-essential traffic off.
+
+Claude deletes conversations older than cleanupPeriodDays when it starts, also through a link. So a folder is linked
+only after its settings.json keeps them at least as long as the first account's."""
 import json
 import os
 from pathlib import Path
@@ -74,8 +77,24 @@ def _fresh(home):
     return not any(os.path.lexists(home / name) for name in (*share_claude_work.DIRECTORIES, share_claude_work.HISTORY))
 
 
+# What Claude (or Simmer) writes into a settings.json by itself, before the user chose anything there.
+_NOT_CHOSEN = {"$schema", "theme", "remoteControlAtStartup", "agentPushNotifEnabled", "env"}
+
+
+def _own_settings(home):
+    """Whether the folder has settings the user made. They are kept as they are; any other folder follows the first
+    account's. A settings.json alone proves nothing: Claude writes one at its first start."""
+    settings = actions.read_claude_settings(home / "settings.json")
+    if actions.read_claude_settings(claude_profiles.state_home() / "claude-settings-mirror.json").get(
+            "target") == str(home / "settings.json"):
+        return False        # it followed the first account's before
+    return bool(settings.keys() - _NOT_CHOSEN
+                or settings.get("env", {}) not in ({}, {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}))
+
+
 def _share(a, b):
-    """Link the shared folders of a new second account to the first account's."""
+    """Link the shared folders of a new second account to the first account's. Its settings come first: see above."""
+    actions.protect_conversations(a, b)
     for name in share_claude_work.DIRECTORIES:
         (a / name).mkdir(parents=True, exist_ok=True)
     (a / share_claude_work.HISTORY).touch(exist_ok=True)
@@ -149,8 +168,7 @@ def choose(folder):
     if home == a or a in home.parents or home in a.parents:
         raise ValueError("The second account needs its own folder, apart from Claude's usual one.")
     created = not home.exists()
-    # Settings the folder already has are kept as they are; only a folder without them follows the first account's.
-    own_settings = not created and (home / "settings.json").exists()
+    own_settings = not created and _own_settings(home)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     if created or _fresh(home):
         _share(a, home)
