@@ -56,7 +56,7 @@ export function prepare(key: string, id: string, answer?: Answer) {
 /** The server has this message, so its record holds the answers and gives them back if it fails. Drafts kept here
  *  would go out again with a later question of the same id. */
 export function taken(item: RecordItem, asks?: AskMessage) {
-  if (asks) for (const id of Object.keys(asks.answers)) prepare(asks.key, id)
+  if (asks) for (const id of [...Object.keys(asks.answers), ...asks.notneeded]) prepare(asks.key, id)
   else if (item.state !== 'failed')
     for (const s of Object.values(useStore.getState().data?.sessions || {}))
       for (const ask of s.asks || []) if (ask.message === item.id) prepare(s.key, cardKey(ask))
@@ -103,7 +103,7 @@ const title = (question: string) => {
   const line = question.replace(/[*`]/g, '').replace(/"/g, "'").replace(/\s+/g, ' ').trim()
   return line.length > 90 ? line.slice(0, 89).trimEnd() + '…' : line
 }
-export function compose(answers: { ask: AskText; answer: Answer }[], notneeded: AskText[]) {
+export function compose(answers: { ask: AskText; answer: Answer }[], notneeded: { ask: AskText; comment?: string }[]) {
   return [
     ...answers.map(({ ask, answer }) => {
       const ref = `"${title(ask.question.split('\n')[0])}" (${ask.id})`
@@ -114,7 +114,7 @@ export function compose(answers: { ask: AskText; answer: Answer }[], notneeded: 
       const pick = answer.pick && answer.pick + (/[.!?]$/.test(answer.pick) ? '' : '.')
       return `Answer to "${title(ask.question)}" (${ask.id}): ${[pick, answer.text?.trim()].filter(Boolean).join(' ')}`
     }),
-    ...notneeded.map((ask) => `Not needed: "${title(ask.question)}" (${ask.id})`),
+    ...notneeded.map(({ ask, comment }) => `Not needed: "${title(ask.question)}" (${ask.id})${comment ? ': ' + comment : ''}`),
   ].join('\n\n')
 }
 
@@ -133,7 +133,7 @@ export function current(s: Session) {
       .filter((ask) => (ask.status === 'open' && ask.kind !== 'todo') || (ask.kind === 'report' && ask.status === 'done'))
       .map((ask) => ({ ask, answer: answerOf(ask, drafts[s.key]) }))
       .filter(({ answer }) => given(answer)),
-    notneeded: list.filter((ask) => ask.tell),
+    notneeded: list.filter((ask) => ask.tell).map((ask) => ({ ask, comment: drafts[s.key]?.[cardKey(ask)]?.text?.trim() })),
   }
 }
 
@@ -159,7 +159,7 @@ export function sendAnswers(s: Session, box?: Box, todo?: { ask: Ask; answer: An
     const sent = enqueue(s, [typed?.text.trim(), compose(ready, notneeded)].filter(Boolean).join('\n\n'), typed?.attachments, {
       key: s.key,
       answers: Object.fromEntries(ready.map(({ ask, answer }) => [cardKey(ask), answer])),
-      notneeded: notneeded.map((a) => a.id),
+      notneeded: notneeded.map(({ ask }) => ask.id),
     })
     if (!sent) return
     box?.sent()

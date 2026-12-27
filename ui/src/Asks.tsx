@@ -99,6 +99,7 @@ function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) 
   const busy = useStore((st) => st.busy['asks:' + s.key])
   const terminal = s.running && s.kind !== 'bg'
   const go = jump && <button onClick={jump}>Go to</button>
+  const comment = text?.trim() ? ', with comment' : ''
   const hide = <button data-tip="Take it off this list. Nothing is sent" onClick={() => setStatus(s, id, 'hidden')}>Hide</button>
   if (ask.kind === 'todo') {
     const send = (pick: string) => {
@@ -107,9 +108,9 @@ function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) 
     return <>
       <Reply s={s} ask={ask} send={() => send('Done')} />
       <div className="ask-actions" data-tip={terminal ? 'Move this session to the background to reply here' : undefined}>
-        <button className="todo-done" disabled={terminal || busy} onClick={() => send('Done')}>{text?.trim() ? 'Done, with comment' : 'Done!'}</button>
-        <button disabled={terminal || busy} onClick={() => send('Not needed')} data-tip="Tell the agent, with your comment if you wrote one">Not needed</button>
-        <button disabled={terminal || busy} onClick={() => send("Won't do")}>Don't want to</button>
+        <button className="todo-done" disabled={terminal || busy} onClick={() => send('Done')}>{comment ? 'Done' + comment : 'Done!'}</button>
+        <button disabled={terminal || busy} onClick={() => send('Not needed')} data-tip="Tell the agent, with your comment if you wrote one">Not needed{comment}</button>
+        <button disabled={terminal || busy} onClick={() => send("Won't do")}>Don't want to{comment}</button>
         {hide}{go}
       </div>
     </>
@@ -129,7 +130,7 @@ function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) 
     {jump ? <div className="ask-actions">
       {go}
       <button data-tip="Settled already. Nothing is sent" onClick={() => setStatus(s, id, 'done')}>Done</button>
-      <button data-tip="No answer needed. The agent hears it when you send" onClick={() => setStatus(s, id, 'notneeded')}>Not needed</button>
+      <button data-tip="No answer needed. The agent hears it when you send" onClick={() => setStatus(s, id, 'notneeded')}>Not needed{comment}</button>
       {hide}
     </div> : given(answer) &&
       <div className="ask-actions"><Send s={s} /></div>}
@@ -240,7 +241,7 @@ export function AnswersAlong({ s }: { s: Session }) {
         </span>
       ))}
       {notneeded.length > 0 && (
-        <span className="answer-chip" data-tip={notneeded.map((a) => a.question).join('\n')}>
+        <span className="answer-chip" data-tip={notneeded.map(({ ask, comment }) => ask.question + (comment ? '\n' + comment : '')).join('\n')}>
           <b>{notneeded.length} not needed</b>
         </span>
       )}
@@ -325,6 +326,7 @@ export function Questions({ s }: { s: Session }) {
     save(FOLDS, next)
   }
   const width = load(WIDTH, 0)
+  const notes = new Map(untold.flatMap((a) => drafts?.[cardKey(a)]?.text?.trim() ? [[cardKey(a), drafts[cardKey(a)].text!.trim()] as const] : []))
   const isPrepared = (ask: Ask) => prepared(ask, drafts)
   const groups = (['todo', 'ask', 'report', 'decision'] as Kind[]).map((kind) => {
     const cards = open.filter((a) => (a.kind || 'ask') === kind)
@@ -369,6 +371,7 @@ export function Questions({ s }: { s: Session }) {
           <div className={`ask settled ${ask.kind || ''}`} key={cardKey(ask)}>
             <Text ask={ask} />
             <div className="ask-outcome">Not needed. The agent doesn't know yet</div>
+            {notes.has(cardKey(ask)) && <div className="ask-outcome">Your comment: {notes.get(cardKey(ask))}</div>}
             <div className="ask-actions">
               <button data-tip="Put it back on the list" onClick={() => setStatus(s, cardKey(ask), 'open')}>
                 Undo

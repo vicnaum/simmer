@@ -153,6 +153,8 @@ try {
     else {
       await panel.getByLabel('Comment').fill('Ready.')
       await button('Done, with comment').waitFor()
+      await button('Not needed, with comment').waitFor()
+      await button("Don't want to, with comment").waitFor()
       await panel.getByLabel('Comment').press('Meta+Enter')
     }
     await panel.locator('.questions-past').click()

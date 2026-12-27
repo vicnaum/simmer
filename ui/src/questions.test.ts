@@ -41,7 +41,7 @@ test('one paragraph per question, in the agreed form', () => {
         { ask: ask('b'), answer: { text: 'neither' } },
         { ask: ask('c'), answer: { pick: 'No' } },
       ],
-      [ask('d')],
+      [{ ask: ask('d') }],
     ),
   ).toBe(
     `Answer to "Which 'a'?" (a): Yes. soon\n\nAnswer to "Which 'b'?" (b): neither\n\nAnswer to "Which 'c'?" (c): No.\n\nNot needed: "Which 'd'?" (d)`,
@@ -141,7 +141,7 @@ test('not needed alone can be told, and undoing it leaves nothing to tell', asyn
   const fetch = vi.fn(async (_: string, _init: RequestInit) => Response.json({ ok: true }))
   vi.stubGlobal('fetch', fetch)
   await setStatus(s, 'a', 'notneeded')
-  expect(current(s).notneeded.map((a) => a.id)).toEqual(['a'])
+  expect(current(s).notneeded.map(({ ask }) => ask.id)).toEqual(['a'])
   await new Promise((done) => setTimeout(done, 5))
   await setStatus(s, 'a', 'hidden')
   expect(current(s).notneeded).toEqual([])
@@ -150,6 +150,17 @@ test('not needed alone can be told, and undoing it leaves nothing to tell', asyn
   await sendAnswers(s)
   await vi.waitFor(() => expect(bodies(fetch, 'send')).toHaveLength(1))
   expect(bodies(fetch, 'send')[0]).toMatchObject({ text: `Not needed: "Which 'a'?" (a)`, asks: { answers: {}, notneeded: ['a'] } })
+})
+
+test('not needed on a question takes the comment along, and it does not come back with a later question', async () => {
+  const s = session(ask('a', { status: 'notneeded', tell: true }))
+  prepare(s.key, 'a', { pick: 'Yes', text: ' We dropped that. ' })
+  const fetch = vi.fn(async (_: string, _init: RequestInit) => Response.json({ item: { id: 'm', text: '', state: 'handed', created: 1 }, outbox_sid: 'sid' }))
+  vi.stubGlobal('fetch', fetch)
+  await sendAnswers(s)
+  await vi.waitFor(() => expect(bodies(fetch, 'send')).toHaveLength(1))
+  expect(bodies(fetch, 'send')[0]).toMatchObject({ text: `Not needed: "Which 'a'?" (a): We dropped that.`, asks: { answers: {}, notneeded: ['a'] } })
+  await vi.waitFor(() => expect(useAsks.getState().drafts[s.key]?.a).toBeUndefined())
 })
 
 test('an answer that came back is prepared again, unless changed or no longer an option', () => {
