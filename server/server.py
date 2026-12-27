@@ -15,6 +15,7 @@ import logging
 from collections import defaultdict, OrderedDict
 from contextlib import contextmanager, nullcontext
 import ctypes
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache, wraps
@@ -95,17 +96,28 @@ def refresh_codex_usage(now):
         pass
 
 
-def status_snapshots():
+@lru_cache(maxsize=8192)
+def _status_file(path, signature):
+    with open(path) as stream:
+        return json.load(stream)
+
+
+def status_snapshots(*, refresh=False):
+    if refresh:
+        _status_file.cache_clear()
     out = {}
     launches = actions.launched()
     for f in glob.glob(os.path.join(STATUS_DIR, "*.json")):
         try:
-            with open(f) as stream:
-                s = json.load(stream)
+            mark = file_mark(f)
+            if mark is None:
+                continue
+            s = _status_file(f, mark)
         except (OSError, ValueError):
             continue
         if isinstance(s, dict) and s.get("sid"):
-            s["account"] = claude_profiles.snapshot_account(Path(f).stem, s, launches)
+            # A legacy snapshot's owner can change without rewriting the file.
+            s = dict(s, account=claude_profiles.snapshot_account(s["sid"], s, launches))
             key = (s["sid"], s["account"])
             if key not in out or (out[key].get("ts") or 0) < (s.get("ts") or 0):
                 out[key] = s
@@ -269,44 +281,59 @@ def codex_ctx(t):
     return res
 
 
-def codex_rows(days, kept, names, wait=False, *, paths=None):
+def codex_rows(days, kept, names, wait=False, *, paths=None, cache=None):
     """Codex threads from the last successful app-server snapshot."""
     threads = BRIDGE.list(days, kept, wait=wait)
     with BRIDGE.lock:
         terminals = BRIDGE.terminals.copy()
     rows = []
     for t in threads:
-        st = t.get("status") or {}
-        typ = st.get("type")
-        flags = st.get("activeFlags") or []
-        waiting = any("waiting" in f.lower() for f in flags)
-        status = "waiting" if waiting else {"active": "busy", "idle": "idle"}.get(typ, "closed")
-        tid = t["id"]
-        if paths is not None and t.get("path"):
-            paths["codex:" + tid] = t["path"]
-        title = t.get("name") or (t.get("preview") or "").strip().split("\n")[0][:80] or tid[:8]
-        title_source = "ai" if t.get("name") else "preview"
+        tid, path = t["id"], t.get("path")
+        key = "codex:" + tid
+        if paths is not None and path:
+            paths[key] = path
         settings = BRIDGE.thread_settings(t)
-        rows.append(dict(
-            key="codex:" + tid, lineage="codex:" + tid, sid="codex:" + tid, members=1, title=title,
-            title_source=title_source, agent_only=transcript.agent_only(t.get("path"), codex=True),
-            name=t.get("agentNickname"), agent=names.get(tid), state="done" if t.get("_archived") else "active",
-            running=typ in ("active", "idle") and not t.get("_archived"),
-            status=status, kind="codex", codex_terminal=tid in terminals, holders=1, pid=None,
-            ctx=codex_ctx(t)[0], codex_window=codex_ctx(t)[1], model=t.get("model") or "",
-            stripped=False, req_sent=None, warm_until=None, in_flight=typ == "active", pending=[],
-            last_real=None, last_activity=t.get("updatedAt"), last_prompt=(t.get("preview") or "")[:300],
-            last_prompt_at=t.get("updatedAt"), prompts=0, cwd=t.get("cwd") or "?", card=False,
-            first_prompt=(t.get("preview") or "")[:600],
-            cost=dict(turn_warm=0, turn_cold=0), hold_until=None, keepalive=None, job=None, bg_state=None,
-            waiting_for="approval" if waiting else None, perm=None, sess_hooks=True, cli="codex",
-            failed="error" if typ == "systemError" and not t.get("_archived") else None,
-            parent=("codex:" + t["parentThreadId"]) if t.get("parentThreadId") else None,
-            role=t.get("agentRole"), forked_from=t.get("forkedFromId"), effort=settings["reasoning_effort"],
-            daybreak_enabled=settings["daybreak_enabled"],
-            daybreak_availability=settings["daybreak_availability"],
-            pending_model=settings["pending_model"], pending_effort=settings["pending_effort"]))
+        if cache is None:
+            rows.append(codex_row(t, names, terminals, settings))
+            continue
+        mark = file_mark(path)
+        if mark is None and path and str(path).endswith(".jsonl"):
+            mark = ("compressed", file_mark(str(path) + ".zst"))
+        inputs = (t, mark, settings, tid in terminals, names.get(tid))
+        rows.append(cache.row(key, inputs, lambda _: codex_row(t, names, terminals, settings)))
     return rows
+
+
+def codex_row(t, names, terminals, settings):
+    st = t.get("status") or {}
+    typ = st.get("type")
+    flags = st.get("activeFlags") or []
+    waiting = any("waiting" in f.lower() for f in flags)
+    status = "waiting" if waiting else {"active": "busy", "idle": "idle"}.get(typ, "closed")
+    tid = t["id"]
+    title = t.get("name") or (t.get("preview") or "").strip().split("\n")[0][:80] or tid[:8]
+    title_source = "ai" if t.get("name") else "preview"
+    ctx, window = codex_ctx(t)
+    return dict(
+        key="codex:" + tid, lineage="codex:" + tid, sid="codex:" + tid, members=1, title=title,
+        title_source=title_source, agent_only=transcript.agent_only(t.get("path"), codex=True),
+        name=t.get("agentNickname"), agent=names.get(tid), state="done" if t.get("_archived") else "active",
+        running=typ in ("active", "idle") and not t.get("_archived"),
+        status=status, kind="codex", codex_terminal=tid in terminals, holders=1, pid=None,
+        ctx=ctx, codex_window=window, model=t.get("model") or "",
+        stripped=False, req_sent=None, warm_until=None, in_flight=typ == "active", pending=[],
+        last_real=None, last_activity=t.get("updatedAt"), last_prompt=(t.get("preview") or "")[:300],
+        last_prompt_at=t.get("updatedAt"), prompts=0, cwd=t.get("cwd") or "?", card=False,
+        first_prompt=(t.get("preview") or "")[:600],
+        cost=dict(turn_warm=0, turn_cold=0), hold_until=None, keepalive=None, job=None, bg_state=None,
+        waiting_for="approval" if waiting else None, perm=None, sess_hooks=True, cli="codex",
+        failed="error" if typ == "systemError" and not t.get("_archived") else None,
+        parent=("codex:" + t["parentThreadId"]) if t.get("parentThreadId") else None,
+        role=t.get("agentRole"), forked_from=t.get("forkedFromId"), effort=settings["reasoning_effort"],
+        daybreak_enabled=settings["daybreak_enabled"],
+        daybreak_availability=settings["daybreak_availability"],
+        pending_model=settings["pending_model"], pending_effort=settings["pending_effort"])
+
 
 COLD_CONFIRM_USD = float(os.environ.get("SESS_COLD_CONFIRM_USD", "0.3"))   # ask before a cold send costing more
 PATHS = {}         # session id -> transcript path (filled by collect, looked up on demand otherwise)
@@ -884,7 +911,7 @@ def head_facts(path):
     return facts
 
 
-def title_heads(view, sid, heads):
+def title_heads(view, sid, heads, lineage=None):
     """Include parents and split siblings even when their rows are outside the date filter. A copy made for another
     task (Fork for a task) has a title of its own and never lends it to the session it came from."""
     if not view:
@@ -897,7 +924,7 @@ def title_heads(view, sid, heads):
 
     titles = {member: head for member, head in heads.items() if not other_task(member)}
     if view:
-        for member in view.lineage_members(sid):
+        for member in (view.lineage_members(sid) if lineage is None else lineage):
             if member in titles or other_task(member):
                 continue
             try:
@@ -1244,9 +1271,63 @@ def is_scratch_path(path):
             or os.sep + ".scratch" + os.sep in path + os.sep)
 
 
-def collect(days, wait_codex=False):
+def file_mark(path):
+    if path:
+        try:
+            st = os.stat(path)
+            return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+        except OSError:
+            pass
+    return None
+
+
+class RowCache:
+    """One generation of base rows. session_snapshot serializes collections.
+    Never put project, cost, status, worker or other cross-row overlays in here."""
+    def __init__(self):
+        self.rows = {}
+        self.check = False
+        self.check_at = time.monotonic() + 180
+
+    def row(self, key, inputs, build, warnings=None):
+        previous = self.rows.get(key)
+        hit = previous and previous[0] == inputs
+        if hit and not self.check:
+            return previous[1].copy()
+        issues = []
+        fresh = build(issues)
+        if hit and previous[1] != fresh:
+            old = previous[1]
+            fields = sorted(k for k in old.keys() | fresh.keys() if k not in old or k not in fresh or old[k] != fresh[k])
+            logging.warning("Session list mismatch for %s in %s", key, fields)
+        if issues:
+            self.rows.pop(key, None)
+            warnings.extend(w for w in issues if w not in warnings)
+        else:
+            # Live records and thread status dictionaries can change in place.
+            self.rows[key] = deepcopy(inputs), fresh.copy()
+        return fresh
+
+
+_list_cache = RowCache()
+
+
+def collect(days, wait_codex=False, *, verify=False):
+    """verify is for isolated replays with fixed inputs, never the live request path."""
     now = time.time()
     rev = revision()
+    result = _collect(days, wait_codex, now, rev, _list_cache)
+    if verify:
+        reference = RowCache()
+        reference.check_at = 0
+        full = _collect(days, wait_codex, now, rev, reference)
+        if full != result:
+            raise AssertionError([k for k in full.keys() | result.keys() if full.get(k) != result.get(k)])
+    return result
+
+
+def _collect(days, wait_codex, now, rev, cache):
+    cache.check = time.monotonic() >= cache.check_at
     known_costs = SESSION_COSTS.get()
     settings = defaults.load()
     cut = now - days * 86400
@@ -1285,6 +1366,10 @@ def collect(days, wait_codex=False):
     rows, agent_paths, asked = [], {}, []
     topology = {**{sid: {} for sid in live_by_sid}, **facts}
     boxes = outbox.box_saved()
+    lineages = defaultdict(list)
+    for sid in facts:
+        lineages[roots.get(sid, sid)].append(sid)
+    return_mark = file_mark(RETURNER.path)
     for bid, members in groups.items():
         members = [sid for sid in members if not launched_by_sess.get(sid, {}).get("distiller")]
         if not members:
@@ -1319,17 +1404,39 @@ def collect(days, wait_codex=False):
             agent_paths[cur] = paths[cur]
             asked.append((bid, roots.get(cur, cur), cur, paths[cur], heads[cur].get("rewind_from"),
                           copied_at(facts.get(bid, {}).get("path")) if record.get("forked_from") else 0))
-        rows.append(make_row(bid, roots.get(cur, cur), cur, members, record, state, title_heads(view, cur, heads),
-                             paths, hist,
-                             live_by_sid, names, ka_lines, holds, now, bgjobs, launched_by_sess, warnings,
-                             stuck=stuck.get(cur), boxes=boxes))
+        lid = roots.get(cur, cur)
+        titles = title_heads(view, cur, heads, None if cache.check else lineages[lid])
+        recs = live_by_sid.get(cur, [])
+        rec = recs[0] if recs else {}
+        account = row_account(cur, rec, paths[cur])
+        # Include ordered heads (title tie breaks) and every member (agent-only
+        # and prompt history). Compare the actual clock predicates, not a TTL.
+        marks = tuple((sid, path, file_mark(path)) for sid, path in paths.items())
+        inputs = (lid, cur, record, tuple(titles.items()), marks, [(s, hist.get(s)) for s in members],
+                  recs, account, names.get(cur), ka_lines.get(cur[:8]), holds.get(cur), bgjobs.get(cur),
+                  launched_by_sess.get(cur), stuck.get(cur), boxes.get(cur), mod_bridge.connected(cur),
+                  now - heads[cur]["mtime"] < transcript.FAILED_WITHIN)
+        if recs:
+            f = scan(paths[cur], rec["_proc_start"], warnings)
+            inputs += (cache_warm_until(f, now, holds.get(cur), cur, launched_by_sess),
+                       request_running(rec, f), _restart_modes.get(cur), return_mark)
+
+        def build(issues):
+            return make_row(bid, lid, cur, members, record, state, titles, paths, hist, live_by_sid,
+                            names, ka_lines, holds, now, bgjobs, launched_by_sess, issues,
+                            stuck=stuck.get(cur), boxes=boxes, account=account)
+
+        rows.append(cache.row(bid, inputs, build, warnings))
 
     try:
         asks.collect(asked)
     except Exception as e:       # a question must never take the session list down
         warnings.append(f"Couldn't read the questions to you: {e!r}")
     kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
-    rows.extend(codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths))
+    rows.extend(codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths, cache=cache))
+    cache.rows = {r["key"]: cache.rows[r["key"]] for r in rows if r["key"] in cache.rows}
+    if cache.check:
+        cache.check_at = time.monotonic() + 180
     registrations = historical_registrations({r["sid"]: agent_paths[r["sid"]] for r in rows
                                                if not r["agent"] and r["sid"] in agent_paths}, wait=wait_codex)
     distill_sources = {p.name.removesuffix(".history.json")
@@ -1359,7 +1466,7 @@ def collect(days, wait_codex=False):
     link_relations(rows, branches, ids, spawns)
     if view:
         apply_kept(rows, st, now)
-    snaps = status_snapshots()
+    snaps = status_snapshots(refresh=cache.check)
     for r in rows:
         sn = snaps.get((r["sid"], r.get("account") or "a"))
         r["window"] = r.get("codex_window") or window_of(r.get("model"), sn)
@@ -1463,8 +1570,16 @@ def lineage_twins(live_by_sid, roots, names):
     return out
 
 
+def row_account(cur, rec, path):
+    account = rec.get("account") or claude_profiles.saved(cur)
+    if account:
+        return account
+    profiles = claude_profiles.configured()
+    return "a" if claude_profiles.shared(profiles) else session_profile(cur, path).id
+
+
 def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, names, ka_lines, holds, now,
-             bgjobs, launched_by_sess, warnings, *, stuck=None, boxes=None):
+             bgjobs, launched_by_sess, warnings, *, stuck=None, boxes=None, account=None):
     """One branch's history and preferences, shown through its current transcript."""
     recs = live_by_sid.get(cur, [])
     rec = recs[0] if recs else None
@@ -1485,16 +1600,13 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     if not rec and str(name).startswith("scratch-"):
         state = "done"
     member_paths = [path for path in paths.values() if path]
-    account = (rec or {}).get("account") or claude_profiles.saved(cur)
-    if not account:
-        profiles = claude_profiles.configured()
-        account = "a" if claude_profiles.shared(profiles) else session_profile(cur, paths[cur]).id
+    account = account or row_account(cur, rec or {}, paths[cur])
     perm = heads[cur].get("perm")
     verified = _restart_modes.get(cur)
     if verified and rec and rec.get("pid") == verified[0] and (stat_key(paths[cur]) if paths[cur] else None) == verified[2]:
         perm = verified[1]
     failed = None
-    if state != "done" and (rec or {}).get("status") != "busy" and time.time() - heads[cur]["mtime"] < transcript.FAILED_WITHIN:
+    if state != "done" and (rec or {}).get("status") != "busy" and now - heads[cur]["mtime"] < transcript.FAILED_WITHIN:
         failed = transcript.stopped_by_error(paths[cur], stat_key(paths[cur])) if paths[cur] else None
     downgraded = transcript.model_fallback(paths[cur]) if rec and paths[cur] else None
     if not failed and rec and rec.get("status") != "busy" and paths[cur]:
