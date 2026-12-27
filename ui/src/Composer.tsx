@@ -12,6 +12,7 @@ import { FileChip } from './Outgoing'
 import { AnswersAlong } from './Asks'
 import { current, sendAnswers } from './questions'
 import { now, usd } from './format'
+import { configure, modelLabel } from './Settings'
 import type { Session } from './types'
 
 declare global {
@@ -333,6 +334,21 @@ export function Composer({ s }: { s: Session }) {
           : 'Message ' + s.title + '… (Enter to send, Shift+Enter for a new line, paste images)'
   return (
     <>
+      {s.downgraded && s.running && (
+        <div className="card downgraded" role="alert">
+          <h3>This session now runs on {modelLabel(s.downgraded.to)}</h3>
+          <div className="hint">
+            Claude's safeguards flagged something in it{s.downgraded.category ? ' (' + s.downgraded.category + ')' : ''} and moved the whole
+            session away from {modelLabel(s.downgraded.from)}. It stays there until you switch back. The next message then reads the
+            conversation again without the cache, and Claude can flag the same subject again.
+          </div>
+          <div className="row">
+            <button className="primary" onClick={() => void configure(s, 'model', s.downgraded!.from)}>
+              Back to {modelLabel(s.downgraded.from)}
+            </button>
+          </div>
+        </div>
+      )}
       {saved && dismissed !== saved.at && (
         <div className="card" role="status">
           <h3>Text found in Claude's input box</h3>

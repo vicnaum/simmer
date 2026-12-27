@@ -9,6 +9,7 @@ import { useStore } from './store'
 import { ago, namedBy, now, k, lvl, usd, warmPerDay } from './format'
 import { StatusDot, AccountPill, AgentPill, Countdown, Chev, drawer, href } from './common'
 import { stuck, working } from './layout'
+import { modelLabel } from './Settings'
 import type { Session } from './types'
 
 const tagTips: Record<string, string> = {
@@ -175,7 +176,7 @@ export const SessionRow = memo(function SessionRow({
       ? [4, 8, 16, 24, 30, 35].filter((t) => (age || 0) >= t).length
       : 'cold'
     : undefined
-  const stopped = failed > 0 && <span className="needs stuck" data-tip="Workers an error stopped: open the list to see them">{failed} stopped</span>
+  const stopped = failed > 0 && <span className="needs stuck" data-tip="Workers an error stopped, or that Claude moved to a weaker model: open the list to see them">{failed} with a problem</span>
   const workers = count > 0 && [
     count + (count === 1 ? ' worker' : ' workers'),
     busy ? busy + ' busy' : '',
@@ -263,8 +264,8 @@ export const SessionRow = memo(function SessionRow({
               </>
             )}
             {broken && (
-              <span className="needs stuck" data-tip={s.failed_text || 'An error ended its last turn'}>
-                {{ context: 'full', limit: 'limit', login: 'logged out', error: 'error' }[s.failed!]}
+              <span className="needs stuck" data-tip={s.failed ? s.failed_text || 'An error ended its last turn' : "Claude's safeguards moved it from " + modelLabel(s.downgraded!.from) + ' to a weaker model'}>
+                {s.failed ? { context: 'full', limit: 'limit', login: 'logged out', error: 'error' }[s.failed] : modelLabel(s.downgraded!.to)}
               </span>
             )}
             {asks > 0 && <AskCount n={asks} />}

@@ -980,3 +980,7 @@ button.archgroup { border-top: 1px solid var(--line); }
 .answers b { font-weight: 600; white-space: pre-wrap; }
 .answers i { color: var(--mute); }
 label.mail-option, .fork-kinds label.mail-option { display: flex; align-items: baseline; gap: 8px; margin: 0 8px 6px 34px; font-size: 13px; cursor: pointer; }
+
+/* Claude moved the session to a weaker model: as loud as an error */
+.card.downgraded { border: 2px solid #d92c30; }
+.card.downgraded h3 { color: #d92c30; }

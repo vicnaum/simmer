@@ -94,6 +94,8 @@ test('a session stopped by an error is counted in the header and under its lead,
   expect(counted()).toEqual([1, 1])
   worker.status = 'busy'
   expect(counted()).toEqual([0, 0])
+  worker.downgraded = { from: 'claude-opus-5-6', to: 'claude-opus-4-8' }
+  expect(counted()).toEqual([1, 1]) // on a weaker model it counts while it works, too
   Object.assign(worker, { status: 'closed', running: false })
   expect(counted()).toEqual([0, 0]) // a closed worker is just over
   Object.assign(worker, { status: 'idle', running: true, state: 'done' })

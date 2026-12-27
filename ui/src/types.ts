@@ -69,6 +69,8 @@ export type Session = {
   /** an error ended its latest turn and nothing happened since: it can't go on by itself */
   failed?: 'context' | 'limit' | 'login' | 'error' | null
   failed_text?: string | null
+  /** Claude's safeguards moved it to another model, and it is still there */
+  downgraded?: { from: string; to: string; category?: string; at?: string } | null
   card?: boolean
   stripped?: boolean
   codex_terminal?: boolean

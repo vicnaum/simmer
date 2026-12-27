@@ -11,6 +11,11 @@ export const claudeModels = [
   ['claude-sonnet-5-5', 'Sonnet 5.5'],
   ['claude-haiku-5-5', 'Haiku'],
 ]
+/** "claude-opus-4-8" -> "Opus 4.8" */
+export const modelLabel = (id: string) => {
+  const [, name, version] = id.match(/^claude-([a-z]+)-(\d+(?:-\d)?)(?!\d)/) || []
+  return name ? name[0].toUpperCase() + name.slice(1) + ' ' + version.replace('-', '.') : id
+}
 const efforts: Record<string, string> = {
   low: 'Low',
   medium: 'Medium',

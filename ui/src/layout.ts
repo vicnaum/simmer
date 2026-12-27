@@ -22,7 +22,7 @@ export const groupFields = [
   'req_sent',
   'warm_until',
   'pending',
-  'failed',
+  'failed', 'downgraded',
 ] as const
 export const searchFields = ['title', 'name', 'agent', 'agent_was', 'last_prompt', 'claude_name'] as const
 export type LayoutSession = Pick<Session, (typeof groupFields)[number]> &
@@ -39,9 +39,12 @@ export type LayoutInput = {
 export const working = (s: Pick<LayoutSession, 'running' | 'status' | 'pending'>) =>
   !!s.running && (s.status === 'busy' || s.status === 'shell' || !!s.pending?.length)
 
-/** Stopped by an error, and worth a red flag: running, or a session of the user's (closed workers are just over). */
-export const stuck = (s: Pick<LayoutSession, 'failed' | 'running' | 'agent_only' | 'role' | 'state' | 'status'>) =>
-  !!s.failed && s.state !== 'done' && s.status !== 'busy' && (!!s.running || s.agent_only === false && s.role !== 'worker')
+/** Worth a red flag: moved to a weaker model, or stopped by an error while running or a session of the user's (closed
+ * workers are just over). */
+export const stuck = (s: Pick<LayoutSession, 'failed' | 'downgraded' | 'running' | 'agent_only' | 'role' | 'state' | 'status'>) =>
+  s.state !== 'done' &&
+  ((!!s.downgraded && !!s.running) ||
+    (!!s.failed && s.status !== 'busy' && (!!s.running || (s.agent_only === false && s.role !== 'worker'))))
 
 export type Order = {
   projects: Map<string, number>
@@ -272,7 +275,7 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
 export function rank(row: LayoutSession, searching: boolean) {
   return JSON.stringify([
     row.cwd, row.sid, row.original_cwd, row.running, row.agent_only, row.status,
-    working(row), row.failed, row.kept, row.role, row.parent, row.state,
+    working(row), row.failed, !!row.downgraded, row.kept, row.role, row.parent, row.state,
     row.running ? row.started_at || row.req_sent : activity(row),
     row.running ? 0 : row.last_prompt_at,
     searching && searchFields.map((field) => row[field]),

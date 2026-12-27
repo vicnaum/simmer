@@ -423,8 +423,8 @@ def rows_from_record(r, pos, *, sidechain=False):
         st = r.get("subtype")
         if st == "compact_boundary":
             return [{**base, "k": "compact", "text": ""}]
-        if r.get("level") == "error" and r.get("content"):
-            return [{**base, "k": "error", "text": _cut(str(r.get("content")), MAX_RESULT)}]
+        if r.get("level") == "error" and r.get("content") or st == "model_refusal_fallback":
+            return [{**base, "k": "error", "text": _cut(str(r.get("content") or "Claude switched to another model."), MAX_RESULT)}]
     return []
 
 
@@ -897,6 +897,47 @@ def stopped_by_error(path, key):
     except (OSError, ValueError):
         pass
     return None
+
+
+_FALLBACK = b'"subtype":"model_refusal_fallback"'
+_fallbacks = {}        # path -> [inode, position read so far, the switch still in force or None]
+
+
+def model_fallback(path):
+    """Claude's safeguards moved the session to another model and it is still there:
+    {"from", "to", "category", "at"}, else None. Reads only what was added since the last call."""
+    try:
+        with open(path, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            seen = _fallbacks.get(path)
+            if not seen or seen[0] != st.st_ino or seen[1] > st.st_size:
+                seen = _fallbacks[path] = [st.st_ino, 0, None]
+            stream.seek(seen[1])
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break
+                seen[1] += len(line)
+                switched = _FALLBACK in line
+                if not switched and not (seen[2] and (b'"model":"claude-' in line or b"Set model to" in line)):
+                    continue
+                try:
+                    record = fastjson.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict) or record.get("isSidechain"):
+                    continue
+                if record.get("type") == "system" and record.get("subtype") == "model_refusal_fallback":
+                    seen[2] = {"from": record.get("originalModel"), "to": record.get("fallbackModel"),
+                               "category": record.get("apiRefusalCategory"), "at": record.get("timestamp")}
+                elif seen[2] and record.get("type") == "assistant":
+                    model = (record.get("message") or {}).get("model") or ""
+                    if model.startswith("claude-") and model != seen[2]["to"]:
+                        seen[2] = None
+                elif seen[2] and "Set model to" in str(command_output(record) or ""):
+                    seen[2] = None      # the user chose a model since
+            return seen[2]
+    except OSError:
+        return None
 
 
 @lru_cache(maxsize=256)

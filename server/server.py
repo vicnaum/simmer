@@ -1479,6 +1479,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     failed = None
     if state != "done" and (rec or {}).get("status") != "busy" and time.time() - heads[cur]["mtime"] < transcript.FAILED_WITHIN:
         failed = transcript.stopped_by_error(paths[cur], stat_key(paths[cur])) if paths[cur] else None
+    downgraded = transcript.model_fallback(paths[cur]) if rec and paths[cur] else None
     job = bgjobs.get(cur) or {}
     if job.get("account", "a") != account:
         job = {}
@@ -1511,7 +1512,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
         bg_state=job.get("state"), waiting_for=(rec or {}).get("waitingFor"),
         perm=perm, sess_hooks=cur in launched_by_sess,
         box_saved=(outbox.box_saved().get(cur) or [None])[-1],
-        failed=failed and failed[0], failed_text=failed and failed[1],
+        failed=failed and failed[0], failed_text=failed and failed[1], downgraded=downgraded,
     )
 
 
