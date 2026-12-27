@@ -345,7 +345,7 @@ class SessionCostTest(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertEqual(cache.get(), expected)
 
-            with patch.object(server.SessionCostReader, "read", read):
+            with patch.object(server.SessionCostReader, "read_in_child", read):
                 cache = server.SessionCostCache(db)
                 try:
                     self.assertIsNone(cache.get())
@@ -377,7 +377,7 @@ class SessionCostTest(unittest.TestCase):
                     raise OSError("test did not release reader")
                 return "updated costs"
 
-            with patch.object(server.SessionCostReader, "read", read):
+            with patch.object(server.SessionCostReader, "read_in_child", read):
                 cache = server.SessionCostCache(db)
                 try:
                     self.assertIsNone(cache.get())

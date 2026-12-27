@@ -1164,6 +1164,28 @@ class SessionCostReader:
         st = self.path.stat()
         return (st.st_dev, st.st_ino, getattr(st, "st_birthtime", 0))
 
+    def read_in_child(self, *, on_cached=None):
+        """Keep SQLite and Python request processing out of the web interpreter.
+        Only the optional restart snapshot and the final totals cross the pipe."""
+        cmd = [sys.executable, os.path.abspath(__file__), "--session-costs", str(self.path)]
+        if on_cached:
+            cmd.append("--restore")
+        result = None
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as child:
+            for line in child.stdout:
+                kind, rows = fastjson.loads(line)
+                totals = {}
+                for sid, (cwd, data) in rows.items():
+                    data["tokens"] = TokenCounts(**data["tokens"])
+                    totals[sid] = cwd, SessionCost(**data)
+                if kind == "cached" and on_cached:
+                    on_cached(totals)
+                elif kind == "final":
+                    result = totals
+        if child.returncode or result is None:
+            raise OSError("Session cost refresh did not finish")
+        return result
+
     def read(self, *, on_cached=None):
         identity = self.ledger_identity()
         lock_path = self.cache_path.with_suffix(".lock")
@@ -1981,3 +2003,16 @@ def _api_request_report(conn, since, until):
                                    "betas": fastjson.loads(beta), "requests": count_}
                                   for (maximum, thought, effort, beta), count_ in group["params"].most_common()]})
     return report
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--session-costs"]:
+    os.nice(10)
+
+    def publish(kind, rows):
+        print(json.dumps((kind, rows), default=vars, separators=(",", ":")), flush=True)
+
+    restore = (lambda rows: publish("cached", rows)) if "--restore" in sys.argv[3:] else None
+    try:
+        publish("final", SessionCostReader(sys.argv[2]).read(on_cached=restore))
+    except (OSError, sqlite3.Error, ValueError):
+        sys.exit(1)  # the server keeps its last snapshot and retries

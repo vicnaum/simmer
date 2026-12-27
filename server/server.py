@@ -431,7 +431,7 @@ class SessionCostCache:
     def refresh(self, key):
         started = time.monotonic()
         try:
-            result = self.reader.read(on_cached=self.restore_cached if self.result is None else None)
+            result = self.reader.read_in_child(on_cached=self.restore_cached if self.result is None else None)
         except (OSError, sqlite3.Error, ValueError):
             with self.lock:
                 self.retry_after = time.monotonic() + 5

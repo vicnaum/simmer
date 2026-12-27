@@ -246,6 +246,21 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(set(totals), {"fork"})
         self.assertEqual(totals["fork"][1].tokens.input, 10)
 
+    def test_cost_child_publishes_restart_totals_and_final_result(self):
+        append(self.path, assistant(10, "first"))
+        self.load()
+        reader = usage_ledger.SessionCostReader(self.sess / "usage" / "ledger.sqlite3")
+        initial = reader.read()
+        append(self.path, assistant(20, "second"))
+        self.load()
+        saved = []
+        fresh = reader.read_in_child(on_cached=saved.append)
+        self.assertEqual(saved, [initial])
+        self.assertEqual(fresh, reader.read())
+        self.assertEqual(fresh["main"][1].requests, 2)
+        with self.assertRaises(OSError):
+            usage_ledger.SessionCostReader(self.sess / "missing.sqlite3").read_in_child()
+
     def test_sidebar_reader_restart_reuses_unchanged_files_and_refreshes_new_usage(self):
         append(self.path, assistant(10, "first"))
         append(self.project / "other.jsonl", assistant(12, "other", sessionId="other"))
