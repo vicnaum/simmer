@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { useStore, load, resolve, save } from './store'
-import { cardKey, answerOf, current, given, prepare, questions, sendAnswers, setStatus, useAsks } from './questions'
+import { cardKey, answerOf, current, given, prepare, prepared, questions, sendAnswers, setStatus, useAsks } from './questions'
 import type { Answer, Ask, AskText, Kind } from './questions'
 import { searchHref } from './search'
 import { Chev } from './common'
@@ -88,6 +88,8 @@ function Send({ s }: { s: Session }) {
   )
 }
 
+const Prepared = () => <div className="ask-prepared">✓ Answered, not sent yet</div>
+
 function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) {
   const id = cardKey(ask)
   const drafts = useAsks((st) => st.drafts[s.key])
@@ -174,15 +176,17 @@ function ChatCard({ part, pos, sid }: { part: AskText; pos: number; sid?: string
   const [expanded, expand] = useState(false)
   const same = ask && (ask.kind !== 'report' || (ask.pos === pos && ask.sid === sid && ask.state === part.state)) && ask.question === part.question && JSON.stringify(ask.options) === JSON.stringify(part.options)
   const report = useReportSeen(s, same ? ask : undefined)
+  const waits = useAsks((st) => !!s && !!ask && !!same && prepared(ask, st.drafts[s.key]))
   const live = s && ask && same && (ask.status === 'open' || (ask.kind === 'report' && ask.status === 'done'))
   return (
-    <div ref={report} className={`ask ${part.kind || ''}${live ? '' : ' settled'}`} data-ask={cardKey(part)} data-ask-pos={pos}>
+    <div ref={report} className={`ask ${part.kind || ''}${live ? '' : ' settled'}${waits ? ' prepared' : ''}`} data-ask={cardKey(part)} data-ask-pos={pos}>
       {part.kind === 'decision' && (
         <button className="decision-summary" aria-expanded={expanded} onClick={() => expand(!expanded)}>
           <Chev open={expanded} />{expanded ? 'Decision' : part.question.split(/(?<=[.!?])\s|\n/)[0].replace(/[*`]/g, '')}
         </button>
       )}
       {(part.kind !== 'decision' || expanded) && <>
+        {waits && <Prepared />}
         <Text ask={part} />
         {live ? (
           <Actions s={s} ask={ask} />
@@ -321,6 +325,7 @@ export function Questions({ s }: { s: Session }) {
     save(FOLDS, next)
   }
   const width = load(WIDTH, 0)
+  const isPrepared = (ask: Ask) => prepared(ask, drafts)
   const groups = (['todo', 'ask', 'report', 'decision'] as Kind[]).map((kind) => {
     const cards = open.filter((a) => (a.kind || 'ask') === kind)
     if (kind === 'report') cards.sort((a, b) => b.ts - a.ts || b.pos - a.pos)
@@ -345,11 +350,12 @@ export function Questions({ s }: { s: Session }) {
         {groups.map(({ kind, cards, name }) => (
           <section key={kind}>
             <div className="card-heading" style={{ color: `var(--${kind})` }}>
-              {name} {cards.length}
+              {name} {cards.length}{cards.some(isPrepared) && ` · ${cards.filter(isPrepared).length} answered`}
               {(kind === 'decision' || kind === 'report') && <button onClick={() => cards.forEach((a) => void seen(s, a))}>All seen</button>}
             </div>
             {cards.map((ask) => (
-              <div className={kind === 'ask' ? 'ask' : 'ask ' + kind} key={cardKey(ask)}>
+              <div className={(kind === 'ask' ? 'ask' : 'ask ' + kind) + (isPrepared(ask) ? ' prepared' : '')} key={cardKey(ask)}>
+                {isPrepared(ask) && <Prepared />}
                 <Text ask={ask} />
                 <Actions s={s} ask={ask} jump={() => {
                   goTo(s, ask)

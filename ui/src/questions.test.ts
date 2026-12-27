@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { isFolded } from './Asks'
 import { change, drain, enqueue, local } from './delivery'
-import { answerOf, compose, current, openCount, prepare, questions, sendAnswers, setStatus, useAsks, type Ask } from './questions'
+import { answerOf, compose, current, openCount, prepare, prepared, questions, sendAnswers, setStatus, useAsks, type Ask } from './questions'
 import { draft } from './drafts'
 import { useStore } from './store'
 import type { Session } from './types'
@@ -212,6 +212,13 @@ test('reports do not count as questions, replies go along, replacement ignores a
   expect(current(next).ready).toHaveLength(0)
 })
 
+test('a prepared answer marks its card, a comment on a to-do does not', () => {
+  expect(prepared(ask('a'), { a: { pick: 'Yes' } })).toBe(true)
+  expect(prepared(ask('a'), { a: { text: '  ' } })).toBe(false)
+  expect(prepared(ask('a', { status: 'answered' }), { a: { pick: 'Yes' } })).toBe(false)
+  expect(prepared(ask('b', { kind: 'todo' }), { 'todo:b': { text: 'later' } })).toBe(false)
+  expect(prepared(ask('c', { kind: 'decision' }), { 'decision:c': { text: 'no' } })).toBe(true)
+})
 test('the card list is open by default; folding holds until another card comes, on a phone it stays folded', () => {
   expect(isFolded(undefined, ['decision:a@1'], false)).toBe(false)
   expect(isFolded(['ask:a@1'], ['ask:a@1'], false)).toBe(true)

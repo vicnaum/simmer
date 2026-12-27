@@ -954,6 +954,10 @@ button.archgroup { border-top: 1px solid var(--line); }
 .ask.settled { background: color-mix(in srgb, var(--ask) 10%, var(--panel)); color: var(--ink); border-color: color-mix(in srgb, var(--ask) 35%, var(--line)); }
 .ask.settled .ask-q { font-weight: 400; } .ask.settled .md code { background: var(--code); }
 .ask.settled button { color: var(--ink); background: var(--panel); }
+/* Answered, not sent: steps back behind the cards that still wait, and comes forward to be read or changed. */
+.ask.prepared { opacity: .6; transition: opacity .15s; }
+.ask.prepared:is(:hover, :has(textarea:focus, button:focus-visible)) { opacity: 1; }
+.ask-prepared { font-size: 12px; font-weight: 600; color: var(--ask-mute); }
 .ask-was { margin: 0; padding-left: 20px; font-size: 13px; color: var(--mute); }
 .ask-outcome { font-size: 12px; color: var(--mute); overflow-wrap: anywhere; }
 .questions { position: relative; width: min(var(--questions-width, 400px), 100% - 420px); min-width: 280px; flex: none; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--side); }

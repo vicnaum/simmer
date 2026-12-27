@@ -95,6 +95,9 @@ export function answerOf(ask: AskText & Partial<Ask>, drafts?: Record<string, An
   return ask.kind !== 'todo' && a.pick && !ask.options.some((o) => o.label === a.pick) ? { text: a.text } : a
 }
 export const given = (a: Answer) => !!(a.pick || a.text?.trim())
+/** Answered but not sent. A comment on a to-do is no answer: the to-do itself is still open. */
+export const prepared = (ask: Ask, drafts?: Record<string, Answer>) =>
+  ask.status === 'open' && ask.kind !== 'todo' && given(answerOf(ask, drafts))
 
 const title = (question: string) => {
   const line = question.replace(/[*`]/g, '').replace(/"/g, "'").replace(/\s+/g, ' ').trim()
