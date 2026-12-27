@@ -265,7 +265,7 @@ export const SessionRow = memo(function SessionRow({
             )}
             {broken && (
               <span className="needs stuck" data-tip={s.failed ? s.failed_text || 'An error ended its last turn' : "Claude's safeguards moved it from " + modelLabel(s.downgraded!.from) + ' to a weaker model'}>
-                {s.failed ? { context: 'full', limit: 'limit', login: 'logged out', error: 'error' }[s.failed] : modelLabel(s.downgraded!.to)}
+                {s.failed ? { context: 'full', limit: 'limit', login: 'logged out', flagged: 'flagged', error: 'error' }[s.failed] : modelLabel(s.downgraded!.to)}
               </span>
             )}
             {asks > 0 && <AskCount n={asks} />}

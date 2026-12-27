@@ -52,6 +52,7 @@ import codex_bridge
 import defaults
 import driver
 import mod_bridge
+import model_return
 import events
 import facts_cache
 import first_start
@@ -1495,6 +1496,9 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     if state != "done" and (rec or {}).get("status") != "busy" and time.time() - heads[cur]["mtime"] < transcript.FAILED_WITHIN:
         failed = transcript.stopped_by_error(paths[cur], stat_key(paths[cur])) if paths[cur] else None
     downgraded = transcript.model_fallback(paths[cur]) if rec and paths[cur] else None
+    if not failed and rec and rec.get("status") != "busy" and paths[cur] and RETURNER.gave_up(cur, paths[cur]):
+        failed = "flagged", ("Claude's safeguards flagged it four times in a short time. It is back on your model and "
+                             "waits for you: the subject may need another agent.")
     job = bgjobs.get(cur) or {}
     if job.get("account", "a") != account:
         job = {}
@@ -2487,6 +2491,39 @@ def outbox_loop():
                         print(f"outbox loop: delivering to {sid[:8]} took {time.time() - started:.0f}s", flush=True)
         except Exception as e:          # never let the loop die
             print("outbox loop:", repr(e), flush=True)
+
+
+def turn_running(sid):
+    rec = driver.registry_record(sid)
+    return bool(rec and rec.get("status") == "busy" and not session_dialog(sid) and not at_prompt(sid, rec))
+
+
+def leave_turn(sid):
+    rec = driver.registry_record(sid)
+    if rec and rec.get("jobId"):
+        stop_turn(sid, rec["jobId"], transcript_of(sid))
+
+
+RETURNER = model_return.Returner(
+    turn_running, lambda sid, model: api_command({"sid": sid, "cmd": "model", "arg": model}), leave_turn,
+    lambda sid, text: queue_message(sid, text, [], [], uuid.uuid4().hex))
+
+
+def model_return_loop():
+    """Bring sessions that Claude's safeguards moved to a weaker model back to the user's (model_return.py)."""
+    while True:
+        time.sleep(1)
+        try:
+            rows = [r for r in live() if r.get("kind") == "bg" and r.get("jobId")]
+        except Exception as e:
+            print("model return:", repr(e), flush=True)
+            continue
+        for sid in {r["sessionId"] for r in rows}:
+            try:
+                if path := transcript_of(sid):
+                    RETURNER.step(sid, path)
+            except Exception as e:      # one session never holds up the others
+                print(f"model return {sid[:8]}: {e!r}", flush=True)
 
 
 def reconcile_loop():
@@ -7085,6 +7122,7 @@ def main():
         threading.Thread(target=agent_slim_loop, daemon=True, name="agent-slim").start()
         if not a.isolated:
             threading.Thread(target=reconcile_loop, daemon=True, name="reconcile").start()
+            threading.Thread(target=model_return_loop, daemon=True, name="model-return").start()
             threading.Thread(target=claude_check.loop, args=(sys.modules[__name__],), daemon=True, name="claude-check").start()
             threading.Thread(target=facts_loop, args=(version,), daemon=True, name="facts").start()
             if STORE:

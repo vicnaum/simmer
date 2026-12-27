@@ -348,8 +348,9 @@ export function Composer({ s }: { s: Session }) {
           <h3>This session now runs on {modelLabel(s.downgraded.to)}</h3>
           <div className="hint">
             Claude's safeguards flagged something in it{s.downgraded.category ? ' (' + s.downgraded.category + ')' : ''} and moved the whole
-            session away from {modelLabel(s.downgraded.from)}. It stays there until you switch back. The next message then reads the
-            conversation again without the cache, and Claude can flag the same subject again.
+            session away from {modelLabel(s.downgraded.from)}. If that just happened, Simmer ends the turn as soon as no command or edit is
+            running, goes back to {modelLabel(s.downgraded.from)} and has the work in between checked. To stay on{' '}
+            {modelLabel(s.downgraded.to)}, choose it in the model menu.
           </div>
           <div className="row">
             <button

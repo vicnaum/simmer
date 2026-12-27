@@ -1,0 +1,207 @@
+"""Claude's safeguards moved a session to a weaker model: end that turn at a safe moment, go back to the model the
+user chose, and carry on. Flags that keep coming change what the session is told, and at the fourth it stays stopped.
+
+Nothing here touches the conversation file, the flag's record or the request that was flagged."""
+import mmap
+import os
+import re
+import time
+
+import actions
+import fastjson
+import transcript
+
+PATH = os.path.join(actions.SESS, "model-returns.json")
+WINDOW = 30 * 60            # flags within this time of a return count as the same trouble
+FRESH = 30 * 60             # older switches are left to the user: the session may be long done
+STOP_AGAIN = 5              # seconds before a stop that didn't work is tried again
+CHOOSE_AGAIN = 30           # and a model change, which an open dialog or a draft can hold up
+_FLAG = b'"subtype":"model_refusal_fallback"'
+
+
+def _records(path, start, end=None):
+    with open(path, "rb") as f:
+        f.seek(start)
+        for raw in f:
+            if end is not None and f.tell() > end or not raw.endswith(b"\n"):
+                return
+            try:
+                record = fastjson.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and not record.get("isSidechain"):
+                yield record
+
+
+def _flag_at(path, at):
+    """Where the record of the switch made at this time starts and ends."""
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        found = data.rfind(_FLAG)
+        while found >= 0:
+            start = data.rfind(b"\n", 0, found) + 1
+            end = data.find(b"\n", found) + 1 or len(data)
+            try:
+                record = fastjson.loads(data[start:end])
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and record.get("type") == "system" and record.get("timestamp") == at:
+                return start, end
+            found = data.rfind(_FLAG, 0, start)
+    return None
+
+
+def _blocks(record, kind):
+    content = (record.get("message") or {}).get("content")
+    return [b for b in content if isinstance(b, dict) and b.get("type") == kind] if isinstance(content, list) else []
+
+
+def _name(tool):
+    given = tool.get("input") or {}
+    text = given.get("description") or given.get("file_path") or given.get("command") or given.get("pattern") or ""
+    return (tool.get("name", "tool") + (": " + " ".join(str(text).split())[:100] if text else "")).replace("`", "'")
+
+
+def work_since(path, at, model):
+    """What the weaker model did after the switch: {"steps", "commands", "files", "running"}. running: a tool of its
+    last answer has no result yet, so stopping now could cut a command or an edit in half."""
+    place = _flag_at(path, at)
+    steps, commands, files, waiting = set(), 0, [], set()
+    for record in _records(path, place[1]) if place else ():
+        if record.get("type") == "assistant" and (record.get("message") or {}).get("model") == model:
+            steps.add(record["message"].get("id"))
+            for tool in _blocks(record, "tool_use"):
+                waiting.add(tool.get("id"))
+                commands += tool.get("name") == "Bash"
+                file = (tool.get("input") or {}).get("file_path") or (tool.get("input") or {}).get("notebook_path")
+                if tool.get("name") in ("Edit", "Write", "NotebookEdit") and file and file not in files:
+                    files.append(file)
+        for result in _blocks(record, "tool_result"):
+            waiting.discard(result.get("tool_use_id"))
+    return {"steps": len(steps), "commands": commands, "files": files, "running": bool(waiting)}
+
+
+def read_before(path, at):
+    """The tools whose results were the last thing the session read before the flag."""
+    place = _flag_at(path, at)
+    if not place:
+        return []
+    tools, read = {}, []
+    start = max(0, place[0] - 4_000_000)
+    for record in _records(path, start, place[0]):
+        if used := _blocks(record, "tool_use"):
+            if read:
+                tools, read = {}, []
+            tools.update((t.get("id"), _name(t)) for t in used)
+        read += [tools[r["tool_use_id"]] for r in _blocks(record, "tool_result") if r.get("tool_use_id") in tools]
+    return read
+
+
+def label(model):
+    m = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2})(?!\d))?", model or "")
+    return f"{m[1].capitalize()} {m[2]}{'.' + m[3] if m[3] else ''}" if m else model or "another model"
+
+
+def message(entry, work, read, number):
+    """What the session is told when it is back. number: how many returns this makes within WINDOW."""
+    weak, strong = label(entry["to"]), label(entry["from"])
+    text = (f"[Simmer] Claude's safeguards flagged this session ({entry.get('category') or 'no category given'}) and moved "
+            f"it to {weak}. Simmer ended that turn and put you back on {strong}.")
+    if work["steps"]:
+        did = [f"{work['steps']} step" + "s" * (work["steps"] != 1)]
+        if work["commands"]:
+            did.append(f"{work['commands']} command" + "s" * (work["commands"] != 1))
+        text += f" {weak} did {', '.join(did)}"
+        text += (f" and changed {', '.join(work['files'][:10])}" + (" and more" if len(work["files"]) > 10 else "")
+                 if work["files"] else "")
+        text += ". Check that work, and anything it told the user or other agents, before you build on it."
+    if number == 1:
+        return text + (" Then carry" if work["steps"] else " Carry") + " on where you were."
+    if number == 2:
+        if read:
+            text += " The last things you read before the flag: " + "; ".join(read[:6]) + "."
+        return text + (" It was the second flag in a short time. If you don't need that material any more, don't open it "
+                       "again and carry on with the rest. If the work needs it, don't work around the safeguards: "
+                       "give that part to another agent, for example a Codex worker.")
+    return text + (" It was the third flag in a short time, so the subject itself seems to be the reason. Give that part, "
+                   "described as it is, to another agent, for example a Codex worker, and take back only the result. "
+                   "Carry on with your other work. Tell the user in one sentence.")
+
+
+def chosen_since(path, at):
+    """The text of the last "Set model to ..." after the switch."""
+    place = _flag_at(path, at)
+    chosen = None
+    for record in _records(path, place[1]) if place else ():
+        out = str(transcript.command_output(record) or "")
+        if "Set model to" in out:
+            chosen = out
+    return chosen
+
+
+class Returner:
+    """One per server. The four actions come from server.py: turn_running(sid), choose_model(sid, model),
+    stop(sid) and tell(sid, text)."""
+
+    def __init__(self, turn_running, choose_model, stop, tell, path=PATH):
+        self.turn_running, self.choose_model, self.stop, self.tell = turn_running, choose_model, stop, tell
+        self.path, self.stopped, self.chosen = path, {}, {}
+
+    def entry(self, sid):
+        try:
+            with open(self.path) as f:
+                return (fastjson.loads(f.read()) or {}).get(sid)
+        except (OSError, ValueError):
+            return None
+
+    def save(self, sid, entry, now):
+        with actions.edit_json(self.path, {}) as saved:
+            saved[sid] = entry
+            for old in [k for k, v in saved.items() if now - v.get("seen", now) > 86400]:
+                del saved[old]
+
+    def step(self, sid, path, now=None):
+        now = time.time() if now is None else now
+        switch = transcript.model_fallback(path)
+        entry = self.entry(sid)
+        if switch:
+            if not entry or entry["at"] != switch["at"]:
+                if not switch["from"] or now - _seconds(switch["at"]) > FRESH:
+                    return
+                recent = [t for t in (entry or {}).get("returns", []) if now - t < WINDOW]
+                entry = {**switch, "returns": recent, "state": "leaving", "seen": now}
+                self.save(sid, entry, now)
+            if entry["state"] != "leaving":
+                return
+            if now - self.chosen.get(sid, (None, 0))[1] >= CHOOSE_AGAIN or self.chosen[sid][0] != switch["at"]:
+                self.chosen[sid] = switch["at"], now
+                self.choose_model(sid, switch["from"])      # waits for the prompt, then goes before queued messages
+            if self.turn_running(sid) and now - self.stopped.get(sid, 0) >= STOP_AGAIN:
+                if not work_since(path, switch["at"], switch["to"])["running"]:
+                    self.stopped[sid] = now
+                    self.stop(sid)
+        elif entry and entry["state"] == "leaving":
+            chosen = chosen_since(path, entry["at"])
+            back = chosen is None or label(entry["from"]) in chosen     # None: the stronger model answered already
+            returns = entry["returns"] + [now] if back else entry["returns"]
+            state = "stopped" if back and len(returns) > 3 else "back" if back else "left"
+            self.save(sid, {**entry, "returns": returns, "state": state, "seen": now}, now)
+            if state == "back":
+                work = work_since(path, entry["at"], entry["to"])
+                self.tell(sid, message(entry, work, read_before(path, entry["at"]), len(returns)))
+
+    def gave_up(self, sid, path):
+        """The session went back, but stays stopped: flagged four times in a short time and nothing answered since."""
+        entry = self.entry(sid)
+        if not entry or entry["state"] != "stopped":
+            return False
+        place = _flag_at(path, entry["at"])
+        return not any(r.get("type") == "assistant" and (r.get("message") or {}).get("model") == entry["from"].split("[")[0]
+                       for r in (_records(path, place[1]) if place else ()))
+
+
+def _seconds(at):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat((at or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0

@@ -67,7 +67,7 @@ export type Session = {
   daybreak_enabled?: boolean
   waiting_for?: string
   /** an error ended its latest turn and nothing happened since: it can't go on by itself */
-  failed?: 'context' | 'limit' | 'login' | 'error' | null
+  failed?: 'context' | 'limit' | 'login' | 'flagged' | 'error' | null
   failed_text?: string | null
   /** Claude's safeguards moved it to another model, and it is still there */
   downgraded?: { from: string; to: string; category?: string; at?: string } | null
