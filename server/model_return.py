@@ -180,6 +180,39 @@ def chosen_since(path, at):
     return chosen
 
 
+def users_model(path):
+    """The model to wake a session on when its last answer came from the one the safeguards chose: the user's.
+    None if the last switch is over or the user picked another model since."""
+    with open(path, "rb") as f:
+        try:
+            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        except ValueError:      # an empty file
+            return None
+        with data:
+            found = data.rfind(_FLAG)
+            while found >= 0:
+                start = data.rfind(b"\n", 0, found) + 1
+                try:
+                    flag = fastjson.loads(data[start:data.find(b"\n", found) + 1 or len(data)])
+                except ValueError:
+                    flag = None
+                if isinstance(flag, dict) and flag.get("type") == "system" and not flag.get("isSidechain"):
+                    break
+                found = data.rfind(_FLAG, 0, start)
+            else:
+                return None
+    strong, weak = flag.get("originalModel"), flag.get("fallbackModel")
+    chosen = None
+    for record in _records(path, start):
+        model = (record.get("message") or {}).get("model") or "" if record.get("type") == "assistant" else ""
+        if model.startswith("claude-") and model != weak:
+            return None
+        out = str(transcript.command_output(record) or "")
+        if "Set model to" in out:
+            chosen = out
+    return strong if strong and (chosen is None or label(strong) in chosen) else None
+
+
 class Returner:
     """One per server. The actions come from server.py: turn_running(sid), choose_model(sid, model),
     stop(sid), tell(sid, text) and go_back(sid, uuid): take that message and what follows out of the conversation."""

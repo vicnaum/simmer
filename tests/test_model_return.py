@@ -151,6 +151,18 @@ class ModelReturnTest(unittest.TestCase):
         self.fails_twice(self.PEER, says(WEAK, "w", ("t", "Bash", {"command": "ls"})), result("t"))
         self.assertEqual(self.backs, [])
 
+    def test_a_slimmed_or_woken_session_starts_on_the_users_model(self):
+        self.add(says(STRONG, "a"))
+        self.assertIsNone(model_return.users_model(self.path))
+        self.add(flag(NOW), says(WEAK, "b"))
+        self.assertEqual(model_return.users_model(self.path), STRONG)
+        self.add(chose("Opus 5.6"))
+        self.assertEqual(model_return.users_model(self.path), STRONG)
+        self.add(chose("Opus 4.8"))
+        self.assertIsNone(model_return.users_model(self.path))
+        self.add(flag(NOW + 9), says(STRONG, "c"))
+        self.assertIsNone(model_return.users_model(self.path))
+
     def test_a_flag_much_later_starts_over(self):
         self.cycle(NOW)
         self.cycle(NOW + 3600)

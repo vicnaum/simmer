@@ -1567,7 +1567,9 @@ def session_snapshot(days, *, force=False):
         return result
 
 
-def wake_model(head, facts):
+def wake_model(head, facts, path=None):
+    if path and facts.get("model") and (chosen := model_return.users_model(path)):
+        return chosen       # the last answers came from the model that Claude's safeguards chose
     if facts.get("model"):
         return facts["model"]
     if head.get("rewind_from"):
@@ -1590,7 +1592,7 @@ def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False):
     cwd = cwd or head.get("cwd")
     if cwd:
         cwd = os.path.realpath(cwd)
-    model = wake_model(head, facts)
+    model = wake_model(head, facts, path)
     owned = os.path.basename(path) == sid + ".jsonl" and head.get("cwd") == cwd
     profile = session_profile(sid, path)
     result = with_workspace_retry(cwd, lambda: actions.resume(sid, cwd, head.get("perm"), title, model,
@@ -5796,7 +5798,7 @@ def api_continue_account(body):
     target, source, path, target_job, rec, facts, head, cwd, folder = continue_context(body)
     revision = stat_key(path)
     holder = resume_quote_holder(rec or {})
-    model = wake_model(head, facts)
+    model = wake_model(head, facts, path)
     options, reuse_error = saved_destination(target, sid, target_job, cwd, model)
     owner = claude_profiles.login_owner(target)
     # Claude refuses to go on with another login's session, and offers only a copy. So does As is.
