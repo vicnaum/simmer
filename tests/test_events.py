@@ -15,7 +15,7 @@ import events
 import server
 
 
-def receive(response, name):
+def read_event(response):
     lines = []
     while True:
         line = response.readline()
@@ -25,9 +25,14 @@ def receive(response, name):
             break
         lines.append(line)
     ident, event, data = lines
-    assert event == f"event: {name}\n".encode(), event
     assert ident.startswith(b"id: ")
-    return json.loads(data[6:])
+    return event, json.loads(data[6:])
+
+
+def receive(response, name):
+    event, data = read_event(response)
+    assert event == f"event: {name}\n".encode(), event
+    return data
 
 
 class StreamTest(unittest.TestCase):
@@ -76,17 +81,25 @@ class StreamTest(unittest.TestCase):
         self.addCleanup(response.close)
         return response
 
-    def stream(self, query=""):
+    def stream(self, query="", initial=None):
         r = self.request("/api/events" + query, {"Origin": self.origin})
         self.assertEqual(r.getheader("Content-Type"), "text/event-stream; charset=utf-8")
         hello = receive(r, "hello")
         self.assertEqual(hello["v"], 1)
         self.assertEqual(hello["boot"], events.BOOT)
-        snapshot = receive(r, "snapshot")
+        if initial:
+            # The conversation watcher and the list run independently. Require
+            # both initial events, whichever thread sends first.
+            pair = dict(read_event(r) for _ in range(2))
+            event = f"event: {initial}\n".encode()
+            self.assertEqual(set(pair), {b"event: snapshot\n", event})
+            snapshot = pair[b"event: snapshot\n"]
+        else:
+            snapshot = receive(r, "snapshot")
         self.assertEqual(snapshot["order"], ["/p"])
         self.assertEqual(snapshot["projects"]["/p"]["sessions"], ["branch"])
         self.assertNotIn("first_prompt", snapshot["sessions"]["branch"])
-        return r
+        return (r, pair[event]) if initial else r
 
     def test_share_snapshot_and_immediate_post(self):
         self.assertFalse(self.snapshot.called)
@@ -166,13 +179,13 @@ class StreamTest(unittest.TestCase):
         self.hub.conversation = Mock(return_value={"rows": [], "end": "same"})
         work = server.distill_file(sid, "work.json")
         work.parent.mkdir()
-        response = self.stream("?sid=" + sid + "&conv=same")
+        response, first = self.stream("?sid=" + sid + "&conv=same", initial="distill")
 
-        def check_status():
+        def check_status(data):
             status = json.loads(self.request("/api/distill?sid=" + sid).read())
-            self.assertEqual(receive(response, "distill"), dict(sid=sid, **status))
+            self.assertEqual(data, dict(sid=sid, **status))
 
-        check_status()
+        check_status(first)
         # An unchanged poll must deliver only the new activity.
         self.hub.conversation.return_value = {"rows": [], "end": "same", "activity": {"status": "idle"}}
         self.hub.changed()
@@ -180,11 +193,11 @@ class StreamTest(unittest.TestCase):
         work.write_text(json.dumps(dict(id="job", mode="fork", actor=sid, discussion_after=0,
                                         size={}, goal="shorten", error=None)))
         self.hub.changed()
-        check_status()
+        check_status(receive(response, "distill"))
         server.distill_file(sid, "result.json").write_text('{"id":"job","fork":"new"}')
         work.unlink()
         self.hub.changed()
-        check_status()
+        check_status(receive(response, "distill"))
 
     def test_cost_and_outbox_do_not_mutate_source(self):
         cost = dict(first=1, last=2, usd=3, tokens={"total": 42}, unpriced_requests=0)
@@ -234,8 +247,8 @@ class StreamTest(unittest.TestCase):
             return dict(json.loads(self.request(url).read()), sid="s")
 
         first = window()
-        r = self.stream("?sid=s&conv=" + first["end"])
-        self.assertEqual(receive(r, "activity"), dict(sid="s", status="idle"))
+        r, initial = self.stream("?sid=s&conv=" + first["end"], initial="activity")
+        self.assertEqual(initial, dict(sid="s", status="idle"))
         with path.open("a") as f:
             f.write(record.replace('"a"', '"b"').replace("one", "two"))
         self.hub.changed()
