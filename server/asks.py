@@ -1,4 +1,4 @@
-"""Questions, decisions and todos (see ask_blocks), kept per branch in ~/.claude/sess/asks.json.
+"""Questions, decisions, reports and todos (see ask_blocks), kept per branch in ~/.claude/sess/asks.json.
 
 The conversation file says what was asked; this store says what became of it, so it survives a slim, a distill and an
 account move: {since, branches: {branch key: {lineage, asks: {id: record}}}}. A record holds the question, where it
@@ -15,6 +15,7 @@ from contextlib import contextmanager
 
 import actions
 import ask_blocks
+import attention
 import fastjson
 import outbox
 import transcript
@@ -22,9 +23,11 @@ import transcript
 PATH = os.path.join(actions.SESS, "asks.json")
 SEEN = os.path.join(actions.SESS, "asks-seen.json")
 STATUSES = ("open", "done", "notneeded", "hidden")
-BLOCK = re.compile(rb"<(?:ask|decision|todo)(?: |\\t)")
-SEEN_VERSION = 2  # earlier offsets skipped decisions and todos
-DECISION_LIFETIME = 3 * 86400
+BLOCK = re.compile(rb"<(?:ask|decision|todo|report)(?: |\\t)")
+TURN = re.compile(rb'SessionStart|"promptSource"|"turnOrigin"|"origin"|"queued_command"|"isApiErrorMessage"|'
+                  rb'\[Request interrupted|"stop_reason"\s*:\s*"(?:end_turn|stop_sequence|max_tokens)"')
+SEEN_VERSION = 3  # earlier offsets skipped reports and their SessionStart rule
+INFO_LIFETIME = 3 * 86400
 CHUNK = 8 * 1024 * 1024
 SETTLED_SHOWN = 30
 
@@ -63,9 +66,9 @@ def _read(path):
     if old and old["state"] == state:
         return old
     if old and old["state"][0] == identity and old["offset"] <= st.st_size:
-        offset, found = old["offset"], list(old["found"])
+        offset, found, turns = old["offset"], list(old["found"]), list(old["turns"])
     else:
-        offset, found = 0, []
+        offset, found, turns = 0, [], []
     with open(path, "rb") as f:
         f.seek(offset)
         rest = b""
@@ -77,13 +80,31 @@ def _read(path):
                 at = match.start()
                 start, stop = data.rfind(b"\n", 0, at) + 1, data.find(b"\n", at) + 1
                 found += _blocks(data[start:stop], offset + start)
+            # Before the first rule marker, old transcripts only need the cheap card scan.
+            stop = 0 if turns else data.find(attention.RULE.encode(), 0, end)
+            if stop >= 0:
+                stop = data.rfind(b"\n", 0, stop) + 1
+                while match := TURN.search(data, stop, end):
+                    start = data.rfind(b"\n", 0, match.start()) + 1
+                    stop = data.find(b"\n", match.start()) + 1
+                    try:
+                        record = fastjson.loads(data[start:stop])
+                    except ValueError:
+                        continue
+                    if event := attention.event(record):
+                        if not turns:
+                            if event != "rule":
+                                continue
+                            turns = attention.preceding_prompt(path, offset + start)
+                        turns.append([offset + start, transcript._epoch(record.get("timestamp")) or 0, event])
             offset += end
             rest = data[end:]
     dead = ()
-    if found:
+    if found or turns:
         chain = transcript._active_chain(path, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
-        dead = [pos for pos, _, _ in found if chain and pos in chain.dead]
-    entry = {"state": state, "offset": offset, "found": found, "dead": dead}
+        dead = [pos for pos, _, _ in found + turns if chain and pos in chain.dead]
+    entry = {"state": state, "offset": offset, "found": found, "dead": dead, "turns": turns,
+             "attention": attention.summary(turns, set(dead))}
     with _files_lock:
         _files[path] = entry
     return entry
@@ -129,7 +150,7 @@ def collect(rows):
             pass
         data = load()
     since, branches = data.get("since", 0), data.get("branches", {})
-    changes = []
+    changes, updates = [], {}
     for key, lineage, sid, path, rewound_from, own_since in rows:
         try:
             if path not in _files and os.stat(path).st_mtime < since:
@@ -137,6 +158,9 @@ def collect(rows):
             entry = _read(path)
         except OSError:
             continue
+        info = entry["attention"]
+        if info["rule"] and info["rule"] >= own_since:
+            updates[key] = info
         mark = path, entry["state"]
         if _merged.get(key) == mark:
             continue
@@ -147,7 +171,7 @@ def collect(rows):
     states = _message_states(branches)
     finished = [iid for iid, state in states.items() if state in outbox.FINISHED]
     if not changes and not finished:
-        return
+        return updates
     with _edit() as data:
         for key, lineage, sid, entry, rewound_from, own_since, mark in changes:
             siblings = [b["asks"] for k, b in data["branches"].items() if k != key and b.get("lineage") == lineage]
@@ -162,6 +186,7 @@ def collect(rows):
                 if rec.get("message") in finished:
                     del rec["message"]
                     rec["told"] = True
+    return updates
 
 
 def _merge(records, siblings, sid, entry, rewound_from, own_since):
@@ -186,8 +211,15 @@ def _merge(records, siblings, sid, entry, rewound_from, own_since):
             # A line that split off its original: what was settled there is settled here.
             for other in siblings:
                 old = other.get(iid)
+                if old and part.get("kind") == "report" and ts != old["ts"]:
+                    continue
                 if old and old["status"] != "open" and _same(old, body):
                     rec.update({k: v for k, v in old.items() if k not in ("sid", "pos", "message")})
+        elif part.get("kind") == "report" and ts > rec["ts"]:
+            # Even an identical update with the same id is a new report.
+            _set(rec, "open", ts)
+            rec.pop("answer", None)
+            rec.update(body)
         elif not _same(rec, body):
             rewound = any(_same(rec, d) for _, d in dropped.get(iid, ()))
             if ts < rec["ts"] and not rewound:
@@ -217,7 +249,7 @@ def _merge(records, siblings, sid, entry, rewound_from, own_since):
 
 
 def _same(rec, part):
-    return rec.get("question") == part.get("question") and rec.get("options") == part.get("options")
+    return all(rec.get(k) == part.get(k) for k in ("question", "options", "state"))
 
 
 def _set(rec, status, at, by=None):
@@ -245,11 +277,11 @@ def rows():
     for key, branch in branches.items():
         shown = []
         for iid, rec in branch["asks"].items():
-            row = {k: rec[k] for k in ("kind", "question", "options", "status", "answer", "sid", "pos", "ts", "message", "at")
+            row = {k: rec[k] for k in ("kind", "state", "question", "options", "status", "answer", "sid", "pos", "ts", "message", "at")
                    if k in rec}
-            if rec.get("kind") == "decision" and rec["status"] == "open":
+            if rec.get("kind") in ("decision", "report") and rec["status"] == "open":
                 # Age on read, including quiet sessions. Reopen starts a fresh interval.
-                expires = max(rec["ts"], rec["at"]) + DECISION_LIFETIME
+                expires = max(rec["ts"], rec["at"]) + INFO_LIFETIME
                 if now > expires:
                     row.update(status="done", at=expires)
             on_its_way = states.get(rec.get("message")) not in (None, "failed", "cancelled")
@@ -272,7 +304,7 @@ def _records(data, key):
     return branch["asks"]
 
 
-def set_status(key, iid, status):
+def set_status(key, iid, status, expected_ts=None):
     """The user's Done, Not needed, Hide or Reopen. Nothing is sent."""
     if status not in STATUSES:
         raise ValueError("unknown question status")
@@ -280,6 +312,8 @@ def set_status(key, iid, status):
         rec = _records(data, key).get(iid)
         if not rec:
             raise ValueError("that question is gone")
+        if expected_ts is not None and (expected_ts != rec["ts"] or rec["status"] != "open"):
+            return  # the visible report was replaced or answered while the page was catching up
         _set(rec, status, time.time())
 
 
@@ -291,6 +325,8 @@ def answered(asks, message):
         records = _records(data, asks.get("key"))
         for iid, answer in asks["answers"].items():
             if rec := records.get(iid):
+                if answer.get("report_ts", rec["ts"]) != rec["ts"]:
+                    continue
                 _set(rec, "answered", time.time())
                 rec["answer"] = {k: str(answer[k]) for k in ("pick", "text") if answer.get(k)}
                 if message:

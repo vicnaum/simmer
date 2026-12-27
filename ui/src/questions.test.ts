@@ -197,3 +197,16 @@ test('one id across kinds, a todo click sends only that action and leaves the ot
   expect(compose([{ ask: todo, answer: { pick: 'Not needed', text: 'Draft' } }], [])).toBe('Not needed: "Sign in." (db): Draft')
   expect(compose([{ ask: todo, answer: { pick: "Won't do", text: 'Later' } }], [])).toBe(`Won't do: "Sign in." (db): Later`)
 })
+
+test('reports do not count as questions, replies go along, replacement ignores an old mark and reply', () => {
+  const report = ask('build', { question: 'Ready.\n- Tested', kind: 'report', state: 'finished' })
+  const s = session(report)
+  expect(openCount(s, {}, {})).toBe(0)
+  prepare(s.key, 'report:build', { text: 'Publish.', report_ts: 1 })
+  expect(compose(current(s).ready, [])).toBe('About your report "Ready." (build): Publish.')
+  useAsks.setState({ marks: { 'branch report:build': { status: 'done', at: 5, ts: 1 } } })
+  expect(current(s).ready).toHaveLength(1)
+  const next = session({ ...report, ts: 2, at: 2 })
+  expect(shown(next).build).toBe('open')
+  expect(current(next).ready).toHaveLength(0)
+})

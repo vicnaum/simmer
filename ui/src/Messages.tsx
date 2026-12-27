@@ -227,7 +227,7 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
             <CopyReply text={text} pos={r.pos} query={query} />
           </div>
           {r.parts && !changed ? (
-            <AskParts parts={r.parts} pos={r.pos} />
+            <AskParts parts={r.parts} pos={r.pos} sid={editable(query)} />
           ) : (
             <div dangerouslySetInnerHTML={{ __html: md(text) }} />
           )}

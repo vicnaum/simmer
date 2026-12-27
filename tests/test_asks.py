@@ -15,6 +15,7 @@ from unittest.mock import patch
 import actions
 import ask_blocks
 import asks
+import attention
 import events
 import outbox
 import server
@@ -46,6 +47,15 @@ class BlockTest(unittest.TestCase):
                             block.replace(f"</{kind}>", "</ask>")):
                 self.assertEqual(found(ignored), [])
             self.assertEqual(found(block.split("</")[0] + "\n" + DB), found(DB))
+
+    def test_report_state_and_code(self):
+        for state, expected in (("", "changed"), ("broken", "changed"), ("blocked", "blocked"), ("finished", "finished")):
+            attr = f' state="{state}"' if state else ""
+            block = f'<report id="build"{attr}>Build ready.\n- Checked twice</report>'
+            self.assertEqual(found(block), [dict(kind="report", id="build", state=expected,
+                                                 question="Build ready.\n- Checked twice", options=[])])
+            self.assertFalse(found(f"```\n{block}\n```"))
+        self.assertFalse(found('<report id="build" done/>'))
 
     def test_shapes_agents_write(self):
         self.assertEqual(found('<ask id="a">Where is it?</ask>')[0]["options"], [])
@@ -145,6 +155,74 @@ class StoreTest(unittest.TestCase):
         with patch.object(asks.time, "time", return_value=self.clock + 3 * 86400):
             self.assertEqual(self.look("s")["a"]["status"], "open")
         self.assertEqual(asks.rows()["k"][0]["status"], "done")
+
+    def test_report_repeated_after_seen_is_new_and_stale_seen_is_ignored(self):
+        self.clock = 2000000000
+        block = '<report id="build" state="blocked">Waiting.</report>'
+        self.say("s", block)
+        first = self.look("s")["build"]
+        self.assertEqual(first["state"], "blocked")
+        asks.set_status("k", "report:build", "done", first["ts"])
+        self.assertEqual(self.look("s")["build"]["status"], "done")
+        self.say("s", block)
+        self.look("s")
+        asks.set_status("k", "report:build", "done", first["ts"])
+        asks.answered({"key": "k", "answers": {"report:build": {"report_ts": first["ts"], "text": "OK"}}}, "late")
+        self.assertEqual(self.look("s")["build"]["status"], "open")
+        self.say("s", block.replace("blocked", "finished"))
+        self.assertEqual(self.look("s")["build"]["state"], "finished")
+        with patch.object(asks.time, "time", return_value=self.clock + 3 * 86400 + 1):
+            self.assertEqual(self.look("s")["build"]["status"], "done")
+
+    def test_turn_attribution_and_rule_proof(self):
+        path = str(self.root / "s.jsonl")
+        parent = None
+        def append(text, **extra):
+            nonlocal parent
+            parent = self.say("s", text, parent=parent, **extra)
+        def update():
+            return asks.collect([("k", "k", "s", path, None, 0)]).get("k")
+        def hook(rule):
+            stdout = json.dumps(dict(hookSpecificOutput=dict(hookEventName="SessionStart", additionalContext=rule)))
+            append("", kind="attachment", attachment=dict(type="hook_success", hookEvent="SessionStart",
+                                                                  command="python sess_hook.py", stdout=stdout))
+        def stop(reason="end_turn"):
+            append("", message=dict(stop_reason=reason, content=[]))
+        append(attention.RULE)
+        self.assertIsNone(update())
+        hook(attention.RULE)
+        rule = self.clock
+        append("Check the build", kind="user", origin={"kind": "human"}, promptSource="typed")
+        stop("tool_use")
+        self.assertEqual(update(), dict(rule=rule, answer=0, work=0))
+        append("Mail", kind="user", origin={"kind": "peer"}, turnOrigin="peer", promptSource="system")
+        stop()
+        answer = self.clock
+        append("Mail", kind="user", origin={"kind": "peer"}, turnOrigin="peer", promptSource="system")
+        stop()
+        self.assertEqual(update(), dict(rule=rule, answer=answer, work=self.clock))
+        append("", kind="attachment", attachment=dict(type="queued_command", humanTurn=True, prompt="Try again"))
+        stop()
+        self.assertEqual(update()["answer"], self.clock)
+        hook("older rule")
+        self.assertIsNone(update())
+
+    def test_queued_input_before_rule_and_automated_turns(self):
+        path = str(self.root / "s.jsonl")
+        first = self.say("s", "Start", kind="user", turnOrigin="human")
+        self.look("s")
+        marker = self.say("s", "", kind="attachment", parent=first,
+                          attachment=dict(type="hook_additional_context", hookEvent="SessionStart",
+                                          content=[attention.RULE]))
+        reply = self.say("s", "", parent=marker, message=dict(stop_reason="end_turn", content=[]))
+        answered = self.clock
+        ping = self.say("s", "[agent-chat keepalive] check", parent=reply, kind="user",
+                        promptSource="typed", turnOrigin="human", origin={"kind": "human"})
+        self.say("s", "", parent=ping, message=dict(stop_reason="end_turn", content=[]))
+        self.assertEqual(asks._read(path)["attention"], dict(rule=answered - 10, answer=answered, work=self.clock))
+        self.assertIsNone(attention.event(dict(type="user", origin={"kind": "task-notification"},
+                                               promptSource="system", message={"content": "Finished"})))
+        self.assertIsNone(attention.event(dict(type="assistant", isSidechain=True, message={"stop_reason": "end_turn"})))
 
     def test_same_id_updates_and_done_closes(self):
         self.say("s", DB)
@@ -327,6 +405,9 @@ class HookTest(unittest.TestCase):
         rule = json.loads(out.stdout)["hookSpecificOutput"]
         self.assertEqual(rule["hookEventName"], "SessionStart")
         self.assertIn("<ask id=", rule["additionalContext"])
+        self.assertTrue(rule["additionalContext"].startswith(attention.RULE))
+        self.assertLess(len(rule["additionalContext"]), 3000)
+        self.assertIn("<report id=", rule["additionalContext"])
         self.assertEqual(found(rule["additionalContext"]), [])            # quoting the rule asks nothing
         broken = subprocess.run([sys.executable, str(hook)], input="{", env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual((broken.returncode, broken.stdout, broken.stderr), (0, "", ""))

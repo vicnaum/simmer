@@ -14,20 +14,23 @@ function useQuestions(s: Pick<Session, 'key' | 'asks'> | undefined) {
 }
 const outcome = (ask: Ask) =>
   ask.status === 'answered'
-    ? ([ask.kind === 'decision' ? 'Challenged' : ask.kind === 'todo' ? '' : 'Answered',
+    ? ([ask.kind === 'report' ? 'Replied' : ask.kind === 'decision' ? 'Challenged' : ask.kind === 'todo' ? '' : 'Answered',
         [ask.answer?.pick, ask.answer?.text].filter(Boolean).join('. ') || 'on its way'].filter(Boolean).join(': '))
-    : { open: '', done: ask.kind === 'decision' ? 'Seen' : 'Done', notneeded: 'Not needed', hidden: 'Hidden' }[ask.status]
+    : { open: '', done: ask.kind === 'decision' || ask.kind === 'report' ? 'Seen' : 'Done', notneeded: 'Not needed', hidden: 'Hidden' }[ask.status]
 
 function Text({ ask }: { ask: AskText }) {
-  return <div className="ask-q md" dangerouslySetInnerHTML={{ __html: md(ask.question) }} />
+  return <>
+    {ask.kind === 'report' && <span className="report-state">{ask.state}</span>}
+    <div className="ask-q md" dangerouslySetInnerHTML={{ __html: md(ask.question) }} />
+  </>
 }
 
 /** Options and the user's own words for an open question. What they pick and type is a draft until they send it. */
 function Reply({ s, ask, send }: { s: Session; ask: Ask; send?: () => void }) {
-  const hint = ask.kind === 'todo' ? 'Comment' : ask.kind === 'decision' ? 'Your challenge' : 'Your own answer'
+  const hint = ask.kind === 'report' ? 'Your reply' : ask.kind === 'todo' ? 'Comment' : ask.kind === 'decision' ? 'Your challenge' : 'Your own answer'
   const { pick, text = '' } = answerOf(ask, useAsks((st) => st.drafts[s.key]))
   const box = useRef<HTMLTextAreaElement>(null)
-  const set = (part: Answer) => prepare(s.key, cardKey(ask), { pick, text, ...part })
+  const set = (part: Answer) => prepare(s.key, cardKey(ask), { pick, text, ...part, ...(ask.kind === 'report' ? { report_ts: ask.ts } : {}) })
   useLayoutEffect(() => {
     const t = box.current!
     t.style.height = 'auto'
@@ -49,7 +52,7 @@ function Reply({ s, ask, send }: { s: Session; ask: Ask; send?: () => void }) {
         ref={box}
         rows={1}
         aria-label={hint}
-        placeholder={ask.kind === 'todo' || ask.kind === 'decision' ? hint : ask.options.length ? 'Or in your own words' : 'Your answer'}
+        placeholder={ask.kind && ask.kind !== 'ask' ? hint : ask.options.length ? 'Or in your own words' : 'Your answer'}
         value={text}
         onChange={(e) => set({ text: e.target.value })}
         onKeyDown={(e) => {
@@ -109,11 +112,13 @@ function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) 
       </div>
     </>
   }
-  if (ask.kind === 'decision') return <>
+  if (ask.kind === 'decision' || ask.kind === 'report') return <>
     {(challenge || text) && <Reply s={s} ask={ask} />}
     <div className="ask-actions">
-      <button data-tip="Mark seen without sending" onClick={() => setStatus(s, id, 'done')}>OK</button>
-      {challenge || text ? <Send s={s} /> : <button onClick={() => setChallenge(true)}>Challenge…</button>}
+      {ask.status === 'open' ? (
+        <button data-tip="Mark seen without sending" onClick={() => seen(s, ask)}>{ask.kind === 'report' ? 'Seen' : 'OK'}</button>
+      ) : <span className="ask-outcome">Seen</span>}
+      {challenge || text ? <Send s={s} /> : <button onClick={() => setChallenge(true)}>{ask.kind === 'report' ? 'Reply…' : 'Challenge…'}</button>}
       {go}
     </div>
   </>
@@ -129,15 +134,49 @@ function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) 
   </>
 }
 
+const seen = (s: Session, ask: Ask) => setStatus(s, cardKey(ask), 'done', ask.kind === 'report' ? ask.ts : undefined)
+
+/** Only the actual conversation can acknowledge a report. A quick scroll, covered window,
+ *  duplicate older wording or an explicit Reopen must not settle it. */
+function useReportSeen(s: Session | undefined, ask: Ask | undefined) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const card = ref.current
+    if (!card || !s || !ask || ask.kind !== 'report' || ask.status !== 'open' || ask.at !== ask.ts || ask.answer) return
+    const body = card.querySelector('.ask-q')!
+    let timer: number
+    const check = () => {
+      clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        if (!document.hasFocus() || document.visibilityState !== 'visible') return
+        const rect = body.getBoundingClientRect()
+        if (body.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + Math.min(12, rect.height / 2)))) void seen(s, ask)
+      }, 600)
+    }
+    const observer = new IntersectionObserver(check, { threshold: [0, 0.5, 1] })
+    observer.observe(body)
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      clearTimeout(timer)
+      observer.disconnect()
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [s?.key, s?.sid, ask?.ts, ask?.at, ask?.status, ask?.id, ask?.kind, ask?.pos, ask?.answer])
+  return ref
+}
+
 /** A question where the agent asked it. Older wordings and other sessions' questions are only shown. */
-function ChatCard({ part, pos }: { part: AskText; pos: number }) {
+function ChatCard({ part, pos, sid }: { part: AskText; pos: number; sid?: string }) {
   const s = useStore((st) => resolve(st.data, st.selected))
   const ask = useQuestions(s).find((a) => cardKey(a) === cardKey(part))
   const [expanded, expand] = useState(false)
-  const same = ask && ask.question === part.question && JSON.stringify(ask.options) === JSON.stringify(part.options)
-  const live = s && ask && same && ask.status === 'open'
+  const same = ask && (ask.kind !== 'report' || (ask.pos === pos && ask.sid === sid && ask.state === part.state)) && ask.question === part.question && JSON.stringify(ask.options) === JSON.stringify(part.options)
+  const report = useReportSeen(s, same ? ask : undefined)
+  const live = s && ask && same && (ask.status === 'open' || (ask.kind === 'report' && ask.status === 'done'))
   return (
-    <div className={`ask ${part.kind || ''}${live ? '' : ' settled'}`} data-ask={cardKey(part)} data-ask-pos={pos}>
+    <div ref={report} className={`ask ${part.kind || ''}${live ? '' : ' settled'}`} data-ask={cardKey(part)} data-ask-pos={pos}>
       {part.kind === 'decision' && (
         <button className="decision-summary" aria-expanded={expanded} onClick={() => expand(!expanded)}>
           <Chev open={expanded} />{expanded ? 'Decision' : part.question.split(/(?<=[.!?])\s|\n/)[0].replace(/[*`]/g, '')}
@@ -159,7 +198,7 @@ function ChatCard({ part, pos }: { part: AskText; pos: number }) {
                 ))}
               </ul>
             )}
-            {ask && <div className="ask-outcome">{same ? outcome(ask) : 'Asked again later'}</div>}
+            {ask && <div className="ask-outcome">{same ? outcome(ask) : ask.kind === 'report' ? 'Updated later' : 'Asked again later'}</div>}
           </>
         )}
       </>}
@@ -167,12 +206,12 @@ function ChatCard({ part, pos }: { part: AskText; pos: number }) {
   )
 }
 /** An answer with question blocks: its text as usual, the blocks as cards. */
-export function AskParts({ parts, pos }: { parts: NonNullable<Row['parts']>; pos: number }) {
+export function AskParts({ parts, pos, sid }: { parts: NonNullable<Row['parts']>; pos: number; sid?: string }) {
   return parts.map((part, i) =>
     typeof part === 'string' ? (
       <div key={i} dangerouslySetInnerHTML={{ __html: md(part) }} />
     ) : 'question' in part ? (
-      <ChatCard key={i} part={part} pos={pos} />
+      <ChatCard key={i} part={part} pos={pos} sid={sid} />
     ) : (
       <div key={i} className="small">✓ {part.kind === 'todo' ? 'task' : part.kind === 'decision' ? 'decision' : 'question'} settled</div>
     ),
@@ -266,7 +305,7 @@ export function Questions({ s }: { s: Session }) {
       if (ask.status === 'answered' || (ask.kind === 'decision' && ask.status === 'done')) prepare(s.key, cardKey(ask))
     }
   }, [s.asks, s.key, drafts])
-  const infoOnly = !!open.length && !untold.length && open.every((a) => a.kind === 'decision')
+  const infoOnly = !!open.length && !untold.length && open.every((a) => a.kind === 'decision' || a.kind === 'report')
   useEffect(() => {
     if (!infoOnly) setInfoShown(false)
   }, [infoOnly])
@@ -278,9 +317,10 @@ export function Questions({ s }: { s: Session }) {
     save('sess.questions', next)
   }
   const width = load(WIDTH, 0)
-  const groups = (['todo', 'ask', 'decision'] as Kind[]).map((kind) => {
+  const groups = (['todo', 'ask', 'report', 'decision'] as Kind[]).map((kind) => {
     const cards = open.filter((a) => (a.kind || 'ask') === kind)
-    const name = { todo: 'To do', ask: 'Questions', decision: 'Decisions' }[kind]
+    if (kind === 'report') cards.sort((a, b) => b.ts - a.ts || b.pos - a.pos)
+    const name = { report: 'Reports', todo: 'To do', ask: 'Questions', decision: 'Decisions' }[kind]
     return { kind, cards, name }
   }).filter(({ cards }) => cards.length)
   if (!(infoOnly ? infoShown : shown[narrow ? 'narrow' : 'wide']))
@@ -302,7 +342,7 @@ export function Questions({ s }: { s: Session }) {
           <section key={kind}>
             <div className="card-heading" style={{ color: `var(--${kind})` }}>
               {name} {cards.length}
-              {kind === 'decision' && <button onClick={() => cards.forEach((a) => void setStatus(s, cardKey(a), 'done'))}>All seen</button>}
+              {(kind === 'decision' || kind === 'report') && <button onClick={() => cards.forEach((a) => void seen(s, a))}>All seen</button>}
             </div>
             {cards.map((ask) => (
               <div className={kind === 'ask' ? 'ask' : 'ask ' + kind} key={cardKey(ask)}>
@@ -350,7 +390,7 @@ export function Questions({ s }: { s: Session }) {
             </div>
           ))}
       </div>
-      {(untold.length > 0 || open.some((a) => a.kind !== 'decision' && a.kind !== 'todo')) && <footer><Send s={s} /></footer>}
+      {(untold.length > 0 || open.some((a) => a.kind !== 'decision' && a.kind !== 'report' && a.kind !== 'todo')) && <footer><Send s={s} /></footer>}
     </section>
   )
 }

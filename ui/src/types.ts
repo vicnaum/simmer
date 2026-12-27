@@ -42,6 +42,8 @@ export type Session = {
   last_prompt_at: number
   last_activity: number
   last_real?: number | null
+  /** Set only with proof that the active session received the report rule. */
+  attention?: { rule: number; answer: number; work: number }
   started_at: number
   req_sent: number
   last?: number

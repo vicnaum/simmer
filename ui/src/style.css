@@ -8,6 +8,7 @@
   --ask: #6a3fc0; --ask-bg: #4b2a86; --ask-line: #7d5cc0; --ask-ink: #f7f3ff; --ask-mute: #d0c0f0;
   --todo: #126139; --todo-bg: #125336; --todo-line: #528b70;
   --decision: #175499; --decision-bg: #184580; --decision-line: #537eb2;
+  --report: #814407; --report-bg: #804608; --report-line: #b57a39;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -21,6 +22,7 @@
     --ask: #a688ee; --ask-bg: #38235f; --ask-line: #654a9c; --ask-ink: #f1ebff; --ask-mute: #b9a7dd;
     --todo: #71dba4; --todo-bg: #113f2d; --todo-line: #35775a;
     --decision: #8dbfff; --decision-bg: #15355c; --decision-line: #416995;
+    --report: #ffbb64; --report-bg: #593506; --report-line: #95601f;
     color-scheme: dark;
   }
 }
@@ -965,6 +967,11 @@ button.archgroup { border-top: 1px solid var(--line); }
 .questions-past { border: 0; background: transparent; color: var(--side-text); font-size: 12px; padding: 2px 0; margin-bottom: 6px; }
 .questions-edge { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 6; }
 .questions-edge:hover, .questions-edge.on { background: color-mix(in srgb, var(--ask) 45%, transparent); }
+.ask.report { --ask: var(--report); --ask-bg: var(--report-bg); --ask-line: var(--report-line); --ask-ink: #fffaf0; --ask-mute: #ffe4ba; }
+.report-state { align-self: flex-start; font-size: 11px; line-height: 1.2; text-transform: uppercase; letter-spacing: .06em; font-weight: 650; color: var(--ask-mute); }
+.settled .report-state { color: var(--report); }
+.report .ask-outcome { color: inherit; }
+.quiet-dot { display: inline-block; flex: none; width: 7px; height: 7px; margin: 0 5px 1px; border-radius: 50%; background: var(--faint); }
 .ask.todo { --ask: var(--todo); --ask-bg: var(--todo-bg); --ask-line: var(--todo-line); --ask-ink: #f2fff7; --ask-mute: #c3ebd6; }
 .ask.decision { --ask: var(--decision); --ask-bg: var(--decision-bg); --ask-line: var(--decision-line); --ask-ink: #f4f9ff; --ask-mute: #c7dfff; }
 .ask .todo-done, .ask .todo-done:hover:not(:disabled) { background: var(--ask-ink); color: var(--todo-bg); font-weight: 650; }

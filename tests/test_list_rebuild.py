@@ -32,13 +32,20 @@ class ListRebuildTest(unittest.TestCase):
                                          dialogs=lambda: self.dialogs, models_shown=lambda: []))
         self.enterContext(patch.object(server.SESSION_COSTS, "get", return_value=None))
         self.enterContext(patch.object(server.actions, "jobs", return_value={}))
-        self.enterContext(patch.object(server.asks, "collect"))
+        self.enterContext(patch.object(server.asks, "collect", return_value={}))
         self.rec = dict(sessionId=self.sid, cwd=str(root), _proc_start=0, account="a", status="idle")
         self.live.append(self.rec)
 
     def rows(self, verify=True):
         data = server.collect(7, verify=verify)
         return {r["sid"]: r for p in data["projects"] for r in p["sessions"]}
+
+    def test_report_rule_must_belong_to_current_process(self):
+        info = dict(rule=100, answer=110, work=120)
+        server.asks.collect.return_value = {self.sid: info}
+        self.assertEqual(self.rows()[self.sid]["attention"], info)
+        self.rec["_proc_start"] = 101
+        self.assertNotIn("attention", self.rows()[self.sid])
 
     def test_reuse_and_repair(self):
         self.rows()

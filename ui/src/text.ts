@@ -130,7 +130,7 @@ const quoteBlock = (html: string) =>
   `<div class="quoteblock"><button type="button" class="copy-code" data-tip="Copy quote">Copy</button><blockquote>${html || '<br>'}</blockquote></div>`
 /** A message with answers to questions (see questions.ts, compose): what was typed itself, then the answers. */
 export function answerParts(text: string) {
-  const heads = [...text.matchAll(/(?:^|\n\n)(Answer to|Not needed:|Done:|Won't do:|Challenged your decision) "([^"\n]*)" \(([\w.:-]+)\)(?:: )?/g)]
+  const heads = [...text.matchAll(/(?:^|\n\n)(Answer to|Not needed:|Done:|Won't do:|About your report|Challenged your decision) "([^"\n]*)" \(([\w.:-]+)\)(?:: )?/g)]
   return {
     own: heads.length ? text.slice(0, heads[0].index) : text,
     answers: heads.map((m, i) => ({
@@ -151,10 +151,11 @@ export function renderPromptText(text: string, asked?: { kind?: string; id: stri
     answers
       .map(({ id, question, answer, verb }) => {
         const challenge = verb === 'Challenged your decision'
-        const kind = challenge ? 'decision' : verb === 'Answer to' ? 'ask' : 'todo'
-        const label = challenge ? 'Challenged' : verb === 'Answer to' ? '' : verb.slice(0, -1)
+        const report = verb === 'About your report'
+        const kind = report ? 'report' : challenge ? 'decision' : verb === 'Answer to' ? 'ask' : 'todo'
+        const label = report ? 'Reply' : challenge ? 'Challenged' : verb === 'Answer to' ? '' : verb.slice(0, -1)
         // The message carries a shortened question. The whole one is known while it is on the session's list.
-        const matches = asked?.filter((a) => a.id === id && (verb === 'Not needed:' ? a.kind !== 'decision' : (a.kind || 'ask') === kind))
+        const matches = asked?.filter((a) => a.id === id && (verb === 'Not needed:' ? a.kind !== 'decision' && a.kind !== 'report' : (a.kind || 'ask') === kind))
           .map((a) => a.question.replace(/[*`]/g, '').replace(/\s+/g, ' ').trim())
           .filter((whole) => whole.replace(/"/g, "'").startsWith(question.replace(/…$/, '')))
         return `<div><span>${esc(matches?.length === 1 ? matches[0] : question)}</span>${

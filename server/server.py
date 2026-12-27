@@ -1449,7 +1449,13 @@ def _collect(days, wait_codex, now, rev, cache):
         rows.append(cache.row(bid, inputs, build, warnings))
 
     try:
-        asks.collect(asked)
+        updates = asks.collect(asked)
+        for i, row in enumerate(rows):
+            info = updates.get(row["key"])
+            recs = live_by_sid.get(row["sid"], [])
+            # A copied transcript or a newer process without this hook is not proof.
+            if info and all(info["rule"] >= rec["_proc_start"] for rec in recs):
+                rows[i] = dict(row, attention=info)
     except Exception as e:       # a question must never take the session list down
         warnings.append(f"Couldn't read the questions to you: {e!r}")
     kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
@@ -7042,7 +7048,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, BRIDGE.answer(body["id"], body))
                 return self.send(200, actions.DIALOGS.answer(body.get("id", ""), body))
             if u.path == "/api/ask":          # Done, Not needed, Hide or Reopen on a question card
-                asks.set_status(body.get("key"), body.get("id"), body.get("status"))
+                asks.set_status(body.get("key"), body.get("id"), body.get("status"), body.get("expected_ts"))
                 return self.send(200, {"ok": True})
             if u.path == "/api/box-dismiss":
                 outbox.drop_box_saved(body.get("sid", ""), body.get("at"))

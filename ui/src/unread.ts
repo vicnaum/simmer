@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { load, save, useStore, resolve } from './store'
+import { stuck } from './layout'
 import type { Session } from './types'
 
 // "Unread": Claude finished an answer you haven't looked at yet. Seen times live in this browser only.
@@ -14,17 +15,33 @@ if (!since && typeof window !== 'undefined') {
   save(SINCE, since)
 }
 
-/** When Claude last answered for real: keep-warm pings don't count (Codex has none). */
+function directedAt(s: Session) {
+  const info = s.attention!
+  // Retain a pre-upgrade answer until the user sees it.
+  let at = Math.max(info.answer, !info.work && (s.last_real || 0) <= info.rule ? s.last_real || 0 : 0)
+  for (const a of s.asks || []) if (a.kind !== 'decision' && a.status === 'open') at = Math.max(at, a.ts)
+  return at
+}
+
 export function answeredAt(s: Session) {
-  return (s.cli === 'codex' ? s.last_activity : s.last_real) || 0
+  if (s.cli === 'codex') return s.last_activity || 0
+  return s.attention ? Math.max(directedAt(s), s.attention.work) : s.last_real || 0
+}
+
+export function activity(s: Session | undefined, seen: Record<string, number>, selected: boolean) {
+  if (!s || selected || s.agent_only || stuck(s) || s.status === 'waiting') return ''
+  const last = Math.max(seen[s.key] || 0, since)
+  if (s.cli !== 'codex' && s.attention) {
+    // A card can arrive between calls. A later background turn cannot bury an unread answer.
+    if (directedAt(s) > last) return 'unread'
+    return s.attention.work > last ? 'quiet' : ''
+  }
+  if (s.in_flight || (s.running && s.status === 'busy')) return ''
+  return answeredAt(s) > last ? 'unread' : ''
 }
 
 export function isUnread(s: Session | undefined, seen: Record<string, number>, selected: boolean) {
-  // Only sessions you take part in: agent-only ones (started and driven by agents) never glow.
-  if (!s || selected || s.agent_only) return false
-  if (s.in_flight || (s.running && (s.status === 'busy' || s.status === 'waiting'))) return false
-  const answered = answeredAt(s)
-  return answered > Math.max(seen[s.key] || 0, since)
+  return activity(s, seen, selected) === 'unread'
 }
 
 export function markSeen(key: string) {
@@ -62,11 +79,20 @@ export function useSeenTracker() {
   }, [key, answered])
 }
 
-/** Whether any of these sessions has an unread answer (for collapsed projects and folds). */
-export function anyUnread(keys: string[] | undefined, st: { data?: { sessions: Record<string, Session> }; seen: Record<string, number>; selected: string }) {
-  if (!keys?.length || !st.data) return false
-  return keys.some((k) => {
-    const s = st.data!.sessions[k]
-    return isUnread(s, st.seen, !!s && (st.selected === k || st.selected === s.sid))
-  })
+/** Green takes precedence over a muted dot in a collapsed project or fold. */
+export function groupActivity(keys: string[] | undefined, st: {
+  data?: { sessions: Record<string, Session>; dialogs?: { sid: string }[] }
+  seen: Record<string, number>
+  selected: string
+}) {
+  if (!keys?.length || !st.data) return ''
+  let result = ''
+  for (const k of keys) {
+    const s = st.data.sessions[k]
+    if (!s || st.data.dialogs?.some((d) => d.sid === s.sid)) continue
+    const state = activity(s, st.seen, st.selected === k || st.selected === s.sid)
+    if (state === 'unread') return state
+    if (state) result = state
+  }
+  return result
 }

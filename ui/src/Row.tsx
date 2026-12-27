@@ -1,4 +1,4 @@
-import { isUnread } from './unread'
+import { activity } from './unread'
 import { openCount, useAsks } from './questions'
 import { Name } from './Menus'
 import { stick, menu, keep } from './controls'
@@ -60,7 +60,11 @@ export function Stick({ s }: { s: Session }) {
     </button>
   )
 }
-/** Open questions to you, on a session row and on a collapsed project. */
+export function QuietDot() {
+  const tip = 'Worked on without you. Nothing for you yet'
+  return <span className="quiet-dot" aria-label={tip} data-tip={tip} />
+}
+/** Questions and tasks on a session row or a collapsed project. */
 export function AskCount({ n, todos }: { n: number; todos: number }) {
   return (
     <span className="ask-count" data-tip={`${n - todos} question${n - todos === 1 ? '' : 's'}, ${todos} to-do${todos === 1 ? '' : 's'}`}>
@@ -118,7 +122,7 @@ export const SessionRow = memo(function SessionRow({
 }: Props) {
   const s = useStore((state) => state.data?.sessions[branch])
   const selected = useStore((state) => state.selected === branch || state.selected === s?.sid)
-  const unread = useStore((state) => !kid && isUnread(s, state.seen, selected)) // workers under a lead never glow
+  const unread = useStore((state) => !kid && !waiting && activity(s, state.seen, selected)) // workers under a lead never glow
   const marks = useAsks((st) => st.marks)
   const todos = useStore((st) => (kid ? 0 : openCount(s, marks, st.local, 'todo')))
   const asks = useStore((st) => (kid ? 0 : openCount(s, marks, st.local)))
@@ -190,7 +194,7 @@ export const SessionRow = memo(function SessionRow({
       draggable={!moving}
       onDragStart={(e) => startDrag(e, s, kid)}
       onContextMenu={(e) => menu(e, { session: s.key })}
-      className={['item', !s.running && 'closed', selected && 'sel', kid && 'kid', broken ? 'failed' : waiting ? 'waits' : unread && 'unread'].filter(Boolean).join(' ')}
+      className={['item', !s.running && 'closed', selected && 'sel', kid && 'kid', broken ? 'failed' : waiting ? 'waits' : unread === 'unread' && 'unread'].filter(Boolean).join(' ')}
       data-sid={s.sid}
       data-branch={s.key}
       data-stick-tone={tone}
@@ -269,6 +273,7 @@ export const SessionRow = memo(function SessionRow({
                 {s.failed ? { context: 'full', limit: 'limit', login: 'logged out', flagged: 'flagged', error: 'error' }[s.failed] : modelLabel(s.downgraded!.to)}
               </span>
             )}
+            {unread === 'quiet' && <QuietDot />}
             {asks > 0 && <AskCount n={asks} todos={todos} />}
             {!kid && !s.agent_only && (
               <span

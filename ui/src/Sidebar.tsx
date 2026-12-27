@@ -1,4 +1,4 @@
-import { anyUnread } from './unread'
+import { groupActivity } from './unread'
 import { Name } from './Menus'
 import { startNew, menu, projectAction, toggleSessionFold } from './controls'
 import { dragHandlers } from './drag'
@@ -8,7 +8,7 @@ import { working, sessionFoldNames, type Order } from './layout'
 import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace, planWeek, sessionTotal } from './format'
 import { Chev, drawer, resize, useClock } from './common'
 import { SearchResults } from './SearchResults'
-import { AskCount, SessionRow } from './Row'
+import { AskCount, QuietDot, SessionRow } from './Row'
 import { openCount, useAsks } from './questions'
 import type { Entry } from './plan'
 import { useLayoutWorker } from './useLayoutWorker'
@@ -143,7 +143,7 @@ function Shortest({ times }: { times: string }) {
 }
 const Header = memo(function Header({
   path, closed, shown, folded, glow, asks, todos,
-}: { path: string; closed: boolean; shown: number; folded: number; glow: boolean; asks: number; todos: number }) {
+}: { path: string; closed: boolean; shown: number; folded: number; glow: string; asks: number; todos: number }) {
   const p = useStore((s) => s.data?.projects[path])
   const starring = useStore((st) => st.busy['starred:' + path])
   const archiving = useStore((st) => st.busy['archived:' + path])
@@ -166,7 +166,7 @@ const Header = memo(function Header({
     (cost ? '\n' + cost : '')
   return (
     <div
-      className={'ph' + (glow ? ' unread' : '')}
+      className={'ph' + (glow === 'unread' ? ' unread' : '')}
       onContextMenu={(e) => menu(e, { project: path })}
       data-tip={tip}
       tabIndex={0}
@@ -190,6 +190,7 @@ const Header = memo(function Header({
         </span>
       </span>
       <span className="pr">
+        {glow === 'quiet' && <QuietDot />}
         {asks > 0 && <AskCount n={asks} todos={todos} />}
         {!!(failed || need || busy || idle || times) && (
           <span className="pstat">
@@ -303,7 +304,7 @@ function group(id: string) {
 const Group = memo(function Group({ id }: { id: string }) {
   const sectionData = useStore((s) => s.sidebar.groups[id])
   // A collapsed project glows when one of its own sessions (not a worker) has an unread answer.
-  const glow = useStore((st) => !!sectionData?.closed && anyUnread(sectionData.own, st))
+  const glow = useStore((st) => sectionData?.closed ? groupActivity(sectionData.own, st) : '')
   // The same for open questions to you: a count for what the closed part hides.
   const marks = useAsks((st) => st.marks)
   const hidden = (keys: string[], kind?: 'todo') => (st: ReturnType<typeof useStore.getState>) =>
@@ -317,7 +318,7 @@ const Group = memo(function Group({ id }: { id: string }) {
     (sectionData?.folds || []).map((f) => (f.open ? 0 : hidden(f.keys)(st))).join(' '),
   ).split(' ')
   const foldGlow = useStore((st) =>
-    (sectionData?.folds || []).filter((f) => !f.open && anyUnread(f.keys, st)).map((f) => f.kind).join(' '),
+    (sectionData?.folds || []).map((f) => f.open ? '' : groupActivity(f.keys, st)).join(' '),
   )
   if (!sectionData) return null
   const {
@@ -347,11 +348,12 @@ const Group = memo(function Group({ id }: { id: string }) {
           <div className="session-fold-line">
             {sessionFoldNames.map((kind) => {
               const fold = folds.find((part) => part.kind === kind)
+              const signal = fold && foldGlow.split(' ')[folds.indexOf(fold)]
               if (!fold && kind === 'older') return null
               return (
                 <button
                   key={kind}
-                  className={'zone session-fold-toggle' + (fold ? '' : ' empty-fold') + (foldGlow.split(' ').includes(kind) ? ' unread' : '')}
+                  className={'zone session-fold-toggle' + (fold ? '' : ' empty-fold') + (signal === 'unread' ? ' unread' : '')}
                   data-zone={kind}
                   data-p={path}
                   aria-expanded={fold?.open}
@@ -362,6 +364,7 @@ const Group = memo(function Group({ id }: { id: string }) {
                   onClick={() => fold && toggleSessionFold(path, kind)}
                 >
                   {fold ? <><Chev open={fold.open} /> {fold.count} {kind}{' '}
+                      {signal === 'quiet' && <QuietDot />}
                       {+foldAsks[folds.indexOf(fold)] > 0 && <AskCount todos={+foldTodos[folds.indexOf(fold)]} n={+foldAsks[folds.indexOf(fold)]} />}</>
                     : kind === 'recent' ? 'Drop to star' : 'Drop to archive'}
                 </button>

@@ -33,7 +33,7 @@ MAX_WAIT = 3500          # below the 3600 s hook timeout in hooks-settings.json
 ELICITATION_WAIT = 585   # leave time for the last poll and cleanup before the 600 s hook timeout
 MAX_OUTAGE = 15
 # The blocks are read by ask_blocks.py. Changing this text costs nothing in running sessions: they get it at a start.
-ASK_RULE = """sess shows questions, decisions and user actions as cards. Start each block on its own line.
+ASK_RULE = """[sess reports v1] sess shows questions, decisions, reports and user actions as cards. Start each block on its own line.
 When you need a decision or an answer from the user, put each question in its own block, in the message where you raise it:
 
 <ask id="short-kebab-id">
@@ -67,7 +67,17 @@ The one thing to do, and what you do meanwhile.
 </todo>
 
 - Do everything yourself that you can. When you see it is done, write <todo id="short-kebab-id" done/>.
-- Never a question in a decision or a todo, and never the same thing in two blocks."""
+- Never a question in a decision or a todo.
+
+Only if you talk directly to the user, never as a worker (report to your lead). When something the user cares about finishes, gets blocked by something neither of you can fix at once, or changes so their picture is wrong:
+
+<report id="short-kebab-id" state="finished">
+Result first, one or two sentences.
+- Up to four points
+</report>
+
+- State is finished, blocked or changed. Usually a few per day. Skip steps, status, plans and agent chatter. Never for a direct answer to the user's question.
+- If the user must act or decide, use todo or ask instead. Never put the same thing in two blocks."""
 
 
 def holders(sid):

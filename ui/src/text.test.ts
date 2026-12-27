@@ -120,3 +120,10 @@ test('card outcomes keep the message separate and escape comments', () => {
   expect(html).toContain('<span>Sign in</span><b>Done: &lt;ready&gt;</b>')
   expect(html).toContain('<span>Use SQL</span><b>Challenged: Why?</b>')
 })
+
+test('report replies keep their title separate from a decision with the same id', () => {
+  expect(renderPromptText('About your report "Ready." (build): <ship>', [
+    { id: 'build', kind: 'decision', question: 'Ready. Use JSON.' },
+    { id: 'build', kind: 'report', question: 'Ready. Tested.' },
+  ])).toContain('<span>Ready. Tested.</span><b>Reply: &lt;ship&gt;</b>')
+})

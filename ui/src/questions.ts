@@ -9,8 +9,8 @@ import { answerParts } from './text'
 import type { Session } from './types'
 
 /** Cards found by the server. An absent kind means a question. */
-export type Kind = 'ask' | 'todo' | 'decision'
-export type AskText = { kind?: Kind; id: string; question: string; options: { label: string; note: string }[] }
+export type Kind = 'ask' | 'todo' | 'decision' | 'report'
+export type AskText = { kind?: Kind; state?: 'finished' | 'changed' | 'blocked'; id: string; question: string; options: { label: string; note: string }[] }
 // Only internal keys carry the kind. Old question drafts and store keys stay valid.
 export const cardKey = ({ kind, id }: AskText) => kind && kind !== 'ask' ? kind + ':' + id : id
 export type Ask = AskText & {
@@ -25,7 +25,7 @@ export type Ask = AskText & {
   /** not needed, and the agent hasn't been told yet */
   tell?: boolean
 }
-export type Answer = { pick?: string; text?: string }
+export type Answer = { report_ts?: number; pick?: string; text?: string }
 /** What a message with answers carries, so the server knows which questions it settles. */
 export type AskMessage = { key: string; answers: Record<string, Answer>; notneeded: string[] }
 
@@ -35,7 +35,7 @@ type State = {
   /** prepared answers: branch key -> question id */
   drafts: Drafts
   /** Done, Not needed, ... shown at once, until the server's own time stamp is newer */
-  marks: Record<string, { status: Ask['status']; at: number }>
+  marks: Record<string, { status: Ask['status']; at: number; ts?: number }>
 }
 export const useAsks = create<State>(() => ({ drafts: {}, marks: {} }))
 if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
@@ -74,21 +74,24 @@ export function questions(s: Pick<Session, 'key' | 'asks'> | undefined, marks: S
   }
   return s.asks.map((ask) => {
     const mark = marks[s.key + ' ' + cardKey(ask)]
-    const now = mark && mark.at > ask.at ? { ...ask, status: mark.status, tell: mark.status === 'notneeded' } : ask
+    const now = mark && (mark.ts == null || mark.ts === ask.ts) && mark.at > ask.at ? { ...ask, status: mark.status, tell: mark.status === 'notneeded' } : ask
     const item = sent.get(cardKey(ask))
+    const reportTs = item?.asks?.answers[cardKey(ask)]?.report_ts
+    if (reportTs != null && reportTs !== ask.ts) return now
     // A handed message may linger locally until the next stream update after Reopen.
     if (!item || (item.source && mark?.status === 'open' && item.created != null && mark.at > item.created)) return now
-    return now.status === 'open' ? { ...now, status: 'answered', answer: item.asks?.answers[cardKey(ask)] } : { ...now, tell: false }
+    return now.status === 'open' || now.kind === 'report' ? { ...now, status: 'answered', answer: item.asks?.answers[cardKey(ask)] } : { ...now, tell: false }
   })
 }
 export const openCount = (s: Session | undefined, marks: State['marks'], local: Record<string, Item[]>, kind?: 'todo' | 'ask') =>
   // Workers and agent-only sessions report to their lead, not to the user.
   !s || s.agent_only || s.role === 'worker' ? 0 : questions(s, marks, local).filter((a) =>
-    a.status === 'open' && a.kind !== 'decision' && (!kind || (a.kind || 'ask') === kind)).length
+    a.status === 'open' && a.kind !== 'decision' && a.kind !== 'report' && (!kind || (a.kind || 'ask') === kind)).length
 
 /** The prepared answer. One whose message failed or was cancelled comes back from the server's record. */
 export function answerOf(ask: AskText & Partial<Ask>, drafts?: Record<string, Answer>): Answer {
   const a = drafts?.[cardKey(ask)] ?? (ask.status === 'open' ? ask.answer : undefined) ?? {}
+  if (a.report_ts != null && a.report_ts !== ask.ts) return {}
   return ask.kind !== 'todo' && a.pick && !ask.options.some((o) => o.label === a.pick) ? { text: a.text } : a
 }
 export const given = (a: Answer) => !!(a.pick || a.text?.trim())
@@ -103,6 +106,7 @@ export function compose(answers: { ask: AskText; answer: Answer }[], notneeded: 
       const ref = `"${title(ask.question.split('\n')[0])}" (${ask.id})`
       const comment = answer.text?.trim()
       if (ask.kind === 'todo') return `${answer.pick || 'Done'}: ${ref}${comment ? ': ' + comment : ''}`
+      if (ask.kind === 'report') return `About your report ${ref}: ${comment}`
       if (ask.kind === 'decision') return `Challenged your decision ${ref}: ${comment}`
       const pick = answer.pick && answer.pick + (/[.!?]$/.test(answer.pick) ? '' : '.')
       return `Answer to "${title(ask.question)}" (${ask.id}): ${[pick, answer.text?.trim()].filter(Boolean).join(' ')}`
@@ -123,7 +127,7 @@ export function current(s: Session) {
   const list = questions(s, marks, useStore.getState().local)
   return {
     ready: list
-      .filter((ask) => ask.status === 'open' && ask.kind !== 'todo')
+      .filter((ask) => (ask.status === 'open' && ask.kind !== 'todo') || (ask.kind === 'report' && ask.status === 'done'))
       .map((ask) => ({ ask, answer: answerOf(ask, drafts[s.key]) }))
       .filter(({ answer }) => given(answer)),
     notneeded: list.filter((ask) => ask.tell),
@@ -164,12 +168,12 @@ export function sendAnswers(s: Session, box?: Box, todo?: { ask: Ask; answer: An
   })
 }
 
-export function setStatus(s: Session, id: string, status: 'open' | 'done' | 'notneeded' | 'hidden') {
+export function setStatus(s: Session, id: string, status: 'open' | 'done' | 'notneeded' | 'hidden', ts?: number) {
   const mark = s.key + ' ' + id
   return perform(s.sid, 'ask:' + mark, async () => {
-    useAsks.setState((st) => ({ marks: { ...st.marks, [mark]: { status, at: now() } } }))
+    useAsks.setState((st) => ({ marks: { ...st.marks, [mark]: { status, at: now(), ts } } }))
     try {
-      await post('ask', { key: s.key, id, status })
+      await post('ask', { key: s.key, id, status, expected_ts: ts })
     } catch (e) {
       useAsks.setState((st) => {
         const marks = { ...st.marks }
