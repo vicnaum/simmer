@@ -25,8 +25,8 @@ SEEN = os.path.join(actions.SESS, "asks-seen.json")
 STATUSES = ("open", "done", "notneeded", "hidden")
 BLOCK = re.compile(rb"<(?:ask|decision|todo|report)(?: |\\t)")
 TURN = re.compile(rb'SessionStart|"promptSource"|"turnOrigin"|"origin"|"queued_command"|"isApiErrorMessage"|'
-                  rb'\[Request interrupted|"stop_reason"\s*:\s*"(?:end_turn|stop_sequence|max_tokens)"')
-SEEN_VERSION = 3  # earlier offsets skipped reports and their SessionStart rule
+                  rb'<task-notification>|\[Request interrupted|"stop_reason"\s*:\s*"(?:end_turn|stop_sequence|max_tokens)"')
+SEEN_VERSION = 4  # earlier offsets skipped task and agent mail events
 INFO_LIFETIME = 3 * 86400
 CHUNK = 8 * 1024 * 1024
 SETTLED_SHOWN = 30

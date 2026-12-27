@@ -31,6 +31,20 @@ def _rule(attachment):
     return None
 
 
+def _source(record, content):
+    text = transcript.PEER_PREFIX.sub("", transcript.text_of(content).lstrip())
+    origin, turn = transcript.origin_kind(record), record.get("turnOrigin")
+    # Keepalive uses the same peer transport as agent mail.
+    if text.startswith(("[agent-chat keepalive]", "watchdog:")):
+        return "maintenance"
+    if origin == "peer" or turn == "peer":
+        return "mail"
+    if origin == "task-notification" or turn == "task_notification" or (
+            not origin and record.get("promptSource") not in ("typed", "queued") and text.startswith("<task-notification>")):
+        return "task"
+    return None
+
+
 def event(r):
     if not isinstance(r, dict) or r.get("isSidechain"):
         return None
@@ -38,16 +52,27 @@ def event(r):
     if kind == "attachment":
         a = r.get("attachment") or {}
         if a.get("type") == "queued_command":
+            # A queued attachment was absorbed into a running turn. It can
+            # add mail or a human prompt, but cannot start a task turn.
+            source = _source(a, a.get("prompt"))
+            if source:
+                return "mail" if source == "mail" else None
             if transcript.spoken_text(r):
                 return "human"
         return _rule(a)
     if kind == "user":
+        content = (r.get("message") or {}).get("content")
+        if r.get("isCompactSummary") or (isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content)):
+            return None
+        if source := _source(r, content):
+            return source
         if transcript._has_human_prompt(r, False):
             return "human"
         if r.get("turnOrigin") == "human" and (inp := transcript.human_input(r)):
             if not transcript._automated_prompt(inp[0], False):
                 return "human"
-        if transcript.text_of((r.get("message") or {}).get("content")).startswith("[Request interrupted"):
+        if transcript.text_of(content).startswith("[Request interrupted"):
             return "cancel"
     if kind == "assistant":
         message = r.get("message") or {}
@@ -59,18 +84,23 @@ def event(r):
 
 
 def preceding_prompt(path, end):
-    """The first prompt can precede its SessionStart attachment, even in an earlier scan."""
+    """Carry the open turn and any mail since the last human across the first rule marker."""
+    pending = []
+    ended = False
     with open(path, "rb") as f:
         while end:
             start = transcript._line_boundary(f, max(0, end - 65536))
             for pos, record in reversed(transcript._parse(f, start, end)):
                 kind = event(record)
                 if kind in ("end", "cancel"):
-                    return []
-                if kind == "human":
-                    return [[pos, transcript._epoch(record.get("timestamp")) or 0, kind]]
+                    ended = True
+                elif kind in ("human", "mail", "task", "maintenance"):
+                    if not ended or kind == "mail":
+                        pending.append([pos, transcript._epoch(record.get("timestamp")) or 0, kind])
+                    if kind == "human" or (ended and kind == "mail"):
+                        return pending[::-1]
             end = start
-    return []
+    return pending[::-1]
 
 
 def summary(turns, dead):
@@ -78,7 +108,8 @@ def summary(turns, dead):
     # Only an actual turn boundary consumes that prompt. Keep the last answer
     # even if a dozen unrelated turns have since completed.
     rule = answer = work = 0
-    pending = False
+    pending = None
+    coordinating = False
     for pos, ts, kind in turns:
         if pos in dead:
             continue
@@ -87,12 +118,17 @@ def summary(turns, dead):
         elif kind == "legacy":
             rule = 0
         elif kind == "human":
-            pending = True
+            pending = "human"
+            coordinating = False
+        elif kind == "mail":
+            coordinating = True
+        elif kind in ("task", "maintenance"):
+            pending = pending or kind
         elif kind == "cancel":
-            pending = False
+            pending = None
         elif kind == "end":
-            if pending:
+            if pending == "human" or (pending == "task" and not coordinating):
                 answer = ts
             work = ts
-            pending = False
+            pending = None
     return dict(rule=rule, answer=answer, work=work)

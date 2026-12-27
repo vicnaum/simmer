@@ -76,7 +76,7 @@ Result first, one or two sentences.
 - Up to four points
 </report>
 
-- State is finished, blocked or changed. Usually a few per day. Skip steps, status, plans and agent chatter. Never for a direct answer to the user's question.
+- State is finished, blocked or changed. Usually a few per day. Skip steps, status, plans and agent chatter. Never for a direct answer to the user's question. Report also when background work the user asked for ends after your answer.
 - If the user must act or decide, use todo or ask instead. Never put the same thing in two blocks."""
 
 

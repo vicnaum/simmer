@@ -220,9 +220,71 @@ class StoreTest(unittest.TestCase):
                         promptSource="typed", turnOrigin="human", origin={"kind": "human"})
         self.say("s", "", parent=ping, message=dict(stop_reason="end_turn", content=[]))
         self.assertEqual(asks._read(path)["attention"], dict(rule=answered - 10, answer=answered, work=self.clock))
-        self.assertIsNone(attention.event(dict(type="user", origin={"kind": "task-notification"},
-                                               promptSource="system", message={"content": "Finished"})))
+        self.assertEqual(attention.event(dict(type="user", origin={"kind": "task-notification"},
+                                               promptSource="system", message={"content": "Finished"})), "task")
         self.assertIsNone(attention.event(dict(type="assistant", isSidechain=True, message={"stop_reason": "end_turn"})))
+
+    def test_task_turns_after_answer_until_mail(self):
+        path = str(self.root / "s.jsonl")
+        parent = None
+        def append(text="", **extra):
+            nonlocal parent
+            parent = self.say("s", text, parent=parent, **extra)
+        def human():
+            append("Run both builds", kind="user", promptSource="typed", turnOrigin="human")
+        def task():
+            append("Build complete", kind="user", origin={"kind": "task-notification"},
+                   turnOrigin="task_notification", promptSource="system", isMeta=True)
+        def peer(text):
+            append("Another Claude session sent a message: " + text, kind="user", origin={"kind": "peer"},
+                   turnOrigin="peer", promptSource="system")
+        def finish(glows):
+            append(message=dict(stop_reason="end_turn", content=[]))
+            info = asks._read(path)["attention"]
+            self.assertEqual(info["work"], self.clock)
+            self.assertEqual(info["answer"] == self.clock, glows)
+        append(kind="attachment", attachment=dict(type="hook_additional_context", hookEvent="SessionStart",
+                                                  content=[attention.RULE]))
+        human()
+        finish(True)
+        task()
+        finish(True)
+        task()
+        finish(True)
+        peer("[agent-chat keepalive] check")
+        finish(False)
+        peer("watchdog: check")
+        finish(False)
+        task()
+        finish(True)
+        peer("Review ready")
+        finish(False)
+        task()
+        finish(False)
+        human()
+        task()
+        peer("More mail")
+        finish(True)
+        task()
+        finish(False)
+        human()
+        finish(True)
+        task()
+        finish(True)
+        append(kind="attachment", attachment=dict(type="queued_command", origin={"kind": "peer"}, prompt="Mail"))
+        task()
+        finish(False)
+
+    def test_mail_before_first_rule_still_counts(self):
+        first = self.say("s", "Build", kind="user", promptSource="typed")
+        mail = self.say("s", "Update", kind="user", parent=first, turnOrigin="peer")
+        end = self.say("s", "", parent=mail, message=dict(stop_reason="end_turn"))
+        hook = self.say("s", "", parent=end, kind="attachment",
+                        attachment=dict(type="hook_additional_context", hookEvent="SessionStart", content=[attention.RULE]))
+        task = self.say("s", "", parent=hook, kind="user", turnOrigin="task_notification")
+        self.say("s", "", parent=task, message=dict(stop_reason="end_turn"))
+        info = asks._read(str(self.root / "s.jsonl"))["attention"]
+        self.assertEqual((info["work"], info["answer"]), (self.clock, 0))
 
     def test_same_id_updates_and_done_closes(self):
         self.say("s", DB)
