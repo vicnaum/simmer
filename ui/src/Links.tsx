@@ -131,20 +131,22 @@ export function Links({ sid }: { sid: string }) {
             }
             status.append(button)
           }
+        } else if (r.kind !== 'dir' && isPage(r.path) && !source) {
+          await post('reveal', { path: r.path, browser: true })
+          status.textContent = ' Opened in browser '
+          if (r.kind !== 'other') {      // too large for the preview: no source to show
+            const button = document.createElement('button')
+            button.textContent = 'Show source'
+            button.onclick = () => {
+              a.dataset.source = '1'
+              a.click()
+              delete a.dataset.source
+            }
+            status.append(button)
+          }
         } else if (['dir', 'other'].includes(r.kind)) {
           const result = await post<{ note?: string }>('reveal', { path: r.path })
           status.textContent = ' ' + (result.note || 'Revealed in Finder')
-        } else if (isPage(r.path) && !source) {
-          await post('reveal', { path: r.path, browser: true })
-          status.textContent = ' Opened in browser '
-          const button = document.createElement('button')
-          button.textContent = 'Show source'
-          button.onclick = () => {
-            a.dataset.source = '1'
-            a.click()
-            delete a.dataset.source
-          }
-          status.append(button)
         } else {
           const url = '/api/file-view?' + new URLSearchParams({ sid, path: r.path, token })
           let text: string | undefined

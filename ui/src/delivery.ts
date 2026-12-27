@@ -37,6 +37,8 @@ export type Item = RecordItem & {
   editing?: boolean
   body?: Body
   locked?: boolean
+  /** the branch it was written to: that one can go on under a new session id */
+  branch?: string
   /** the questions this message answers */
   asks?: AskMessage
 }
@@ -219,6 +221,38 @@ useStore.subscribe((s, prev) => {
     if (next.length !== items.length) put(sid, next)
   }
 })
+// A slim, a distill or an account change replaces the session behind a row. What was written to the old id and
+// isn't on its way yet moves along, otherwise nobody would ever see it again.
+const STALE = 600
+export function rehome(state: ReturnType<typeof useStore.getState>) {
+  if (!state.data) return
+  for (const [sid, items] of Object.entries(state.local)) {
+    const moving = items.filter((i) => !i.source && !i.locked && !i.editing && ['waiting', 'confirm', 'failed'].includes(i.state))
+    for (const item of moving) {
+      const key = item.branch || item.asks?.key
+      const row = key && Object.hasOwn(state.data.sessions, key) ? state.data.sessions[key] : undefined
+      if (!row || row.sid === sid) continue
+      const old = item.state === 'failed' || now() - (item.created || 0) > STALE
+      const moved: Item = {
+        ...item,
+        quote: undefined,
+        body: undefined,
+        started: undefined,
+        baseline: undefined,
+        state: old ? 'failed' : 'waiting',
+        error: !old
+          ? ''
+          : (item.state === 'failed' && item.error) || 'Not sent: the session was replaced by a slimmed copy at that moment.',
+      }
+      put(sid, local(sid).filter((i) => i.id !== item.id))
+      put(row.sid, [...local(row.sid).filter((i) => i.id !== item.id), moved])
+      if (!old) void drain(row)
+    }
+  }
+}
+useStore.subscribe((s, prev) => {
+  if (s.data !== prev.data) rehome(s)
+})
 function syncStored(id: string) {
   const saved = load<Saved | null>(prefix + id, null)
   for (const [sid, items] of Object.entries(useStore.getState().local)) {
@@ -281,7 +315,7 @@ function request(sid: string, i: Item) {
 export function enqueue(s: Session, text: string, attachments: Attachment[] = [], asks?: AskMessage) {
   if (!text.trim() && !attachments.length) return
   const id = uid()
-  const item: Item = { text, attachments, id, state: 'waiting', created: Date.now() / 1000, ...(asks && { asks }) }
+  const item: Item = { text, attachments, id, state: 'waiting', branch: s.key, created: Date.now() / 1000, ...(asks && { asks }) }
   if (!put(s.sid, [...local(s.sid), item]))
     return false
   // A prior cold confirmation can hold the queue past upload completion.

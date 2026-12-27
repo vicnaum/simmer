@@ -13,6 +13,7 @@ import actions
 
 EXPIRE = 12 * 3600          # a request still waiting after this gives up
 KEEP_FINISHED = 24 * 3600   # finished entries stay readable for status checks this long
+REDIRECT = 600              # a message to the old session within this time goes to its copy
 OPEN = ("waiting", "running")
 
 
@@ -59,6 +60,14 @@ def get(iid):
 
 def waiting():
     return sorted((e for e in _load().values() if e.get("state") == "waiting"), key=lambda e: e["created"])
+
+
+def successor(sid):
+    """The copy that replaced sid in a slim just now: a message written to sid meanwhile belongs there."""
+    now = time.time()
+    done = [e for e in _load().values() if e.get("sid") == sid and e.get("fork") and e.get("state") in ("running", "done")
+            and now - e.get("finished_at", now) < REDIRECT]
+    return max(done, key=lambda e: e["created"])["fork"] if done else None
 
 
 def known_sids():

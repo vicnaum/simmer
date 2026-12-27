@@ -235,6 +235,36 @@ def register_record(sid, name, when):
         {"type": "tool_use", "name": "Bash", "input": {"command": f"agent-chat register {name}"}}]}}) + "\n"
 
 
+class SendDuringSlimTest(Sandboxed):
+    def slim(self, **fields):
+        entry = agent_slim.request(SID, "strip", 10, "lead", self_slim=True)
+        agent_slim.update(entry["id"], state="running")
+        return agent_slim.update(entry["id"], fork=FORK, **fields)
+
+    def send(self, live=None):
+        with (patch.object(server, "live_rec", side_effect=lambda sid: {"pid": 1} if sid == live else None),
+              patch.object(server, "resolve_transfer"), patch.object(server, "distill_guard"),
+              patch.object(server, "_api_send", side_effect=lambda body, **_: (200, body["sid"])) as sent):
+            return server.api_send({"sid": SID, "text": "hi", "wake": True, "slim": None})[1], sent.call_count
+
+    def test_a_message_that_waited_for_the_slim_goes_to_the_copy(self):
+        self.slim(state="done")
+        self.assertEqual(self.send(), (FORK, 1))
+
+    def test_the_copy_is_known_before_the_request_is_marked_done(self):
+        self.slim()
+        self.assertEqual(self.send(), (FORK, 1))
+
+    def test_an_opened_or_long_replaced_original_keeps_its_messages(self):
+        self.slim(state="done")
+        self.assertEqual(self.send(live=SID), (SID, 1))
+        entry = agent_slim.request(SID, "strip", 10, "lead")
+        agent_slim.cancel(entry["id"])
+        self.assertEqual(self.send(), (FORK, 1))
+        with patch.object(agent_slim.time, "time", return_value=time.time() + agent_slim.REDIRECT + 5):
+            self.assertEqual(self.send(), (SID, 1))
+
+
 class TwinTest(Sandboxed):
     """Started 2026-12-22 20:00 UTC (source) and 20:30 UTC (the copy)."""
     SOURCE_START, COPY_START = 1797969600_000, 1797971400_000

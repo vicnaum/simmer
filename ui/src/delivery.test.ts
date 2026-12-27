@@ -131,3 +131,33 @@ test('an entry left by the old page is dropped, real ones are restored', () => {
   expect(local('sid').map((i) => i.id)).toEqual(['ok'])
   expect(Object.keys(store)).toEqual(['sess.pending.ok'])
 })
+
+const list = (sid: string) => ({ sessions: { branch: { ...s, sid } }, projects: {}, dialogs: [] }) as never
+test('a message that asked for a cold wake moves to the slimmed copy and goes out there', async () => {
+  const fetch = vi.fn(async (path: string, init: RequestInit) => {
+    const b = JSON.parse(String(init.body))
+    return b.sid === 'sid'
+      ? Response.json({ error: 'cold', needs_confirm: true, cost: 6 }, { status: 409 })
+      : Response.json({ item: { id: b.client_id, text: b.text, state: 'queued' } })
+  })
+  vi.stubGlobal('fetch', fetch)
+  useStore.setState({ data: list('sid') })
+  enqueue(s, 'hello')
+  await vi.waitFor(() => expect(local('sid')[0]?.state).toBe('confirm'))
+  useStore.setState({ data: list('copy') })
+  await vi.waitFor(() => expect(local('copy')[0]?.state).toBe('queued'))
+  expect(local('sid')).toEqual([])
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+test('an old stranded message is shown in the copy but not sent by itself', async () => {
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  const asks = { key: 'branch', answers: { a: { text: 'mine' } }, notneeded: [] }
+  const item = { id: 'x', text: 'late', state: 'confirm', created: 1, attachments: [], asks }
+  useStore.setState({ local: { gone: [item] } } as never)
+  useStore.setState({ data: list('copy') })
+  await vi.waitFor(() => expect(local('copy')[0]).toMatchObject({ id: 'x', state: 'failed', asks }))
+  expect(local('gone')).toEqual([])
+  expect(JSON.parse(localStorage.getItem('sess.pending.x')!).sid).toBe('copy')
+  expect(fetch).not.toHaveBeenCalled()
+})

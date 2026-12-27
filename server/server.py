@@ -1855,9 +1855,13 @@ def api_send(body, *, command_only=False, session_only=False):
                 raise ValueError("Smart distill feedback accepts text.")
             distill_feedback(work, body.get("text"))
             return 200, {"ok": True}
-        resolve_transfer(sid)
-        distill_guard(sid)
-        return _api_send(body, command_only=command_only, session_only=session_only)
+        fork = None if command_only or session_only or live_rec(sid) else agent_slim.successor(sid)
+        if not fork:
+            resolve_transfer(sid)
+            distill_guard(sid)
+            return _api_send(body, command_only=command_only, session_only=session_only)
+    # It waited while the session was slimmed: the copy goes on, so the message goes there and wakes nothing old.
+    return api_send({**body, "sid": fork, "slim": None})
 
 
 def _api_send(body, *, command_only=False, session_only=False):
@@ -3951,6 +3955,7 @@ def run_agent_slim(entry):
             except Exception:     # only the number the divider shows: never let it stop the slim
                 after = before
             result = restart_slim(sid, entry["mode"], entry["keep"], untouched=False)
+            agent_slim.update(iid, fork=result["sid"])      # before the lock opens: a message may be waiting for it
         except SlimRestartFailed as error:
             agent_slim.update(iid, state="failed", error=str(error), fork=error.fork, reason="")
             actions.DIALOGS.bump()
