@@ -1392,10 +1392,7 @@ def collect(days, wait_codex=False):
                         api_cost=total.as_dict() if total else None,
                         last=max((r["last_prompt_at"] or r["last_activity"] or 0 for r in rs), default=0)))
     out.sort(key=lambda p: -p["last"])
-    try:
-        codex_models = BRIDGE.models()
-    except (RuntimeError, OSError):
-        codex_models = []
+    codex_models = BRIDGE.models_shown()
     return dict(now=now, days=days, projects=out, usage=usage(snaps, now, wait=wait_codex),
                 codex_models=codex_models,
                 plan_value=plan_values(), **{k: settings[k] for k in ("new_session_permission", "setup_done")},

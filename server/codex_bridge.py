@@ -128,6 +128,7 @@ class Bridge:
         self.resolved_early = set()
         self.read_cache = {}         # thread id -> (updatedAt, n_events, rows, images)
         self.model_cache = (0, [])   # fetchedAt, visible model/list rows
+        self.models_wait_until = 0
         self.pending_overrides = {}  # thread id -> model/effort for the next turn/start
         self.events = 0              # bumps on any thread notification (cheap change detection)
         self.on_change = on_change or (lambda: None)
@@ -464,6 +465,18 @@ class Bridge:
             self.model_cache = (time.time(), models)
         return [dict(m) for m in models]
 
+    def models_shown(self):
+        """The catalog for the session list: the last known one, or none, when Codex doesn't answer. On 27 Dec 2026 a
+        silent daemon failed every collection after a restart, and Simmer showed no session at all."""
+        if time.time() < self.models_wait_until:
+            return [dict(m) for m in self.model_cache[1] or []]
+        try:
+            return self.models()
+        except (OSError, RuntimeError, ValueError) as error:
+            self.models_wait_until = time.time() + 60
+            print(f"Codex models not refreshed: {error!r}", flush=True)
+            return [dict(m) for m in self.model_cache[1] or []]
+
     def _model(self, model):
         return next((m for m in self.models() if m["id"] == model), None)
 
@@ -472,7 +485,7 @@ class Bridge:
         with self.lock:
             pending = dict(self.pending_overrides.get(tid) or {})
         model = pending.get("model") or thread.get("model")
-        info = self._model(model) if model else next((m for m in self.models() if m["isDefault"]), None)
+        info = next((m for m in self.models_shown() if (m["id"] == model if model else m["isDefault"])), None)
         return {
             "reasoning_effort": thread.get("reasoningEffort"),
             "daybreak_enabled": bool(thread.get("daybreakEnabled")),
