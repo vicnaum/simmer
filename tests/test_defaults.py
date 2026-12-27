@@ -70,6 +70,21 @@ class PlanValueTest(unittest.TestCase):
         ledger.read_finished_period.assert_called_once_with("claude-b")
         self.assertEqual(value.value["ratio"], 34.51)
 
+    def test_the_ledger_is_read_again_only_when_another_week_is_over(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        period = {**self.period, "resets": time.time() - 3600}
+        ledger = Mock(read_finished_period=Mock(return_value=period))
+        value = plan_value.PlanValue(ledger, login=lambda: LOGIN, path=os.path.join(folder, "plan.json"))
+        with patch.object(actions.DIALOGS, "bump"):
+            value.refresh()
+            value.refresh()
+            again = plan_value.PlanValue(ledger, login=lambda: LOGIN, path=value.path)      # Simmer restarted
+            again.refresh()
+            self.assertEqual((ledger.read_finished_period.call_count, again.value), (1, value.value))
+            again.value["resets"] -= plan_value.WEEK_SECONDS
+            again.refresh()
+        self.assertEqual(ledger.read_finished_period.call_count, 2)
+
     def test_api_prices_without_a_measured_week_or_a_known_plan(self):
         self.assertIsNone(self.value(period=None))
         self.assertIsNone(self.value(period={**self.period, "used_pct": 5}))

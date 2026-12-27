@@ -27,6 +27,9 @@ def week_price(auth):
     return price * 12 * 7 / 365.25 if price else None
 
 
+WEEK_SECONDS = 7 * 86400
+
+
 def read_login(account="a"):
     profile = claude_profiles.get(account)
     r = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=30,
@@ -69,7 +72,12 @@ class PlanValue:
         try:
             week = week_price(self.login())
             # A plan without a price has no value. A finished week that can't be measured keeps the last one.
-            value = measure(self.ledger.read_finished_period(self.provider), week) if week else None
+            # Measuring reads the whole ledger. Until another week is over there is nothing new to measure.
+            known = self.value
+            if week and known and known["week"] == round(week, 2) and time.time() < known["resets"] + WEEK_SECONDS:
+                value = known
+            else:
+                value = measure(self.ledger.read_finished_period(self.provider), week) if week else None
         except Exception as e:      # no Claude, no ledger yet, unreadable answer: keep what is known
             print(f"plan value ({self.account}) not refreshed: {e}", flush=True)
             return
