@@ -79,6 +79,40 @@ class ThreadListTest(unittest.TestCase):
         self.ids(bridge)                            # a change shows at once
         self.assertEqual(self.asked[3:], [False, True])
 
+    def test_only_a_rare_walk_goes_through_everything(self):
+        rows = [{"id": f"t{i}", "updatedAt": 900 - i} for i in range(5)]
+        archive, pages = [], []
+
+        def answer(params):
+            data = archive if params.get("archived") else rows
+            at = int(params.get("cursor") or 0)
+            pages.append(at)
+            self.assertEqual(params["sortKey"], "updated_at")
+            data = sorted(data, key=lambda t: -t["updatedAt"])
+            return {"data": [dict(t) for t in data[at:at + 2]], "nextCursor": str(at + 2) if at + 2 < len(data) else None}
+        bridge = self.bridge(answer)
+        self.assertEqual(len(self.ids(bridge)), 5)
+        self.assertEqual(pages, [0, 2, 4, 0])           # everything once, and the archive
+
+        def later(seconds):
+            pages.clear()
+            self.clock[0] += seconds
+            return self.ids(bridge)
+        later(100)
+        self.assertEqual(pages, [0])                    # nothing changed: one page
+        rows[4]["updatedAt"] = 990                      # an old one goes on, a new one starts
+        rows.append({"id": "t5", "updatedAt": 995})
+        self.assertIn("t5", later(100))
+        self.assertEqual(pages, [0, 2])
+        self.assertEqual(bridge.threads["t4"]["updatedAt"], 990)
+        del rows[1]                                     # gone without a word: the rare walk notices
+        self.assertIn("t1", later(100))
+        self.assertNotIn("t1", later(6 * 3600))
+        bridge._notify(bridge.generation, "thread/archived", {"threadId": "t2"})
+        self.assertTrue(bridge.threads["t2"]["_archived"])
+        bridge._notify(bridge.generation, "thread/deleted", {"threadId": "t3"})
+        self.assertNotIn("t3", bridge.threads)
+
     def test_after_a_restart_the_last_list_shows_until_codex_answers(self):
         self.ids(self.bridge(self.threads))
         self.assertEqual(os.stat(self.file).st_mode & 0o777, 0o600)

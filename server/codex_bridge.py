@@ -125,6 +125,7 @@ class Bridge:
         self.terminals = {}          # id -> verified daemon-backed pane in the last refresh
         self.list_due = 0            # when to ask Codex for its threads again
         self.archived_due = 0
+        self.whole_due = 0
         self.refreshing = False
         self.pending = {}            # our id -> approval and owning connection
         self.by_rid = {}
@@ -205,15 +206,30 @@ class Bridge:
                 tid = p.get("threadId") or (p.get("thread") or {}).get("id")
                 if method == "thread/status/changed" and tid in self.threads:
                     self.threads[tid]["status"] = p.get("status")
-                if method in ("thread/started", "thread/archived", "thread/deleted", "thread/name/updated"):
+                if method in ("thread/started", "thread/archived", "thread/unarchived", "thread/deleted", "thread/name/updated"):
                     self.list_due = 0
-                    if method != "thread/started":
-                        self.archived_due = 0
+                    if method == "thread/deleted":
+                        self.threads.pop(tid, None)
+                    elif method == "thread/name/updated":
+                        name = p.get("threadName") or p.get("name")
+                        if name and tid in self.threads:
+                            self.threads[tid]["name"] = name
+                    elif method != "thread/started":
+                        self._mark_archived(tid, {"thread/archived": True, "thread/unarchived": False}.get(method))
                 if tid and "elta" not in method:
                     self.events += 1
         if method in ("serverRequest/resolved", "thread/status/changed", "turn/completed", "turn/started",
                       "item/completed", "thread/started"):
             self.on_change()
+
+    def _mark_archived(self, tid, on):
+        """The kept list follows at once; asking Codex again finds only threads whose content changed."""
+        t = self.threads.get(tid)
+        if t and on is not None:
+            t.pop("_archived", None)
+            if on:
+                t["_archived"] = True
+        self.archived_due = 0
 
     def _request(self, generation, rid, method, p):
         kind = APPROVALS.get(method)
@@ -328,18 +344,21 @@ class Bridge:
         started = time.time()
         try:
             c = self.conn()
-            opts = {"limit": 50, "sourceKinds": SIDEBAR_SOURCES}
-            current = {t["id"]: t for t in self._pages(c, "thread/list", opts)}
-            with self.lock:
-                archived = {tid: t for tid, t in self.threads.items() if t.get("_archived")}
-            if started >= self.archived_due:
+            whole = started >= self.whole_due
+            seen = self._walk(c, False, whole)
+            if whole or started >= self.archived_due:
                 try:   # older daemons may not support the archived filter
-                    arch = self._pages(c, "thread/list", {**opts, "archived": True})
-                    archived = {t["id"]: {**t, "_archived": True} for t in arch}
+                    seen |= self._walk(c, True, whole)
                     self.archived_due = time.time() + 600
                 except codexws.RPCError:
-                    pass
-            threads = {**archived, **current}
+                    whole = False
+            with self.lock:
+                if self.client is not c:
+                    return
+                if whole:       # only a walk through everything shows which ones are gone
+                    self.threads = {tid: t for tid, t in self.threads.items() if tid in seen}
+                    self.whole_due = time.time() + 6 * 3600
+                threads = dict(self.threads)
             try:
                 loaded = self._loaded_ids(c)
             except (RuntimeError, OSError):
@@ -349,7 +368,7 @@ class Bridge:
             with self.lock:
                 if self.client is not c:
                     return
-                self.threads = threads
+                self.threads = {**self.threads, **threads}
             self.save_threads()
             self.on_change()
             try:
@@ -373,6 +392,29 @@ class Bridge:
                 if self.list_due:
                     self.list_due = time.time() + min(60, max(5, 5 * (time.time() - started)))
 
+    def _walk(self, c, archived, whole):
+        """Take over Codex's threads, the last changed first, page by page as they come. All 500 took it 75 s, so normally
+        this stops at the first page on which nothing changed. -> the ids seen"""
+        seen = set()
+        params = {"limit": 10, "sourceKinds": SIDEBAR_SOURCES, "sortKey": "updated_at"}
+        for page in self._page_lists(c, "thread/list", {**params, "archived": True} if archived else params):
+            changed = False
+            with self.lock:
+                if self.client is not c:
+                    raise RuntimeError("the Codex connection was replaced")
+                for t in page:
+                    known = self.threads.get(t["id"])
+                    if (not known or known.get("updatedAt") != t.get("updatedAt")
+                            or bool(known.get("_archived")) != archived):
+                        changed = True
+                    self.threads[t["id"]] = {**t, "_archived": True} if archived else t
+                    seen.add(t["id"])
+            if changed:
+                self.on_change()
+            elif not whole:
+                break
+        return seen
+
     def save_threads(self):
         """The last list, for the next start: until Codex has answered, the sidebar shows these."""
         if self.threads_file:
@@ -394,14 +436,21 @@ class Bridge:
             return
         with self.lock:
             self.threads = {**saved, **self.threads}
+            if saved:
+                self.whole_due = time.time() + 1800
 
     @staticmethod
     def _pages(c, method, params):
+        for page in Bridge._page_lists(c, method, params):
+            yield from page
+
+    @staticmethod
+    def _page_lists(c, method, params):
         cursors = set()
         while True:
             # A busy Codex needs 10 s and more for a page. After a start there is no earlier list to fall back on.
             page = c.request(method, params, timeout=45)
-            yield from page.get("data") or []
+            yield page.get("data") or []
             cursor = page.get("nextCursor")
             if not cursor:
                 return
@@ -707,7 +756,8 @@ class Bridge:
                     self.released.add(tid)
                 else:
                     self.released.discard(tid)
-                self.list_due = self.archived_due = 0
+                self._mark_archived(tid, on)
+                self.list_due = 0
 
     def close(self, tid):
         """Close an idle thread without archiving it. The daemon keeps a thread loaded even with no client
