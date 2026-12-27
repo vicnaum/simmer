@@ -160,12 +160,11 @@ class Hub:
             try:
                 current = self.revision()
                 started = time.monotonic()
-                # With many agents at work something changes all the time. Then the list rests three times as long as
-                # building it took, up to 5 s; what the user does here (force) always shows at once.
+                # With many agents at work something changes all the time. Then the list rests twice as long as
+                # building it took, up to 8 s; what the user does here (force) always shows at once.
                 if force or last != current and started >= rested or started >= due:
                     lists.clear()
                     last = current
-                    due = time.monotonic() + 5
                 lists = {d: lists[d] for d in days if d in lists}
                 for d in days:
                     if d not in lists:
@@ -175,8 +174,10 @@ class Hub:
                         # after a change. Retry until the revision catches up.
                         if data.get("rev", current) != current:
                             last = None
-                        done = time.monotonic()
-                        rested = done + min(5, 3 * (done - started)) if done - started > .2 else 0
+                        took = time.monotonic() - started
+                        rested = started + took + (min(8, 2 * took) if took > .2 else 0)
+                        due = max(rested, started + took + 5)       # also counted from the end: on a busy Mac one list
+                                                                    # took over 5 s, and the next began at once
             except Exception:
                 logging.exception("Event collection failed")
                 lists.clear()

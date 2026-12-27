@@ -1284,6 +1284,7 @@ def collect(days, wait_codex=False):
     launched_by_sess = actions.launched()
     rows, agent_paths, asked = [], {}, []
     topology = {**{sid: {} for sid in live_by_sid}, **facts}
+    boxes = outbox.box_saved()
     for bid, members in groups.items():
         members = [sid for sid in members if not launched_by_sess.get(sid, {}).get("distiller")]
         if not members:
@@ -1321,7 +1322,7 @@ def collect(days, wait_codex=False):
         rows.append(make_row(bid, roots.get(cur, cur), cur, members, record, state, title_heads(view, cur, heads),
                              paths, hist,
                              live_by_sid, names, ka_lines, holds, now, bgjobs, launched_by_sess, warnings,
-                             stuck=stuck.get(cur)))
+                             stuck=stuck.get(cur), boxes=boxes))
 
     try:
         asks.collect(asked)
@@ -1466,7 +1467,7 @@ def lineage_twins(live_by_sid, roots, names):
 
 
 def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, names, ka_lines, holds, now,
-             bgjobs, launched_by_sess, warnings, *, stuck=None):
+             bgjobs, launched_by_sess, warnings, *, stuck=None, boxes=None):
     """One branch's history and preferences, shown through its current transcript."""
     recs = live_by_sid.get(cur, [])
     rec = recs[0] if recs else None
@@ -1533,7 +1534,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
         job=(rec or {}).get("jobId") or job.get("id"),
         bg_state=job.get("state"), waiting_for=(rec or {}).get("waitingFor"),
         perm=perm, sess_hooks=cur in launched_by_sess,
-        box_saved=(outbox.box_saved().get(cur) or [None])[-1],
+        box_saved=((outbox.box_saved() if boxes is None else boxes).get(cur) or [None])[-1],
         failed=failed and failed[0], failed_text=failed and failed[1], downgraded=downgraded,
     )
 
@@ -2538,7 +2539,10 @@ def model_return_loop():
             continue
         for sid in {r["sessionId"] for r in rows}:
             try:
-                if path := transcript_of(sid):
+                path = PATHS.get(sid)       # which account it belongs to doesn't matter here, and is slow to ask every second
+                if path and not os.path.exists(path):
+                    path = None
+                if path := path or transcript_of(sid):
                     RETURNER.step(sid, path)
             except Exception as e:      # one session never holds up the others
                 print(f"model return {sid[:8]}: {e!r}", flush=True)
@@ -6607,6 +6611,7 @@ def event_conversation(sid, after):
 
 
 EVENTS = events.Hub(session_snapshot, event_conversation, revision, distill_status)
+actions.DIALOGS.urgent = EVENTS.changed     # a question to the user shows at once, also while the list rests
 SEARCH = search_index.SearchService(actions.SESS)
 
 

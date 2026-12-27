@@ -219,15 +219,28 @@ def shared(profiles):
     return len(profiles) == 2 and (profiles[1].home / "projects").is_symlink()
 
 
+_saved = {}          # asked for every row of the list; each file is replaced as a whole when it changes
+
+
 def saved(sid, state=None):
     if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
         return None
+    path = os.path.join(state or state_home(), "claude-accounts", sid)
+    mark = _signature(path)
+    if mark is None:
+        _saved.pop(path, None)
+        return None
+    known = _saved.get(path)
+    if known and known[0] == mark:
+        return known[1]
     try:
-        account = (Path(state or state_home()) / "claude-accounts" / sid).read_text().strip()
+        with open(path) as f:
+            account = f.read().strip()
     except FileNotFoundError:
         return None
     if account not in ("a", "b"):
         raise ValueError("Invalid saved Claude account.")
+    _saved[path] = mark, account
     return account
 
 

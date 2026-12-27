@@ -316,3 +316,32 @@ class ListRhythmTest(unittest.TestCase):
                 hub.condition.notify_all()
             worker.join(5)
         self.assertFalse(worker.is_alive())
+
+    def test_a_list_that_takes_longer_than_its_interval_still_rests(self):
+        clock, built = [100.0], []
+        hub = events.Hub(None, lambda *_: {}, None)
+        hub.pages.add(events.Page(7, None, None))
+
+        def snapshot(days, force=False):
+            built.append(clock[0])
+            clock[0] += 6                   # a busy Mac
+            return {"projects": [], "rev": 1}
+
+        def turn(*_args, **_kw):            # stands in for the wait of one second between two looks
+            clock[0] += 1
+            if clock[0] > 160:
+                hub.pages.clear()
+        hub.snapshot, hub.revision = snapshot, lambda: clock[0]
+        with patch.object(events, "normalize", side_effect=lambda d: d), \
+                patch.object(events.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(hub.condition, "wait_for", side_effect=turn):
+            hub._run(0)
+        gaps = [b - a - 6 for a, b in zip(built, built[1:])]
+        self.assertTrue(gaps and all(8 <= g <= 10 for g in gaps), gaps)
+
+    def test_a_question_to_the_user_does_not_wait_for_the_next_list(self):
+        dialogs, seen = server.actions.Dialogs(), []
+        dialogs.urgent = lambda: seen.append(dialogs.lock.locked())
+        dialogs.add({"session_id": "s", "hook_event_name": "PermissionRequest"})
+        self.assertEqual(seen, [False])     # told once, and never while the store is locked
+        self.assertEqual(server.actions.DIALOGS.urgent, server.EVENTS.changed)

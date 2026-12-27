@@ -442,6 +442,7 @@ class Dialogs:
         self.items = {}          # id -> dict(id, sid, created, event, state, out, cond)
         self.events = {}         # sid -> list of recent hook events (Stop, Notification)
         self.rev = 0             # bumps on every change, so the page can refresh
+        self.urgent = lambda: None      # a new question to the user: the page must not wait for its next regular list
 
     def bump(self):
         with self.rev_lock:
@@ -471,6 +472,7 @@ class Dialogs:
                         self._close(d)
             self.items[rid] = item
             self.bump()
+        self.urgent()
         return rid
 
     def _close(self, d):
