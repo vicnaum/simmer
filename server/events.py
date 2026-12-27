@@ -148,7 +148,7 @@ class Hub:
         # successful send, so a slow browser can skip intermediate snapshots.
         lists = {}
         last = None
-        due = 0
+        due = rested = 0
         while True:
             with self.condition:
                 if not self.pages:
@@ -159,7 +159,10 @@ class Hub:
                 days = {p.days for p in self.pages}
             try:
                 current = self.revision()
-                if force or last != current or time.monotonic() >= due:
+                started = time.monotonic()
+                # With many agents at work something changes all the time. Then the list rests three times as long as
+                # building it took, up to 5 s; what the user does here (force) always shows at once.
+                if force or last != current and started >= rested or started >= due:
                     lists.clear()
                     last = current
                     due = time.monotonic() + 5
@@ -172,6 +175,8 @@ class Hub:
                         # after a change. Retry until the revision catches up.
                         if data.get("rev", current) != current:
                             last = None
+                        done = time.monotonic()
+                        rested = done + min(5, 3 * (done - started)) if done - started > .2 else 0
             except Exception:
                 logging.exception("Event collection failed")
                 lists.clear()

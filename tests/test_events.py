@@ -284,3 +284,35 @@ class StreamTest(unittest.TestCase):
         asset = self.request("/next/assets/main-1234abcd.js")
         self.assertIn("immutable", asset.getheader("Cache-Control"))
         self.assertEqual(asset.read(), b"ok")
+
+
+class ListRhythmTest(unittest.TestCase):
+    def test_a_slow_list_rests_but_the_users_own_action_shows_at_once(self):
+        built, revision = [], [0]
+        first, second = threading.Event(), threading.Event()
+
+        def snapshot(days, force=False):
+            built.append(force)
+            time.sleep(.25)
+            (second if force else first).set()
+            return {"projects": [], "rev": revision[0]}
+
+        def current():
+            revision[0] += 1            # agents at work: something is different every time
+            return revision[0]
+        hub = events.Hub(snapshot, lambda *_: {}, current)
+        hub.pages.add(events.Page(7, None, None))
+        with patch.object(events, "normalize", side_effect=lambda d: d):
+            worker = threading.Thread(target=hub._run, args=(0,), daemon=True)
+            worker.start()
+            self.assertTrue(first.wait(5))
+            time.sleep(.2)
+            self.assertEqual(built, [False])
+            hub.changed()
+            self.assertTrue(second.wait(5))
+            self.assertEqual(built, [False, True])
+            with hub.condition:
+                hub.pages.clear()
+                hub.condition.notify_all()
+            worker.join(5)
+        self.assertFalse(worker.is_alive())

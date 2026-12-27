@@ -30,6 +30,44 @@ class ClaudeProfilesTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"SESS_CLAUDE_HOME": str(self.a), "SESS_DIR": str(self.state)}))
         self.enterContext(patch.object(actions, "SESS", str(self.state)))
 
+    def test_the_remembered_accounts_and_status_files_follow_every_change(self):
+        def ids():
+            return [p.id for p in claude_profiles.configured()]
+
+        self.assertEqual(ids(), ["a", "b"])
+        with patch.object(claude_profiles, "_read_configured", side_effect=AssertionError("nothing changed")):
+            self.assertEqual(ids(), ["a", "b"])
+        self.settings.write_text("{}")
+        self.assertEqual(ids(), ["a"])
+        self.settings.write_text(json.dumps({"claude_profile_b": str(self.b)}))
+        self.assertEqual(ids(), ["a", "b"])
+        (self.b / "sessions").symlink_to(self.state)        # a link that may not be there is seen at once
+        with self.assertRaisesRegex(ValueError, "separate config directory"):
+            claude_profiles.configured()
+        (self.b / "sessions").unlink()
+
+        b = claude_profiles.configured()[1]
+        self.assertEqual(list(claude_profiles.records(b)), [])
+        (self.b / "sessions").mkdir()
+        one, two = self.b / "sessions" / "1.json", self.b / "sessions" / "2.json"
+        one.write_text('{"sessionId": "x1"}')
+        two.write_text('{"sessionId": "y"}')
+
+        def seen():
+            return sorted(r["sessionId"] for _, r in claude_profiles.records(b))
+        self.assertEqual(seen(), ["x1", "y"])
+        with patch.object(claude_profiles.json, "load", side_effect=AssertionError("nothing changed")):
+            self.assertEqual(seen(), ["x1", "y"])
+        for _, row in claude_profiles.records(b):
+            row["sessionId"] = "changed by a caller"
+        one.write_text('{"sessionId": "x2"}')               # same length, same file
+        two.unlink()
+        self.assertEqual(seen(), ["x2"])
+        one.write_text('{"sess')                            # half written: left out, back when complete
+        self.assertEqual(seen(), [])
+        one.write_text('{"sessionId": "x2"}')
+        self.assertEqual(seen(), ["x2"])
+
     def test_a_status_snapshot_without_an_account_follows_the_marked_one_beside_it(self):
         sid = "8" * 8 + "-8888-8888-8888-888888888888"
         with tempfile.TemporaryDirectory() as folder:

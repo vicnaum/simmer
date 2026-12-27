@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 import unicodedata
 import tempfile
 
@@ -82,9 +83,37 @@ class Profile:
         return env
 
 
+_configured = {}
+
+
+def _signature(path):
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+    except OSError:
+        return None
+
+
 def configured(*, home=None, state=None):
-    a = Profile("a", Path(home or default_home()))
-    state = Path(state or state_home())
+    """The accounts in use. Asked many times a second: checked again only when the settings or a folder it judges changed
+    (a link made, removed or replaced inside a folder changes that folder)."""
+    a_home, state = Path(home or default_home()), Path(state or state_home())
+    key = str(a_home), str(state)
+    known = _configured.get(key)
+    if known and known[1] == [_signature(p) for p in known[0]] and time.monotonic() < known[2]:
+        return known[3]
+    judged = [state / "settings.json", a_home]
+    before = [_signature(p) for p in judged]
+    found = _read_configured(a_home, state)
+    if len(found) == 2:
+        judged.append(found[1].home)
+        before.append(_signature(found[1].home))
+    _configured[key] = judged, before, time.monotonic() + 5, found      # 5 s: a folder further up may be replaced
+    return found
+
+
+def _read_configured(home, state):
+    a = Profile("a", home)
     try:
         settings = json.loads((state / "settings.json").read_text())
     except FileNotFoundError:
@@ -133,14 +162,36 @@ def get(account="a"):
     raise ValueError("That Claude account is not set up in Simmer's settings.")
 
 
+_records = {}
+
+
 def records(profile):
-    for path in (profile.home / "sessions").glob("*.json"):
-        try:
-            row = json.loads(path.read_text())
-        except (OSError, ValueError):
+    """The status files of running sessions. Every lookup of one session goes through all of them, so a file is parsed
+    again only after it changed."""
+    folder = str(profile.home / "sessions")
+    try:
+        with os.scandir(folder) as entries:
+            paths = [e.path for e in entries if e.name.endswith(".json") and not e.name.startswith(".")]
+    except OSError:
+        paths = []
+    old, new = _records.get(folder, {}), {}
+    for path in paths:
+        mark = _signature(path)
+        if mark is None:
             continue
+        known = old.get(path)
+        if not known or known[0] != mark:
+            try:
+                with open(path) as f:
+                    row = json.load(f)
+            except (OSError, ValueError):
+                continue
+            known = mark, row
+        new[path] = known
+    _records[folder] = new
+    for path, (_, row) in new.items():
         if isinstance(row, dict):
-            yield str(path), row
+            yield path, dict(row)
 
 
 def owns_path(profile, path):

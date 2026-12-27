@@ -402,6 +402,7 @@ class SessionCostCache:
         return previous
 
     def refresh(self, key):
+        started = time.monotonic()
         try:
             result = self.reader.read(on_cached=self.restore_cached if self.result is None else None)
         except (OSError, sqlite3.Error, ValueError):
@@ -410,6 +411,8 @@ class SessionCostCache:
         else:
             with self.lock:
                 self.key, self.result = key, result
+                now = time.monotonic()      # the ledger grows with every request: rest in proportion to the work
+                self.retry_after = now + min(60, 10 * (now - started)) if now - started > .5 else 0
             actions.DIALOGS.bump()
         finally:
             with self.lock:
