@@ -135,6 +135,40 @@ def answered_between(path, entry):
     return bool(answers - withdrawn)
 
 
+_SENDER = re.compile(r"\] (\S+) → you\b")
+
+
+def failed_since(path, at, model):
+    """The message at which the stronger model stopped getting answers out: {"uuid", "from": [agents]}. None if
+    anything was done after it, or the user wrote one of the messages: then going back would lose something."""
+    place = _flag_at(path, at)
+    if not place:
+        return None
+    records = list(_records(path, max(0, place[0] - 4_000_000)))
+    withdrawn = {u for r in records for u in r.get("retractedMessageUuids") or []}
+    first, senders = None, []
+    for record in records:
+        if record.get("uuid") in withdrawn:
+            continue
+        message = record.get("message") or {}
+        if record.get("type") == "assistant":
+            if message.get("model") == model.split("[")[0]:
+                first, senders = None, []
+            elif _blocks(record, "tool_use"):
+                first, senders = False, []      # the weaker model did something: keep the record of it
+        elif record.get("type") == "user" and first is not False and not _blocks(record, "tool_result"):
+            text = transcript.text_of(message.get("content"))
+            if text.startswith("[Simmer] ") or transcript.command_output(record) is not None or "<command-name>" in text \
+                    or "<local-command-caveat>" in text or "stopped by a safety classifier" in text:
+                continue
+            if transcript.human_input(record):
+                first = False
+                continue
+            first = first or record.get("uuid")
+            senders += [s for s in _SENDER.findall(text) if s not in senders]
+    return {"uuid": first, "from": senders} if first else None
+
+
 def chosen_since(path, at):
     """The text of the last "Set model to ..." after the switch."""
     place = _flag_at(path, at)
@@ -147,12 +181,13 @@ def chosen_since(path, at):
 
 
 class Returner:
-    """One per server. The four actions come from server.py: turn_running(sid), choose_model(sid, model),
-    stop(sid) and tell(sid, text)."""
+    """One per server. The actions come from server.py: turn_running(sid), choose_model(sid, model),
+    stop(sid), tell(sid, text) and go_back(sid, uuid): take that message and what follows out of the conversation."""
 
-    def __init__(self, turn_running, choose_model, stop, tell, path=PATH):
+    def __init__(self, turn_running, choose_model, stop, tell, go_back, path=PATH):
         self.turn_running, self.choose_model, self.stop, self.tell = turn_running, choose_model, stop, tell
         self.path, self.stopped, self.chosen = path, {}, {}
+        self.go_back = go_back
 
     def entry(self, sid):
         try:
@@ -178,7 +213,8 @@ class Returner:
                 recent = [t for t in (entry or {}).get("returns", []) if now - t < WINDOW]
                 # Flagged again before it could answer: another "carry on" would only be flagged too.
                 stuck = bool(recent) and not answered_between(path, entry)
-                entry = {**switch, "returns": recent, "state": "leaving", "stuck": stuck, "seen": now}
+                entry = {**switch, "returns": recent, "state": "leaving", "stuck": stuck, "seen": now,
+                         "went_back": stuck and bool((self.entry(sid) or {}).get("went_back"))}
                 self.save(sid, entry, now)
             if entry["state"] != "leaving":
                 return
@@ -198,6 +234,18 @@ class Returner:
             if state == "back":
                 work = work_since(path, entry["at"], entry["to"])
                 self.tell(sid, message(entry, work, read_before(path, entry["at"]), len(returns)))
+
+        elif entry and entry["state"] == "stopped" and not entry.get("went_back") and now - entry["seen"] < FRESH:
+            if self.turn_running(sid) or answered_between(path, entry):
+                return
+            self.save(sid, {**entry, "went_back": True}, now)       # once, whatever comes of it
+            found = failed_since(path, entry["at"], entry["from"])
+            if found and self.go_back(sid, found["uuid"]):
+                self.save(sid, {**entry, "went_back": True, "state": "back"}, now)
+                who = " from " + ", ".join(found["from"]) if found["from"] else ""
+                self.tell(sid, f"[Simmer] You are back on {label(entry['from'])}. You couldn't answer the last messages{who}, "
+                               "so they were taken out of this conversation, and nothing else was. If you need what was "
+                               "in them, ask for the result only. Carry on where you were.")
 
     def gave_up(self, sid, path):
         """The session went back, but stays stopped: it kept being flagged and nothing answered since."""

@@ -2504,9 +2504,18 @@ def leave_turn(sid):
         stop_turn(sid, rec["jobId"], transcript_of(sid))
 
 
+def take_back(sid, prompt):
+    try:
+        with actions.session_lock(sid):
+            return rewind_through_mod(sid, prompt)
+    finally:
+        _live_cache["at"] = 0
+        actions.DIALOGS.bump()
+
+
 RETURNER = model_return.Returner(
     turn_running, lambda sid, model: api_command({"sid": sid, "cmd": "model", "arg": model}), leave_turn,
-    lambda sid, text: queue_message(sid, text, [], [], uuid.uuid4().hex))
+    lambda sid, text: queue_message(sid, text, [], [], uuid.uuid4().hex), take_back)
 
 
 def model_return_loop():
