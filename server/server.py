@@ -1375,9 +1375,12 @@ def collect(days, wait_codex=False):
         project = st["projects"].get(cwd, {})
         path = os.path.normpath(cwd)
         scratch = is_scratch_path(path)
+        # A disposable folder is archived by default — unless a real, running session lives there (a worker the user
+        # talks to, or a starred one). Only anonymous throwaway test sessions should disappear.
+        live_real = any(r.get("running") and (r.get("agent_only") is False or r.get("kept")) for r in rs)
         total = project_costs.get(cwd)
         out.append(dict(cwd=cwd, short=cwd.replace(HOME, "~"), folder=folder, name=project.get("name") or folder,
-                        sessions=rs, archived=project.get("archived", scratch), scratch=scratch,
+                        sessions=rs, archived=project.get("archived", scratch and not live_real), scratch=scratch,
                         starred=bool(project.get("starred")),
                         api_cost=total.as_dict() if total else None,
                         last=max((r["last_prompt_at"] or r["last_activity"] or 0 for r in rs), default=0)))
