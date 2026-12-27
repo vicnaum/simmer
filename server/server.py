@@ -2507,7 +2507,13 @@ def leave_turn(sid):
 def take_back(sid, prompt):
     try:
         with actions.session_lock(sid):
-            return rewind_through_mod(sid, prompt)
+            end = time.monotonic() + 15         # after a restart of Simmer the sessions connect within seconds
+            while time.monotonic() < end and not mod_bridge.connected(sid):
+                time.sleep(0.2)
+            here = mod_bridge.connected(sid)
+            done = rewind_through_mod(sid, prompt)
+            print(f"model return {sid[:8]}: back to before {prompt[:8]}: {done} (connected: {here})", flush=True)
+            return done
     finally:
         _live_cache["at"] = 0
         actions.DIALOGS.bump()
