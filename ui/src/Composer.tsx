@@ -283,6 +283,15 @@ export function Composer({ s }: { s: Session }) {
   const slim = useStore((st) => st.slim === sid)
   const show = (v: boolean) => useStore.setState({ slim: v ? sid : '' })
   const [dismissed, dismiss] = useState<number>()
+  const [returning, setReturning] = useState(false)
+  const downgradedAt = s.downgraded?.at
+  useEffect(() => setReturning(false), [sid, downgradedAt])
+  useEffect(() => {
+    // A refused switch must not leave the button dead.
+    if (!returning || working) return
+    const timer = setTimeout(() => setReturning(false), 20000)
+    return () => clearTimeout(timer)
+  }, [returning, working])
   const saved = s.box_saved
   const settle = (use: boolean) =>
     perform(sid, 'box:' + sid, async () => {
@@ -343,8 +352,19 @@ export function Composer({ s }: { s: Session }) {
             conversation again without the cache, and Claude can flag the same subject again.
           </div>
           <div className="row">
-            <button className="primary" onClick={() => void configure(s, 'model', s.downgraded!.from)}>
-              Back to {modelLabel(s.downgraded.from)}
+            <button
+              className="primary"
+              disabled={returning}
+              onClick={() => {
+                setReturning(true)
+                void configure(s, 'model', s.downgraded!.from)
+              }}
+            >
+              {!returning
+                ? 'Back to ' + modelLabel(s.downgraded.from)
+                : working
+                  ? 'Switches to ' + modelLabel(s.downgraded.from) + ' when this turn ends'
+                  : 'Switching to ' + modelLabel(s.downgraded.from) + '…'}
             </button>
           </div>
         </div>
