@@ -1020,19 +1020,62 @@ class FactsCacheTest(unittest.TestCase):
         path.write_text(json.dumps({"type": "user", "cwd": "/demo", "permissionMode": "default", "timestamp": "2026-12-01T10:00:00Z",
                                     "promptSource": "typed", "message": {"role": "user", "content": "Hello"}}) + "\n")
         store = str(folder / "facts.json")
-        version = server.facts_version()
-        with patch.object(server, "_head_cache", {}) as heads, patch.object(server, "_scan_cache", {}) as scans:
+        versions = server.facts_versions()
+        with patch.object(server, "_head_cache", {}) as heads, patch.object(server, "_scan_cache", {}) as scans, \
+                patch.object(server.transcript, "AGENT_ONLY", {}) as agents:
             before = server.head_facts(str(path)), server.scan(str(path), 0)
-            server.facts_cache.save(version, heads, scans, store)
+            self.assertFalse(server.transcript.agent_only(str(path)))
+            server.facts_cache.save(versions, heads, scans, agents, store)
         self.assertEqual(os.stat(store).st_mode & 0o777, 0o600)
-        with patch.object(server, "_head_cache", {}) as heads, patch.object(server, "_scan_cache", {}) as scans:
-            self.assertEqual(server.facts_cache.load("other code", heads, scans, store), 0)
-            self.assertEqual(server.facts_cache.load(version, heads, scans, store), 2)
+        load = server.facts_cache.load
+        self.assertEqual(load({k: "other code" for k in versions}, {}, {}, {}, store), 0)
+        self.assertEqual(load({**versions, "scans": "other code"}, {}, {}, {}, store), 2)      # the other kinds stay
+        with patch.object(server, "_head_cache", {}) as heads, patch.object(server, "_scan_cache", {}) as scans, \
+                patch.object(server.transcript, "AGENT_ONLY", {}) as agents:
+            self.assertEqual(load(versions, heads, scans, agents, store), 3)
+            with patch.object(server.transcript, "_scan_agent_only", side_effect=AssertionError("read again")):
+                self.assertFalse(server.transcript.agent_only(str(path)))
             with patch.object(server, "open", side_effect=AssertionError("read again"), create=True):
                 self.assertEqual((server.head_facts(str(path)), server.scan(str(path), 0)), before)
             with open(path, "a") as f:
                 f.write(json.dumps({"type": "user", "cwd": "/demo", "permissionMode": "plan"}, separators=(",", ":")) + "\n")
             self.assertEqual(server.head_facts(str(path))["perm"], "plan")
+
+
+class AgentOnlyGrowthTest(unittest.TestCase):
+    def test_only_added_rows_are_read_and_a_new_file_is_read_whole(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "t.jsonl"
+        robot = json.dumps({"type": "user", "origin": {"kind": "peer"}, "message": {"role": "user", "content": "robot"}}) + "\n"
+        human = json.dumps({"type": "user", "promptSource": "typed", "origin": {"kind": "human"},
+                            "message": {"role": "user", "content": "Hello"}}) + "\n"
+        read, real = [], server.transcript._scan_agent_only
+
+        def spy(stream, codex):
+            read.append(stream.tell())
+            return real(stream, codex)
+        with patch.object(server.transcript, "AGENT_ONLY", {}), \
+                patch.object(server.transcript, "_scan_agent_only", side_effect=spy):
+            only = lambda: server.transcript.agent_only(str(path))
+            path.write_text(robot * 3)
+            self.assertTrue(only())
+            self.assertTrue(only())
+            with path.open("a") as f:
+                f.write(robot + human[:40])         # the last row is still being written
+            self.assertTrue(only())
+            with path.open("a") as f:
+                f.write(human[40:])
+            self.assertFalse(only())
+            end = len(robot) * 3
+            self.assertEqual(read, [0, end, end])
+            with path.open("a") as f:
+                f.write(robot)
+            self.assertFalse(only())                # found once: nothing to read
+            self.assertEqual(len(read), 3)
+            new = path.with_suffix(".new")
+            new.write_text(robot * 9)
+            os.replace(new, path)                   # edited: another file under the same name
+            self.assertTrue(only())
+            self.assertEqual(read[3:], [0])
 
 
 class NewSessionTrustTest(unittest.TestCase):

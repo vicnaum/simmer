@@ -12,9 +12,18 @@ import time
 
 
 def daemon_socket():
-    out = subprocess.run(["codex", "app-server", "daemon", "version"], capture_output=True, text=True,
-                         timeout=20).stdout
-    info = json.loads(out)
+    """Where the daemon listens. On a busy Mac the command that tells can fail or say nothing; the usual place still works."""
+    usual = os.path.join(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex"),
+                         "app-server-control", "app-server-control.sock")
+    try:
+        done = subprocess.run(["codex", "app-server", "daemon", "version"], capture_output=True, text=True, timeout=20)
+        info = json.loads(done.stdout)
+    except (subprocess.TimeoutExpired, ValueError) as error:
+        if os.path.exists(usual):
+            return usual
+        reason = "it took over 20 s" if isinstance(error, subprocess.TimeoutExpired) else \
+            (done.stderr.strip().splitlines() or ["no answer"])[-1][:200]
+        raise RuntimeError(f"'codex app-server daemon version' failed: {reason}") from None
     if info.get("status") != "running":
         raise RuntimeError(f"the Codex app-server daemon isn't running ({info.get('status')})")
     return info["socketPath"]

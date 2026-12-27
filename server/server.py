@@ -7057,23 +7057,30 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def facts_version():
+def facts_versions():
     folder = os.path.dirname(os.path.abspath(inspect.getfile(type(STORE)))) if STORE else ""
     chat = os.path.join(os.path.dirname(os.path.dirname(folder)), "agent-chat", "scripts")
-    return facts_cache.code_version(head_facts, scan, files=(
-        os.path.join(folder, "sess_api.py"), os.path.join(folder, "sess_branches.py"), os.path.join(chat, "keepalive.py")))
+    api, branches, keep = (os.path.join(folder, "sess_api.py"), os.path.join(folder, "sess_branches.py"),
+                           os.path.join(chat, "keepalive.py"))
+    version = facts_cache.code_version
+    return {"heads": version(head_facts, files=(api, branches)), "scans": version(scan, files=(api, keep)),
+            "agents": version(transcript._scan_agent_only, transcript._file_agent_only, transcript._has_human_prompt,
+                              transcript._automated_prompt, transcript.origin_kind)}
 
 
-def facts_loop(version):
-    """Save soon after the first list, then now and then."""
-    saved = None
-    wait = 45
+def save_facts(versions):
+    facts_cache.save(versions, _head_cache, _scan_cache, transcript.AGENT_ONLY)
+
+
+def facts_loop(versions):
+    """After a start with new code everything is read again, which can take minutes: save often then, so that the next
+    restart goes on from there. Later now and then."""
+    saved, started = None, time.monotonic()
     while True:
-        time.sleep(wait)
-        wait = 600
-        state = sum(entry[0] for entry in list(_head_cache.values())), len(_scan_cache)
+        time.sleep(30 if time.monotonic() - started < 600 else 300)
+        state = sum(entry[0] for entry in list(_head_cache.values())), len(_scan_cache), len(transcript.AGENT_ONLY)
         if state != saved:
-            facts_cache.save(version, _head_cache, _scan_cache)
+            save_facts(versions)
             asks.save_seen()
             saved = state
 
@@ -7138,8 +7145,9 @@ def main():
     if a.dump:
         print(json.dumps(collect(a.days, wait_codex=True), indent=1))
         return
-    version = facts_version()
-    facts_cache.load(version, _head_cache, _scan_cache)
+    versions = facts_versions()
+    facts_cache.load(versions, _head_cache, _scan_cache, transcript.AGENT_ONLY)
+    BRIDGE.load_threads(os.path.join(actions.SESS, "codex-threads.json"))
     asks.load_seen()
     TOKEN = actions.new_token()
     Handler.days, Handler.port = a.days, a.port
@@ -7166,7 +7174,7 @@ def main():
             threading.Thread(target=reconcile_loop, daemon=True, name="reconcile").start()
             threading.Thread(target=model_return_loop, daemon=True, name="model-return").start()
             threading.Thread(target=claude_check.loop, args=(sys.modules[__name__],), daemon=True, name="claude-check").start()
-            threading.Thread(target=facts_loop, args=(version,), daemon=True, name="facts").start()
+            threading.Thread(target=facts_loop, args=(versions,), daemon=True, name="facts").start()
             if STORE:
                 threading.Thread(target=stuck_loop, daemon=True, name="stuck-warm").start()
     url = f"http://127.0.0.1:{a.port}/"

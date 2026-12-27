@@ -6,6 +6,7 @@ with thread/read and turned into the same display rows transcript.py produces fo
 """
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -120,8 +121,10 @@ class Bridge:
         self.subscribed = set()
         self.released = set()        # threads sess let go of (stopped / archived): never re-subscribed
         self.threads = {}            # id -> thread dict (from thread/list)
+        self.threads_file = None
         self.terminals = {}          # id -> verified daemon-backed pane in the last refresh
-        self.listed_at = 0
+        self.list_due = 0            # when to ask Codex for its threads again
+        self.archived_due = 0
         self.refreshing = False
         self.pending = {}            # our id -> approval and owning connection
         self.by_rid = {}
@@ -171,7 +174,7 @@ class Bridge:
             self.resolved_early.clear()
             self.read_cache.clear()
             self.events += 1
-            self.listed_at = 0
+            self.list_due = 0
             for d in self.by_rid.values():
                 d["state"] = "gone"
                 d["cond"].set()
@@ -203,7 +206,9 @@ class Bridge:
                 if method == "thread/status/changed" and tid in self.threads:
                     self.threads[tid]["status"] = p.get("status")
                 if method in ("thread/started", "thread/archived", "thread/deleted", "thread/name/updated"):
-                    self.listed_at = 0
+                    self.list_due = 0
+                    if method != "thread/started":
+                        self.archived_due = 0
                 if tid and "elta" not in method:
                     self.events += 1
         if method in ("serverRequest/resolved", "thread/status/changed", "turn/completed", "turn/started",
@@ -305,10 +310,10 @@ class Bridge:
     def list(self, days=7, kept=(), wait=False):
         """Return the last successful snapshot immediately (except for the one-shot CLI dump)."""
         with self.lock:
-            refresh = not self.refreshing and time.time() - self.listed_at > 5
+            refresh = not self.refreshing and time.time() >= self.list_due
             if refresh:
                 self.refreshing = True
-                self.listed_at = time.time()
+                self.list_due = math.inf        # 0 again when something changes while it runs
         if refresh:
             if wait:
                 self._refresh_threads()
@@ -320,16 +325,20 @@ class Bridge:
                     or (t.get("status") or {}).get("type") == "active" or "codex:" + t["id"] in kept]
 
     def _refresh_threads(self):
+        started = time.time()
         try:
             c = self.conn()
             opts = {"limit": 50, "sourceKinds": SIDEBAR_SOURCES}
             current = {t["id"]: t for t in self._pages(c, "thread/list", opts)}
-            try:   # older daemons may not support the archived filter
-                arch = self._pages(c, "thread/list", {**opts, "archived": True})
-                archived = {t["id"]: {**t, "_archived": True} for t in arch}
-            except codexws.RPCError:
-                with self.lock:
-                    archived = {tid: t for tid, t in self.threads.items() if t.get("_archived")}
+            with self.lock:
+                archived = {tid: t for tid, t in self.threads.items() if t.get("_archived")}
+            if started >= self.archived_due:
+                try:   # older daemons may not support the archived filter
+                    arch = self._pages(c, "thread/list", {**opts, "archived": True})
+                    archived = {t["id"]: {**t, "_archived": True} for t in arch}
+                    self.archived_due = time.time() + 600
+                except codexws.RPCError:
+                    pass
             threads = {**archived, **current}
             try:
                 loaded = self._loaded_ids(c)
@@ -341,6 +350,7 @@ class Bridge:
                 if self.client is not c:
                     return
                 self.threads = threads
+            self.save_threads()
             self.on_change()
             try:
                 terminals = shared_terminals(loaded)
@@ -358,6 +368,32 @@ class Bridge:
         finally:
             with self.lock:
                 self.refreshing = False
+                # A list costs Codex seconds. Asked again right away, a busy one never gets to anything else; changes of the
+                # threads in use arrive by themselves (thread/status/changed).
+                if self.list_due:
+                    self.list_due = time.time() + min(60, max(5, 5 * (time.time() - started)))
+
+    def save_threads(self):
+        """The last list, for the next start: until Codex has answered, the sidebar shows these."""
+        if self.threads_file:
+            with self.lock:
+                rows = list(self.threads.values())
+            try:
+                actions.atomic_json(self.threads_file, rows, mode=0o600)
+            except (OSError, TypeError, ValueError) as error:
+                print(f"Codex threads not saved: {error}", file=sys.stderr, flush=True)
+
+    def load_threads(self, path):
+        self.threads_file = path
+        try:
+            with open(path) as f:
+                rows = json.load(f)
+            # What was running then is not known to run now.
+            saved = {t["id"]: {**t, "status": {"type": "notLoaded"}} for t in rows}
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        with self.lock:
+            self.threads = {**saved, **self.threads}
 
     @staticmethod
     def _pages(c, method, params):
@@ -534,7 +570,7 @@ class Bridge:
                     thread = updated
                 else:
                     thread["daybreakEnabled"] = desired_daybreak
-                self.listed_at = 0
+                self.list_due = 0
         with self.lock:
             if pending:
                 self.pending_overrides[tid] = pending
@@ -564,7 +600,7 @@ class Bridge:
                     thread["model"] = pending["model"]
                 if pending.get("effort"):
                     thread["reasoningEffort"] = pending["effort"]
-            self.listed_at = 0
+            self.list_due = 0
 
     def thread_with_turns(self, tid, max_turns=400, timeout=30, live_only=False):
         """The thread with its turns, oldest first. Pages through thread/turns/list (the paged, non-deprecated
@@ -656,7 +692,7 @@ class Bridge:
         params, pending = self._turn_params(tid, inp)
         r = c.request("turn/start", params, timeout=30)
         self._turn_started(tid, pending)
-        self.listed_at = 0
+        self.list_due = 0
         return {"submitted": True, "delivered": True, "turn": (r.get("turn") or {}).get("id")}
 
     def set_archived(self, tid, on=True):
@@ -671,7 +707,7 @@ class Bridge:
                     self.released.add(tid)
                 else:
                     self.released.discard(tid)
-                self.listed_at = 0
+                self.list_due = self.archived_due = 0
 
     def close(self, tid):
         """Close an idle thread without archiving it. The daemon keeps a thread loaded even with no client
@@ -686,7 +722,7 @@ class Bridge:
             with self.lock:
                 self.subscribed.discard(tid)
                 self.released.add(tid)
-                self.listed_at = 0
+                self.list_due = 0
             try:
                 return tid not in self._loaded_ids(c)
             except Exception:
@@ -701,7 +737,7 @@ class Bridge:
                 if self.client is c:
                     self.subscribed.add(tid)
                 self.released.discard(tid)
-                self.listed_at = 0
+                self.list_due = 0
 
     def release(self, tid):
         """Let go of an idle thread: sess unsubscribes and stops re-subscribing, so the daemon unloads it
@@ -715,7 +751,7 @@ class Bridge:
         except Exception:
             pass
         self.subscribed.discard(tid)
-        self.listed_at = 0
+        self.list_due = 0
         try:
             loaded = self._loaded_ids(c)
         except Exception:
@@ -732,7 +768,7 @@ class Bridge:
         if not live:
             return self.send(tid, text, image_paths)
         c.request("turn/steer", {"threadId": tid, "expectedTurnId": live[-1]["id"], "input": inp}, timeout=30)
-        self.listed_at = 0
+        self.list_due = 0
         return {"submitted": True, "delivered": True, "steered": True}
 
     def interrupt(self, tid):
@@ -762,7 +798,7 @@ class Bridge:
             if self.client is c:
                 self.subscribed.add(tid)
             self.threads[tid] = th
-            self.listed_at = 0
+            self.list_due = 0
         self.on_change()
         if name:
             try:

@@ -276,18 +276,47 @@ def _scan_agent_only(stream, codex):
     return True
 
 
-@lru_cache(maxsize=8192)
-def _file_agent_only(path, codex, stat_key):
+# (path, codex) -> [device, inode, size, mtime, bytes read up to a complete row, result, the bytes before that place].
+# Kept across restarts (facts_cache).
+AGENT_ONLY = {}
+
+
+def _bytes_before(stream, place):
+    stream.seek(max(0, place - 64))
+    return stream.read(min(64, place)).hex()
+
+
+def _file_agent_only(path, codex, st):
+    mark = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+    known = AGENT_ONLY.get((path, codex))
+    if known and known[:4] == mark:
+        return known[5]
     if path.endswith(".zst"):
         if zstd is None:
             return False
         try:
             with zstd.open(path, "rb") as stream:
-                return _scan_agent_only(stream, codex)
+                result, read, before = _scan_agent_only(stream, codex), 0, ""
         except zstd.ZstdError:
             return False
-    with open(path, "rb") as stream:
-        return _scan_agent_only(stream, codex)
+    else:
+        # Transcripts grow at the end. When the bytes before the place read last are still the same, a prompt found once
+        # stays found, and only the rows added since need reading.
+        with open(path, "rb") as stream:
+            start = known[4] if known and known[:2] == mark[:2] and st.st_size > known[2] else 0
+            if start and _bytes_before(stream, start) != known[6]:
+                start = 0
+            if start and not known[5]:
+                result, read = False, start
+            else:
+                stream.seek(max(0, st.st_size - 1))
+                whole = stream.read(1) == b"\n"
+                stream.seek(start)
+                result = _scan_agent_only(stream, codex)
+                read = st.st_size if whole else start       # with a half-written last row, read these rows again next time
+            before = _bytes_before(stream, read)
+    AGENT_ONLY[path, codex] = [*mark, read, result, before]
+    return result
 
 
 def agent_only(path, *, codex=False):
@@ -304,8 +333,7 @@ def agent_only(path, *, codex=False):
             # Codex's catalog still reports the uncompressed name for older rollouts.
             path += ".zst"
             st = os.stat(path)
-        key = st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
-        return _file_agent_only(path, codex, key)
+        return _file_agent_only(path, codex, st)
     except (OSError, EOFError):
         return False
 
