@@ -82,7 +82,7 @@ class ModelReturnTest(unittest.TestCase):
         self.assertIn("Opus 4.8 did 1 step, 1 command and changed /x.py in between.", self.told[0])
         self.assertIn("carry on where you were", self.told[0])
 
-    def test_repeated_flags_name_the_material_then_hand_over_then_stay_stopped(self):
+    def test_repeated_flags_name_the_material_then_hand_over_then_hold(self):
         self.cycle(NOW)
         self.add(says(STRONG, "r", ("t", "Bash", {"description": "Read the notes"})), result("t"))
         self.cycle(NOW + 60)
@@ -91,18 +91,19 @@ class ModelReturnTest(unittest.TestCase):
         self.assertEqual(len(self.told), 3)
         self.assertIn("Bash: Read the notes", self.told[1])
         self.assertIn("another agent", self.told[2])
-        self.assertEqual(self.models, [STRONG] * 4)
+        self.assertEqual(self.models, [STRONG] * 3)         # returned three times, then held on the fourth flag
 
-    def test_stays_stopped_until_the_stronger_model_answers(self):
+    def test_after_the_cap_it_holds_on_the_weaker_model_until_the_user_acts(self):
         for i in range(3):
             self.cycle(NOW + 60 * i)
         self.add(flag(NOW + 180))
         self.r.step("s", self.path, NOW + 180)
-        self.add(chose("Opus 5.6"))
-        self.r.step("s", self.path, NOW + 185)
-        self.assertTrue(self.r.gave_up("s", self.path))
-        self.add(says(STRONG, "z"))
-        self.assertFalse(self.r.gave_up("s", self.path))
+        self.assertEqual(self.models, [STRONG] * 3)         # three returns, then no more switching back
+        self.assertIn("s", self.stops)                      # the weaker-model turn is stopped
+        self.assertTrue(self.r.held("s", self.path))
+        self.assertFalse(self.r.gave_up("s", self.path))    # held, not the stuck-then-edit path
+        self.add(says(STRONG, "z"))                         # the user switched back and it answered
+        self.assertFalse(self.r.held("s", self.path))
 
     def test_flagged_again_before_it_could_answer_it_is_not_told_to_carry_on_again(self):
         self.add(flag(NOW))

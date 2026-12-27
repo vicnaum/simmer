@@ -15,6 +15,8 @@ PATH = os.path.join(actions.SESS, "model-returns.json")
 WINDOW = 30 * 60            # flags within this time of a return count as the same trouble
 FRESH = 30 * 60             # older switches are left to the user: the session may be long done
 STOP_AGAIN = 5              # seconds before a stop that didn't work is tried again
+HOLD_AT = 3                 # after this many returns over the same trouble, stop switching back: leave it stopped on
+                            # the weaker model for the user (each return can be flagged again, and that risks a block)
 CHOOSE_AGAIN = 30           # and a model change, which an open dialog or a draft can hold up
 _FLAG = b'"subtype":"model_refusal_fallback"'
 
@@ -253,18 +255,21 @@ class Returner:
                 recent = [t for t in (entry or {}).get("returns", []) if now - t < WINDOW]
                 # Flagged again before it could answer: another "carry on" would only be flagged too.
                 stuck = bool(recent) and not answered_between(path, entry)
-                entry = {**switch, "returns": recent, "state": "leaving", "stuck": stuck, "seen": now,
-                         "went_back": stuck and bool((self.entry(sid) or {}).get("went_back"))}
+                # After HOLD_AT returns over the same trouble, don't switch back again: leave it stopped on the
+                # weaker model for the user. Sticky, so later flags on the same session stay held.
+                held = (entry or {}).get("state") == "held" or len(recent) >= HOLD_AT
+                entry = {**switch, "returns": recent, "state": "held" if held else "leaving", "stuck": stuck,
+                         "seen": now, "went_back": stuck and bool((self.entry(sid) or {}).get("went_back"))}
                 self.save(sid, entry, now)
+            if entry["state"] == "held":
+                self._stop_once(sid, path, switch, now)      # don't work on the weaker model, and don't switch back
+                return
             if entry["state"] != "leaving":
                 return
             if now - self.chosen.get(sid, (None, 0))[1] >= CHOOSE_AGAIN or self.chosen[sid][0] != switch["at"]:
                 self.chosen[sid] = switch["at"], now
                 self.choose_model(sid, switch["from"])      # waits for the prompt, then goes before queued messages
-            if self.turn_running(sid) and now - self.stopped.get(sid, 0) >= STOP_AGAIN:
-                if not work_since(path, switch["at"], switch["to"])["running"]:
-                    self.stopped[sid] = now
-                    self.stop(sid)
+            self._stop_once(sid, path, switch, now)
         elif entry and entry["state"] == "leaving":
             chosen = chosen_since(path, entry["at"])
             back = chosen is None or label(entry["from"]) in chosen     # None: the stronger model answered already
@@ -286,6 +291,20 @@ class Returner:
                 self.tell(sid, f"[Simmer] You are back on {label(entry['from'])}. You couldn't answer the last messages{who}, "
                                "so they were taken out of this conversation, and nothing else was. If you need what was "
                                "in them, ask for the result only. Carry on where you were.")
+
+    def _stop_once(self, sid, path, switch, now):
+        """Stop the running turn on the weaker model, but never while one of its tool calls is still going."""
+        if self.turn_running(sid) and now - self.stopped.get(sid, 0) >= STOP_AGAIN:
+            if not work_since(path, switch["at"], switch["to"])["running"]:
+                self.stopped[sid] = now
+                self.stop(sid)
+
+    def held(self, sid, path):
+        """Flagged past the cap: stopped on the weaker model, waiting for the user until the stronger model answers."""
+        entry = self.entry(sid)
+        if not entry or entry.get("state") != "held":
+            return False
+        return not answered_between(path, entry)
 
     def gave_up(self, sid, path):
         """The session went back, but stays stopped: it kept being flagged and nothing answered since."""
