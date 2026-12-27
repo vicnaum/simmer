@@ -174,9 +174,16 @@ def window_of(model, snap):
     return 200_000 if "haiku" in (model or "") else 1_000_000
 
 
+def set_kept(row, kept):
+    """A star makes a session the user's own, also when only agents have written to it so far."""
+    row["kept"] = bool(kept)
+    if kept:
+        row["agent_only"] = False
+
+
 def apply_kept(rows, state, now):
     for r in rows:
-        r["kept"] = bool(state["branches"].get(r["key"], {}).get("kept"))
+        set_kept(r, state["branches"].get(r["key"], {}).get("kept"))
 
 
 def session_key(sid, cli):
@@ -1479,7 +1486,7 @@ def _collect(days, wait_codex, now, rev, cache):
             r["forked_from"] = b["forked_from"]
         if r["cli"] == "codex" and b.get("state"):
             r["state"] = b["state"]
-        r["kept"] = bool(b.get("kept"))
+        set_kept(r, b.get("kept"))
         past = None if r["agent"] else registrations.get(r["sid"]) or spawns.get(r["sid"], {}).get("name") or b.get("agent")
         r["agent_was"] = past if isinstance(past, str) else None
         r["agent_was_owner"] = registry.get(r["agent_was"], {}).get("session_id")

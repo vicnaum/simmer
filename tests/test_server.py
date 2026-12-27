@@ -1942,6 +1942,8 @@ class AgentOnlyTest(unittest.TestCase):
         row = server.make_row("new", "new", "new", ["new"], {}, "active", {"new": heads["new"]},
                               {"new": head}, {}, {}, {}, {}, {}, 1, {}, {}, [])
         self.assertIs(row.get("agent_only"), True)
+        server.apply_kept([row], {"branches": {"new": {"kept": True}}}, 0)
+        self.assertIs(row["agent_only"], False)     # a star makes it the user's own
 
 
 class TranscriptActivityTest(unittest.TestCase):

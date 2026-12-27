@@ -55,7 +55,7 @@ function dragTarget(e: React.DragEvent, drop = false) {
     else header.classList.add('project-drop')
   } else if (zone && zone.dataset.p === drag.path) {
     const target = zone.dataset.zone
-    const star = !s.agent_only && (target === 'recent' || (target === 'keep' && drag.zone !== 'keep')) &&
+    const star = !(s.agent_only && s.role === 'worker') && (target === 'recent' || (target === 'keep' && drag.zone !== 'keep')) &&
       (!s.kept || s.state === 'done')
     const archive = target === 'archived' && s.state !== 'done'
     if (!star && !archive) return

@@ -307,7 +307,7 @@ export function Context() {
           <div className="msep" />
           {action('Rename…', () => useStore.setState({ rename: (ctx.dock ? 'dock:' : 'row:') + s.key }), '', false, 'Choose the title shown for this conversation')}
           {s.named_by && action('Reset name', () => rename(s, ''), s.orig_title?.slice(0, 30), false, 'Restore the original conversation title')}
-          {!s.agent_only && action(s.kept ? 'Unstar session' : 'Star session', () => keep(s), '', false, s.kept ? 'Let activity determine where this session appears' : 'Keep this session visible in its project')}
+          {!(s.agent_only && s.role === 'worker') && action(s.kept ? 'Unstar session' : 'Star session', () => keep(s), '', false, s.kept ? 'Let activity determine where this session appears' : 'Keep this session visible in its project')}
           {s.cli === 'claude' &&
             action('Move to project…', () => panel({ kind: 'move-project', key: s.key }), '', false, 'Choose a different project folder for this session')}
           {s.cli === 'claude' &&

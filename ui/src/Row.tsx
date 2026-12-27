@@ -275,7 +275,7 @@ export const SessionRow = memo(function SessionRow({
             )}
             {unread === 'quiet' && <QuietDot />}
             {asks > 0 && <AskCount n={asks} todos={todos} />}
-            {!kid && !s.agent_only && (
+            {!kid && (
               <span
                 className={'star ' + (s.kept ? 'on' : '') + (keeping ? ' control-pending' : '')}
                 aria-disabled={!!keeping}
