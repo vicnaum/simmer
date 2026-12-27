@@ -70,6 +70,14 @@ def successor(sid):
     return max(done, key=lambda e: e["created"])["fork"] if done else None
 
 
+def supersede(sid, fork):
+    """sid was slimmed another way and goes on as fork: a request still waiting for it would make a second copy."""
+    for entry in waiting():
+        if entry["sid"] == sid != fork:
+            update(entry["id"], expect="waiting", state="failed", fork=fork, reason="",
+                   error=f"already slimmed another way: it goes on as {fork[:8]}")
+
+
 def known_sids():
     """Sessions with any entry still on file (open, or finished within KEEP_FINISHED)."""
     return {e.get("sid") for e in _load().values()}

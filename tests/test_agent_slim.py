@@ -175,6 +175,29 @@ class RunnerTest(Sandboxed):
         self.assertEqual(fork, FORK)
         self.assertEqual(transcript.slim_note(text), "slimmed by docs-lead · 600k → 90k")
 
+    def test_a_request_overtaken_by_another_slim_never_makes_a_second_copy(self):
+        agent_slim.supersede(SID, SID)          # it goes on under its own id: still waiting
+        self.assertEqual(agent_slim.get(self.entry["id"])["state"], "waiting")
+        agent_slim.supersede(SID, FORK)
+        server.run_agent_slims()
+        self.restart.assert_not_called()
+        got = agent_slim.get(self.entry["id"])
+        self.assertEqual((got["state"], got["fork"]), ("failed", FORK))
+        self.assertIn("already slimmed", got["error"])
+
+    def test_a_session_closed_and_replaced_while_it_waited_is_left_alone(self):
+        self.rec = None
+        with patch.object(server, "listed_claude_rows", return_value=[{"sid": FORK}]):
+            server.run_agent_slims()
+        self.restart.assert_not_called()
+        self.assertIn("no longer the current copy", agent_slim.get(self.entry["id"])["error"])
+
+    def test_a_closed_session_that_is_still_current_is_slimmed(self):
+        self.rec = None
+        with patch.object(server, "listed_claude_rows", return_value=[{"sid": SID}]):
+            server.run_agent_slims()
+        self.restart.assert_called_once()
+
     def test_a_self_slim_waits_for_the_turn_to_end_in_the_transcript(self):
         agent_slim.request(SID, "strip", 10, "docs-writer", self_slim=True)
         with patch.object(server, "main_turn_ended", return_value=False):

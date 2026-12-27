@@ -1963,6 +1963,7 @@ def send_claude(body, sid, iid, phase, *, command_only=False, session_only=False
     if mode:
         try:
             woke = restart_slim(sid, mode, keep, phase=phase, expected=rec, sending_id=iid)
+            agent_slim.supersede(sid, woke["sid"])
         except SlimWait as error:
             if iid:
                 outbox.withdraw(sid, iid)
@@ -3743,6 +3744,7 @@ def api_slim_restart(body):
     sid, mode, keep = body.get("sid", ""), body.get("slim"), body.get("keep", 0)
     choice = resume_cost_choice(body)
     result = restart_slim(sid, mode, keep, stop_work=body.get("stop_work") is True)
+    agent_slim.supersede(sid, result["sid"])
     acknowledge_resume(sid, result, choice)
     return result
 
@@ -3963,6 +3965,9 @@ def run_agent_slim(entry):
             distill_guard(sid)
             path = transcript_of(sid)
             rec = live_rec(sid)
+            rows = [] if rec else listed_claude_rows()
+            if rows and sid not in {r["sid"] for r in rows}:     # closed and replaced while the request waited
+                raise ValueError("it is closed and no longer the current copy of its branch")
             facts = scan(path, rec["_proc_start"] if rec else 0)
             before = facts["ctx"]
             try:
