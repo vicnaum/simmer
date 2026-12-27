@@ -10,8 +10,11 @@ A free Mac app for Claude Code and Codex.</p>
   separate desktop app for each, or twenty terminal windows.
 - **Agents that work together.** A Claude session can start a Codex worker, or the other way round, and they message each
   other. You see every worker under the session that started it.
-- **Everything in one place.** All projects and sessions with their state, context size and cost. Whatever needs you is at
-  the top, and search finds anything that was ever said.
+- **You see what's for you.** Agents put questions, to-dos, decisions and short reports on cards beside the chat. Answer
+  several at once, in one message. In the list, green means there is something for you, yellow that a session waits for
+  your permission, red that it is stuck.
+- **Everything in one place.** All projects and sessions with their state, context size and cost, and a search that finds
+  anything that was ever said.
 - **Every subagent within reach.** See what each one is doing, write to it, or stop just that one.
 - **Slim down long conversations.** Cut out old tool output, or plan with the agent what to keep, and go on in a smaller
   copy. The original stays untouched.
