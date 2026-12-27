@@ -9,7 +9,6 @@ Writes: through the hybrid driver (docs/claude.md): prompts are pasted into a ba
 Every POST needs the per-launch token (in the page; in ~/.claude/sess/web.json for the hook), a JSON body,
 and the right Host/Origin. Sessions sess resumes get its hooks via --settings (~/.claude/sess/hooks-settings.json).
 """
-import faulthandler
 import signal
 import argparse
 import logging
@@ -54,6 +53,7 @@ import driver
 import mod_bridge
 import model_return
 import events
+import hotspots
 import facts_cache
 import first_start
 import outbox
@@ -7077,9 +7077,8 @@ def verify_isolated(port):
 
 
 def main():
-    # `kill -USR1 <pid>` writes what every thread is doing to stacks.txt, without stopping anything.
     os.makedirs(actions.SESS, exist_ok=True)
-    faulthandler.register(signal.SIGUSR1, file=open(os.path.join(actions.SESS, "stacks.txt"), "w"), all_threads=True)
+    hotspots.install(actions.SESS)      # `kill -USR1 <pid>`: what is the server busy with?
     global TOKEN
     ap = argparse.ArgumentParser(description="sess web: session manager UI")
     ap.add_argument("--port", type=int, default=8787)
