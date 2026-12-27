@@ -1497,7 +1497,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
         failed = transcript.stopped_by_error(paths[cur], stat_key(paths[cur])) if paths[cur] else None
     downgraded = transcript.model_fallback(paths[cur]) if rec and paths[cur] else None
     if not failed and rec and rec.get("status") != "busy" and paths[cur] and RETURNER.gave_up(cur, paths[cur]):
-        failed = "flagged", ("Claude's safeguards flagged it four times in a short time. It is back on your model and "
+        failed = "flagged", ("Claude's safeguards flagged it again and again. It is back on your model and "
                              "waits for you: the subject may need another agent.")
     job = bgjobs.get(cur) or {}
     if job.get("account", "a") != account:

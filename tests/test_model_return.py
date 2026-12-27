@@ -22,7 +22,7 @@ def flag(t):
 
 
 def says(model, id, *tools):
-    return {"type": "assistant", "message": {"model": model, "id": id, "content": [
+    return {"type": "assistant", "uuid": id, "message": {"model": model, "id": id, "content": [
         {"type": "tool_use", "id": i, "name": name, "input": given} for i, name, given in tools] or [
         {"type": "text", "text": "hi"}]}}
 
@@ -78,7 +78,7 @@ class ModelReturnTest(unittest.TestCase):
         self.r.step("s", self.path, NOW + 5)
         self.r.step("s", self.path, NOW + 6)
         self.assertEqual(len(self.told), 1)
-        self.assertIn("Opus 4.8 did 1 step, 1 command and changed /x.py.", self.told[0])
+        self.assertIn("Opus 4.8 did 1 step, 1 command and changed /x.py in between.", self.told[0])
         self.assertIn("carry on where you were", self.told[0])
 
     def test_repeated_flags_name_the_material_then_hand_over_then_stay_stopped(self):
@@ -89,7 +89,7 @@ class ModelReturnTest(unittest.TestCase):
         self.cycle(NOW + 180)
         self.assertEqual(len(self.told), 3)
         self.assertIn("Bash: Read the notes", self.told[1])
-        self.assertIn("third flag", self.told[2])
+        self.assertIn("another agent", self.told[2])
         self.assertEqual(self.models, [STRONG] * 4)
 
     def test_stays_stopped_until_the_stronger_model_answers(self):
@@ -102,6 +102,18 @@ class ModelReturnTest(unittest.TestCase):
         self.assertTrue(self.r.gave_up("s", self.path))
         self.add(says(STRONG, "z"))
         self.assertFalse(self.r.gave_up("s", self.path))
+
+    def test_flagged_again_before_it_could_answer_it_is_not_told_to_carry_on_again(self):
+        self.add(flag(NOW))
+        self.r.step("s", self.path, NOW)
+        self.add(chose("Opus 5.6"))
+        self.r.step("s", self.path, NOW + 5)
+        self.add({**says(STRONG, "x"), "uuid": "gone"}, {**flag(NOW + 8), "retractedMessageUuids": ["gone"]})
+        self.r.step("s", self.path, NOW + 8)
+        self.add(chose("Opus 5.6"))
+        self.r.step("s", self.path, NOW + 12)
+        self.assertEqual((len(self.told), self.models), (1, [STRONG, STRONG]))
+        self.assertTrue(self.r.gave_up("s", self.path))
 
     def test_a_flag_much_later_starts_over(self):
         self.cycle(NOW)

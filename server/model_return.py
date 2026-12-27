@@ -1,5 +1,5 @@
 """Claude's safeguards moved a session to a weaker model: end that turn at a safe moment, go back to the model the
-user chose, and carry on. Flags that keep coming change what the session is told, and at the fourth it stays stopped.
+user chose, and carry on. Flagged again before it could answer, or a fourth time in a short time, it stays stopped.
 
 Nothing here touches the conversation file, the flag's record or the request that was flagged."""
 import mmap
@@ -104,27 +104,35 @@ def label(model):
 def message(entry, work, read, number):
     """What the session is told when it is back. number: how many returns this makes within WINDOW."""
     weak, strong = label(entry["to"]), label(entry["from"])
-    text = (f"[Simmer] Claude's safeguards flagged this session ({entry.get('category') or 'no category given'}) and moved "
-            f"it to {weak}. Simmer ended that turn and put you back on {strong}.")
     if work["steps"]:
         did = [f"{work['steps']} step" + "s" * (work["steps"] != 1)]
         if work["commands"]:
             did.append(f"{work['commands']} command" + "s" * (work["commands"] != 1))
-        text += f" {weak} did {', '.join(did)}"
+        text = f"[Simmer] You are back on {strong}. {weak} did {', '.join(did)}"
         text += (f" and changed {', '.join(work['files'][:10])}" + (" and more" if len(work["files"]) > 10 else "")
                  if work["files"] else "")
-        text += ". Check that work, and anything it told the user or other agents, before you build on it."
-    if number == 1:
-        return text + (" Then carry" if work["steps"] else " Carry") + " on where you were."
-    if number == 2:
-        if read:
-            text += " The last things you read before the flag: " + "; ".join(read[:6]) + "."
-        return text + (" It was the second flag in a short time. If you don't need that material any more, don't open it "
-                       "again and carry on with the rest. If the work needs it, don't work around the safeguards: "
-                       "give that part to another agent, for example a Codex worker.")
-    return text + (" It was the third flag in a short time, so the subject itself seems to be the reason. Give that part, "
-                   "described as it is, to another agent, for example a Codex worker, and take back only the result. "
-                   "Carry on with your other work. Tell the user in one sentence.")
+        text += (" in between. Check that work, and anything it told the user or other agents, before you build on it. "
+                 "Then carry on where you were.")
+    else:
+        text = f"[Simmer] You are back on {strong}. Carry on where you were."
+    if number == 2 and read:
+        text += (" Just before the change you read: " + "; ".join(read[:6]) + ". Open it again only if the work needs it.")
+    if number > 2:
+        text += (" The model has now changed several times over the same subject. Give that part, described as it is, to "
+                 "another agent, for example a Codex worker, and do the rest yourself. Tell the user in one sentence.")
+    return text
+
+
+def answered_between(path, entry):
+    """Whether the stronger model got an answer out after this switch (one the safeguards withdrew doesn't count)."""
+    place = _flag_at(path, entry["at"])
+    answers, withdrawn = set(), set()
+    for record in _records(path, place[1]) if place else ():
+        if record.get("subtype") == "model_refusal_fallback":
+            withdrawn.update(record.get("retractedMessageUuids") or [])
+        elif record.get("type") == "assistant" and (record.get("message") or {}).get("model") == entry["from"].split("[")[0]:
+            answers.add(record.get("uuid"))
+    return bool(answers - withdrawn)
 
 
 def chosen_since(path, at):
@@ -168,7 +176,9 @@ class Returner:
                 if not switch["from"] or now - _seconds(switch["at"]) > FRESH:
                     return
                 recent = [t for t in (entry or {}).get("returns", []) if now - t < WINDOW]
-                entry = {**switch, "returns": recent, "state": "leaving", "seen": now}
+                # Flagged again before it could answer: another "carry on" would only be flagged too.
+                stuck = bool(recent) and not answered_between(path, entry)
+                entry = {**switch, "returns": recent, "state": "leaving", "stuck": stuck, "seen": now}
                 self.save(sid, entry, now)
             if entry["state"] != "leaving":
                 return
@@ -183,20 +193,18 @@ class Returner:
             chosen = chosen_since(path, entry["at"])
             back = chosen is None or label(entry["from"]) in chosen     # None: the stronger model answered already
             returns = entry["returns"] + [now] if back else entry["returns"]
-            state = "stopped" if back and len(returns) > 3 else "back" if back else "left"
+            state = "stopped" if back and (entry.get("stuck") or len(returns) > 3) else "back" if back else "left"
             self.save(sid, {**entry, "returns": returns, "state": state, "seen": now}, now)
             if state == "back":
                 work = work_since(path, entry["at"], entry["to"])
                 self.tell(sid, message(entry, work, read_before(path, entry["at"]), len(returns)))
 
     def gave_up(self, sid, path):
-        """The session went back, but stays stopped: flagged four times in a short time and nothing answered since."""
+        """The session went back, but stays stopped: it kept being flagged and nothing answered since."""
         entry = self.entry(sid)
         if not entry or entry["state"] != "stopped":
             return False
-        place = _flag_at(path, entry["at"])
-        return not any(r.get("type") == "assistant" and (r.get("message") or {}).get("model") == entry["from"].split("[")[0]
-                       for r in (_records(path, place[1]) if place else ()))
+        return not answered_between(path, entry)
 
 
 def _seconds(at):
