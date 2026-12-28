@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { beforeEach, expect, test } from 'vitest'
-import { AccountCard, loginCommand, type Account } from './Accounts'
+import { beforeEach, expect, test, vi } from 'vitest'
+import { AccountCard, loginCommand, watchLogin, type Account } from './Accounts'
 import { accountsOf, providerName, providerOf, sessionTotal, setPlanValues, usd } from './format'
 import { useStore } from './store'
 
@@ -36,6 +36,32 @@ test('the usual account can not be removed and has no folder line', () => {
 test('the fallback command names the folder of a further account only', () => {
   expect(loginCommand({ account: 'a', home: '/Users/sam/.claude' })).toBe('claude auth login')
   expect(loginCommand({ account: 'c', home: '/Users/sam/my work' })).toBe("CLAUDE_CONFIG_DIR='/Users/sam/my work' claude auth login")
+})
+
+test('waiting for a login ends with the login, after ten minutes or when cancelled', async () => {
+  vi.useFakeTimers()
+  try {
+    let card = { ...base, logged_in: true, stamp: 'old' }
+    const ask = vi.fn(async () => card), done = vi.fn(), late = vi.fn()
+    watchLogin('old', ask, done, late)
+    await vi.advanceTimersByTimeAsync(9 * 60_000)
+    expect([done.mock.calls.length, late.mock.calls.length]).toEqual([0, 0])
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(late).toHaveBeenCalledTimes(1)
+    const asked = ask.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(ask).toHaveBeenCalledTimes(asked)
+
+    watchLogin('old', ask, done, late)
+    card = { ...card, stamp: 'new' }
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(done).toHaveBeenCalledWith(card)
+    watchLogin('old', ask, done, late)()
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    expect([done.mock.calls.length, late.mock.calls.length]).toEqual([1, 1])
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('any number of accounts have their names, meters and prices', () => {

@@ -46,6 +46,25 @@ export function Command({ text }: { text: string }) {
   )
 }
 
+const EVERY = 3000, GIVE_UP = 10 * 60_000
+/** Asks for the account's card until its login is another one than before. After 10 minutes it stops. Returns a cancel. */
+export function watchLogin(before: string, ask: () => Promise<Account | null>, done: (card: Account) => void, late: () => void) {
+  const end = Date.now() + GIVE_UP
+  let live = true
+  let timer = setTimeout(look, EVERY)
+  async function look() {
+    const card = await ask().catch(() => null)
+    if (!live) return
+    if (card?.logged_in && card.stamp !== before) done(card)
+    else if (Date.now() >= end) late()
+    else timer = setTimeout(look, EVERY)
+  }
+  return () => {
+    live = false
+    clearTimeout(timer)
+  }
+}
+
 /** Opens the user's terminal with Claude's own login, and waits until Claude reports it. Simmer sees no code or password. */
 export function Login({ account, command, label = 'Log in', done }: {
   account: string
@@ -59,20 +78,13 @@ export function Login({ account, command, label = 'Log in', done }: {
   finish.current = done
   useEffect(() => {
     if (!waiting) return
-    let timer = 0, live = true
-    async function look() {
-      const card = await post<Account>('accounts', { action: 'status', account }).catch(() => null)
-      if (!live) return
-      if (card?.logged_in && card.stamp !== waiting) {
-        wait('')
-        finish.current(card)
-      } else timer = window.setTimeout(look, 3000)
-    }
-    timer = window.setTimeout(look, 3000)
-    return () => {
-      live = false
-      clearTimeout(timer)
-    }
+    return watchLogin(waiting, () => post<Account>('accounts', { action: 'status', account }), (card) => {
+      wait('')
+      finish.current(card)
+    }, () => {
+      wait('')
+      fail('No login after 10 minutes. Try again.')
+    })
   }, [waiting, account])
   async function start() {
     fail('')

@@ -139,9 +139,12 @@ def read_usage(profile):
         except ValueError:
             continue
         if isinstance(row, dict) and row.get("type") == "rate_limit_event":
-            for _, window, _, _, used, resets in usage_ledger.meter_rows("claude", now, usage_ledger.limits_of(row)):
-                windows[{"5-hour": "five_hour", "weekly": "seven_day"}.get(window, window)] = {
-                    "used_percentage": used, "resets_at": resets}
+            limits = usage_ledger.limits_of(row)
+            # The event itself is about one limit; all of them are inside (seen with 2.1.356).
+            limits = limits.get("unifiedWindows") or limits
+            for _, window, _, _, used, resets in usage_ledger.meter_rows("claude", now, limits):
+                windows[{"5-hour": "five_hour", "weekly": "seven_day"}[window]] = {
+                    "used_percentage": round(used, 2), "resets_at": resets}
     if not windows:
         raise ValueError("Claude's answer had no usage in it.")
     name = f"usage-{profile.id}"

@@ -394,9 +394,14 @@ class SecondAccountTest(unittest.TestCase):
         b = self.root / "work"
         accounts.choose(str(b))
         self.log_in(b, "two")
-        events = [{"type": "system"}, *({"type": "rate_limit_event", "rate_limit_info": {
-            "rateLimitType": kind, "utilization": used, "resetsAt": time.time() + 3600}}
-            for kind, used in (("five_hour", 0.25), ("seven_day", 0.5)))]
+        soon = int(time.time()) + 3600
+        # A real answer of 2.1.356, but for the times.
+        events = [{"type": "system"}, {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "resetsAt": soon, "rateLimitType": "five_hour", "overageStatus": "rejected",
+            "isUsingOverage": False, "unifiedWindows": {
+                "five_hour": {"utilization": 0.04, "resetsAt": soon, "status": "allowed"},
+                "seven_day": {"utilization": 0.7, "resetsAt": soon + 2400, "status": "allowed"}},
+            "usageScopes": {"others": {"264d05e766ec": {"utilization": 0, "resets_at": soon + 2400, "at_limit": False}}}}}]
 
         def claude(command, **options):
             if command[1] == "auth":
@@ -407,8 +412,13 @@ class SecondAccountTest(unittest.TestCase):
                 patch.object(server, "STATUS_DIR", str(self.state / "status")):
             accounts.read_usage(claude_profiles.get("b"))
             usage = server.claude_usage(server.status_snapshots(refresh=True), time.time(), "b")
-            self.assertEqual((usage["five_hour"], usage["week"]), (25, 50))
+            self.assertEqual((usage["five_hour"], usage["week"]), (4, 70))
+            self.assertEqual((usage["five_resets"], usage["resets"]), (soon, soon + 2400))
             self.assertIsNone(server.claude_usage(server.status_snapshots(), time.time(), "a"))
+            events[1]["rate_limit_info"]["unifiedWindows"]["seven_day"]["utilization"] = 1.0
+            accounts.read_usage(claude_profiles.get("b"))
+            usage = server.claude_usage(server.status_snapshots(refresh=True), time.time(), "b")
+            self.assertEqual(usage["week"], 100)
             events[1:] = []
             with self.assertRaisesRegex(ValueError, "no usage"):
                 accounts.read_usage(claude_profiles.get("b"))
