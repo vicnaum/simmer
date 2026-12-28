@@ -66,6 +66,7 @@ import search_index
 import security_program
 import skills_api
 import slim
+import steps
 import agent_slim
 import transcript
 from usage_ledger import combine_costs, Ledger, SessionCostReader
@@ -1812,6 +1813,7 @@ def resume_title(sid, path, rec=None):
 
 def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False, convert=False):
     """Continue the selected transcript, then follow the daemon's verified job and SID."""
+    steps.phase("Starting it")
     head = head_facts(path)
     title = None if same_session else name or resume_title(sid, path)
     cwd = cwd or head.get("cwd")
@@ -4009,6 +4011,7 @@ def slim_options(mode):
 @actions.changing_over
 def slim_into_fork(sid, mode, keep, *, untouched=True):
     """closed session -> slimmed new fork (the original transcript is never modified); returns the fork id"""
+    steps.phase("Making the smaller copy")
     path = transcript_of(sid)
     if not path:
         raise ValueError("no Claude transcript for that session")
@@ -4097,6 +4100,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
                 raise SlimWait("The source session changed. Wait until it is idle, then retry.")
             if phase:
                 phase("slimming")
+            steps.phase("Stopping it")
             if latest.get("kind") == "bg" and latest.get("jobId"):
                 stop_claude(sid, latest["jobId"])
             elif latest.get("kind") in (None, "interactive"):
@@ -4234,49 +4238,34 @@ def api_agent_slim_cancel(body):
 SLIM_WAITS = ("background job is still starting or running", "Finish or cancel Smart distill")
 
 
-FULL_GRACE = 300     # a session that stopped on "Prompt is too long" can't use what its background work brings
+def agent_slim_ready(entry):
+    """-> why it must still wait, or '' when it can run now (checked again under the session's lock).
 
-
-def agent_slim_overdue(entry):
-    """The session is full and only background work keeps the slim waiting: after a few minutes, for work that is about
-    to finish (an upload, a commit), the slim ends that work. On 28 Dec 2026 a lead stood still because of a hung ssh."""
-    sid, iid = entry["sid"], entry["id"]
-    rec, path = live_rec(sid), transcript_of(sid)
-    failed = rec and path and transcript.stopped_by_error(path, stat_key(path))
-    if not failed or failed[0] != "context":
-        if entry.get("full_since"):
-            agent_slim.update(iid, expect="waiting", full_since=None)
-            entry["full_since"] = None
-        return False
-    if not entry.get("full_since"):
-        entry["full_since"] = time.time()
-        agent_slim.update(iid, expect="waiting", full_since=entry["full_since"])
-    return time.time() - entry["full_since"] >= FULL_GRACE and at_prompt(sid, rec)
-
-
-def agent_slim_ready(entry, overdue=False):
-    """-> why it must still wait, or '' when it can run now (checked again under the session's lock)."""
+    Background work is never ended here, also when the session is full and can't use the result: it can be a
+    calculation that has run for weeks and saves nothing until its end. The user or the lead decides case by case."""
     sid = entry["sid"]
     rec = live_rec(sid)
     if session_dialog(sid):
         return "a dialog is open: it waits for the answer"
-    if rec and rec.get("status") != "idle" and not overdue:
-        if rec.get("status") != "shell":
-            return "its turn is still running"
-        return "background work is still running" + (
-            f". The session is full, so the slim ends that work after {FULL_GRACE // 60} minutes" if entry.get("full_since") else "")
     path = transcript_of(sid)
+    if rec and rec.get("status") == "shell":
+        work = [str(w)[:120] for w in scan(path, rec["_proc_start"]).get("pending") or []]
+        return "background work is still running" + (": " + "; ".join(work[:6]) if work else "")
+    if rec and rec.get("status") != "idle":
+        return "its turn is still running"
     if rec and entry.get("self") and not main_turn_ended(path):
         return "its turn is still running"
-    if any(i["state"] in ("queued", "sending") for i in outbox.for_session(sid)):
+    waiting = {i["state"] for i in outbox.for_session(sid)}
+    if waiting & {"queued", "sending"}:
         return "messages are queued for it: they go first"
+    if "editing" in waiting:
+        return "the user is editing a message to it"
     return ""
 
 
 def run_agent_slim(entry):
     sid, iid = entry["sid"], entry["id"]
-    overdue = agent_slim_overdue(entry)
-    reason = agent_slim_ready(entry, overdue)
+    reason = agent_slim_ready(entry)
     if reason:
         if reason != entry.get("reason"):
             agent_slim.update(iid, expect="waiting", reason=reason)
@@ -4303,8 +4292,7 @@ def run_agent_slim(entry):
                 after = slim.estimate(path, before, entry["keep"], pin, untouched=False, **slim_options(entry["mode"]))["modes"][entry["mode"]]["ctx"]
             except Exception:     # only the number the divider shows: never let it stop the slim
                 after = before
-            ended = [str(work)[:160] for work in facts.get("pending") or []][:12] if overdue else []
-            result = restart_slim(sid, entry["mode"], entry["keep"], untouched=False, **({"stop_work": True} if overdue else {}))
+            result = restart_slim(sid, entry["mode"], entry["keep"], untouched=False)
             agent_slim.update(iid, fork=result["sid"])      # before the lock opens: a message may be waiting for it
         except SlimRestartFailed as error:
             agent_slim.update(iid, state="failed", error=str(error), fork=error.fork, reason="")
@@ -4324,7 +4312,7 @@ def run_agent_slim(entry):
     except (OSError, ValueError, RuntimeError) as error:
         print(f"agent slim: resume quote for {fork[:8]}: {error!r}", flush=True)
     # The slimmed copy hears about it once; the outbox delivers it as soon as the copy is at its prompt.
-    outbox.add(fork, agent_slim.message(entry["by"], before, after, sid, ended))
+    outbox.add(fork, agent_slim.message(entry["by"], before, after, sid))
     done = agent_slim.update(iid, state="done", fork=fork, before=before, after=after, reason="")
     actions.DIALOGS.bump()
     return done
@@ -6991,6 +6979,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
 
     def send(self, code, body, ctype="application/json", *, cache="no-store"):
+        steps.finish(code, body)        # before the answer: the page may no longer be there to get it
         data = body if isinstance(body, bytes) else body.encode() if isinstance(body, str) else fastjson.dumps(body)
         self.send_response(code)
         self.common_headers(ctype, cache)
@@ -7216,6 +7205,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_screen_question(sid))
             if u.path == "/api/send-progress":
                 return self.send(200, {"phase": _send_progress.get((sid, q.get("client_id")))})
+            if u.path == "/api/step":      # a step still at work on this session, for a page that was just opened
+                return self.send(200, {"step": steps.running(q.get("sid"))})
             if u.path == "/api/state":     # cheap poll: has anything changed?
                 return self.send(200, {"rev": revision()})
             return self.send(404, {"error": "not found"})
@@ -7230,6 +7221,9 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return
         try:
+            steps.begin(None if hook else body.pop("step", None), u.path.removeprefix("/api/"), body)
+            if u.path == "/api/step":
+                return self.send(200, steps.ask(body.get("id")))
             if u.path == "/hook/event":
                 if body.get("hook_event_name") in ("PermissionRequest", "Elicitation"):
                     return self.send(200, {"id": actions.DIALOGS.add(body, body.get("request_id"))})
@@ -7251,6 +7245,12 @@ class Handler(BaseHTTPRequestHandler):
                 outbox.drop_box_saved(body.get("sid", ""), body.get("at"))
                 _live_cache["at"] = 0
                 return self.send(200, {"ok": True})
+            if u.path in ("/api/outbox/hold", "/api/outbox/release"):
+                # Without the session's lock: another message on its way there can hold that for a minute.
+                move = outbox.hold if u.path.endswith("hold") else outbox.release
+                item = move(body.get("sid", ""), body.get("id", ""))
+                actions.DIALOGS.bump()
+                return self.send(200, {"ok": True, "item": item})
             if u.path.startswith("/api/outbox/"):
                 return self.send(200, api_outbox(body, action=u.path.rsplit("/", 1)[1]))
             if u.path == "/api/key" and body.get("sid", "").startswith("codex:"):

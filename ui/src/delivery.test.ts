@@ -1,5 +1,5 @@
 import { test, expect, vi, afterEach } from 'vitest'
-import { enqueue, local, reconcile, recover, remote } from './delivery'
+import { change, enqueue, local, reconcile, recover, remote } from './delivery'
 import { interrupt } from './Edit'
 import { useStore } from './store'
 import type { Session, Row } from './types'
@@ -160,4 +160,22 @@ test('an old stranded message is shown in the copy but not sent by itself', asyn
   expect(local('gone')).toEqual([])
   expect(JSON.parse(localStorage.getItem('sess.pending.x')!).sid).toBe('copy')
   expect(fetch).not.toHaveBeenCalled()
+})
+
+test('editing a queued message takes it out of the queue first, saving puts it back', async () => {
+  const calls: [string, string][] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    const b = JSON.parse(String(init.body))
+    calls.push([path, b.text])
+    const state = path.endsWith('hold') ? 'editing' : 'queued'
+    return Response.json({ item: { id: b.id, text: path.endsWith('edit') ? b.text : 'old', state } })
+  }))
+  const item = remote(s.sid, { id: 'a', text: 'old', state: 'queued' })
+  await change(s, item, 'hold')
+  expect(local(s.sid)[0]).toMatchObject({ state: 'editing', text: 'old' })
+  await change(s, local(s.sid)[0], 'edit', 'new')
+  expect(local(s.sid)[0]).toMatchObject({ state: 'queued', text: 'new' })
+  expect(calls.map(([path]) => path)).toEqual(['/api/outbox/hold', '/api/outbox/edit'])
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Too late to edit: this message is already being delivered.' }, { status: 400 })))
+  await expect(change(s, item, 'hold')).rejects.toThrow('Too late')
 })

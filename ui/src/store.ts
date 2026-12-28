@@ -1,3 +1,4 @@
+import type { Step } from './Step'
 import { create } from 'zustand'
 import type { Snapshot, Patch, Delta, Conversation, Transcript, Session, Project } from './types'
 import { groupFields, searchFields, type SessionFold } from './layout'
@@ -71,12 +72,15 @@ type State = {
   draftRevision: Record<string, number>
   notices: Record<string, string>
   busy: Record<string, boolean>
+  /** what the server does with a session right now, by session ID */
+  steps: Record<string, Step | undefined>
   trust: Record<string, import('./actions').Trust | undefined>
   cuts: Record<string, { pos: number }>
   rewind: Record<string, import('./Edit').Rewind | undefined>
   conversations: Record<string, Conversation>
   prefs: Preferences
   query: string
+  projectFilter: string
   selected: string
   seen: Record<string, number>
   searchHit?: import('./search').SearchTarget
@@ -103,12 +107,14 @@ export const useStore = create<State>(() => ({
   notices: {},
   undo: [],
   busy: {},
+  steps: {},
   trust: {},
   cuts: load('sess.stop-edits', {}),
   rewind: {},
   conversations: {},
   prefs,
   query: '',
+  projectFilter: '',
   selected: '',
   seen: load('sess.seen', {}),
   error: '',

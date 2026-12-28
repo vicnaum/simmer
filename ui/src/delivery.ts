@@ -11,6 +11,7 @@ type Status =
   | 'sending'
   | 'unconfirmed'
   | 'queued'
+  | 'editing'
   | 'handed'
   | 'confirm'
   | 'failed'

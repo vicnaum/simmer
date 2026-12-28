@@ -4,7 +4,7 @@ import { now } from './format'
 
 type Row = LayoutInput['sessions'][string]
 export type Expansion = { workers: Record<string, boolean>; stopped: Record<string, boolean> }
-export type Settings = { query: string; prefs: Preferences; expansion: Expansion; order?: Order; selected?: string }
+export type Settings = { query: string; prefs: Preferences; expansion: Expansion; order?: Order; selected?: string; projectFilter?: string }
 export type Entry =
   | {
       branch: string
@@ -40,6 +40,8 @@ type Roots = {
   restCount: number
   allProjects: boolean
   searching: boolean
+  /** What the list of closed projects is narrowed to, if anything. */
+  filter: string
 }
 export type SidebarPlan = { roots?: Roots; groups: Record<string, Section>; badges: Record<string, Badge> }
 
@@ -81,7 +83,7 @@ export function headerStats(data: LayoutInput, parents: Map<string, string | und
   return badges
 }
 
-export function plan(data: LayoutInput, { prefs, query, expansion, order, selected }: Settings) {
+export function plan(data: LayoutInput, { prefs, query, expansion, order, selected, projectFilter }: Settings) {
   const view = organize(data, prefs.onlyWorking, query, order, selected)
   const { searching, filtering, kids, needsYou, familyLive, selectedFamily, parents, homes } = view
   const groups: SidebarPlan['groups'] = {}
@@ -139,9 +141,19 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
     ...sessionFoldNames.flatMap((kind) => g.folds[kind].map((r) => r.key)),
     ...g.children.flatMap(ownKeys),
   ]
+  // Finds a project that isn't open by its name or folder, also among the older ones.
+  const filter = searching || filtering ? '' : (projectFilter || '').trim().toLowerCase()
+  const closedRoots = new Set([...view.recent, ...view.rest])
+  const inside = new Set<Group>()
+  const mark = (p: Group) => { inside.add(p); p.children.forEach(mark) }
+  if (filter) closedRoots.forEach(mark)
+  const below = (p: Group) => inside.has(p)
+  const named = (p: Group) => [p.project.name, p.project.folder, p.project.short].some((x) => x?.toLowerCase().includes(filter))
+  const found = (p: Group): boolean => named(p) || p.children.some(found)
   function project(p: Group, sub = false): string {
     const path = p.project.cwd
-    const closed = !searching && !filtering && !!prefs.projectClosed[path]
+    // With a filter, a match inside a folded project has to show.
+    const closed = !searching && !filtering && !!prefs.projectClosed[path] && !(filter && p.children.some(found))
     const openFolds = prefs.sessionFolds?.[path] || []
     const folds: Section['folds'] = []
     const group: Section = {
@@ -150,7 +162,7 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
       sub,
       shown: p.top.length,
       folded: sessionFoldNames.reduce((total, kind) => total + p.folds[kind].length, 0),
-      children: closed ? [] : p.children.map((c) => project(c, true)),
+      children: closed ? [] : p.children.filter((c) => !filter || !below(p) || named(p) || found(c)).map((c) => project(c, true)),
       top: [],
       folds,
       own: ownKeys(p),
@@ -179,14 +191,14 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
     branch: s.key, kid: false, waiting: true, count: 0, busy: 0, need: 0, failed: 0, open: false, flat: true, foldable: false,
   }))
   const open = view.open.map((p) => project(p))
-  const recent = view.recent.map((p) => project(p))
-  const rest = prefs.allProjects ? view.rest.map((p) => project(p)) : []
+  const recent = view.recent.filter((p) => !filter || found(p)).map((p) => project(p))
+  const rest = (filter ? view.rest.filter(found) : prefs.allProjects ? view.rest : []).map((p) => project(p))
   return {
     groups,
     badges,
     parents,
     homes,
-    roots: { needs, open, recent, rest, restCount: view.restCount, allProjects: prefs.allProjects, searching },
+    roots: { needs, open, recent, rest, restCount: view.restCount, allProjects: prefs.allProjects, searching, filter },
   }
 }
 

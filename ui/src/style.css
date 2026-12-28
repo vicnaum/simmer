@@ -91,6 +91,8 @@ aside { position: relative; background: var(--side); border-right: 1px solid var
 .proj.subproj { margin: 10px 0 4px 12px; padding-left: 6px; border-left: 1px solid var(--line); }
 .proj.subproj > .ph { font-size: 12px; }
 .proj.collapsed .items { display: none; }
+/* Folded projects in a row read as a list of names. */
+.proj.collapsed + .proj.collapsed { margin-top: 2px; }
 .ph input.rename, .ti input.rename { font: inherit; width: 100%; padding: 1px 6px; border-radius: 5px; }
 .item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; padding: 6px 8px;
   border-radius: 8px; cursor: pointer; }
@@ -671,8 +673,10 @@ a.fpath.fpath-missing{text-decoration-color:#c0392b}
   font-size: 11px;
   font-weight: 600;
 }
-.recent-label { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 6px; }
-.recent-label + .proj { margin-top: 6px; }
+.recent-head { display: flex; align-items: center; gap: 6px; margin: 18px 8px 0; border-top: 1px solid var(--line); padding-top: 8px; }
+.recent-head .side-label { margin: 0; white-space: nowrap; }
+.recent-head input { flex: 1; min-width: 0; font-size: 12px; padding: 2px 7px; }
+.recent-head + .proj { margin-top: 6px; }
 .sidebar-empty { padding: 10px; }
 .working-toggle {
   border: 0;
@@ -1038,3 +1042,7 @@ label.strip-option, .fork-kinds label.strip-option { display: flex; align-items:
   overflow-wrap: anywhere;
 }
 .session-offer > div { flex: 1 1 240px; }
+
+.card.step { border-color: var(--accent); }
+.card.step h3 { display: flex; align-items: center; gap: 8px; }
+.step-time { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--mute); }

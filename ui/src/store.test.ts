@@ -423,3 +423,30 @@ test('open sessions and projects are listed by name and keep their place, closed
   expect(view.open.map((g) => g.project.name)).toEqual(['one', 'two'])
   expect(view.recent.map((g) => g.project.name)).toEqual(['four', 'three'])
 })
+
+test('the filter finds closed projects by name, also older and nested ones, and leaves open ones alone', () => {
+  const data = snapshot()
+  const base = data.projects['/project']
+  data.projects = Object.fromEntries(([['/w/open', 'Open one'], ['/w/bike', 'Bike shop'], ['/w/bike/site', 'Website'], ['/w/garden', 'Garden'],
+    ['/old/bread', 'Sourdough']] as const).map(([cwd, name], i) =>
+    [cwd, { ...base, cwd, short: cwd, folder: cwd.split('/').pop()!, name, last: 9 - i, sessions: [], starred: false }]))
+  data.order = Object.keys(data.projects)
+  const now = Date.now() / 1000
+  data.sessions = {
+    open: row('open', { cwd: '/w/open', running: true }),
+    bike: row('bike', { cwd: '/w/bike', running: false, kept: true, last_activity: now }),
+    site: row('site', { cwd: '/w/bike/site', running: false, kept: true, last_activity: now }),
+    garden: row('garden', { cwd: '/w/garden', running: false, kept: true, last_activity: now }),
+    bread: row('bread', { cwd: '/old/bread', running: false, last_activity: 1 }),
+  }
+  const prefs = { ...useStore.getState().prefs, allProjects: false, projectClosed: { '/w/bike': true } }
+  const view = (projectFilter: string) => {
+    const { roots, groups } = plan(data, { query: '', prefs, expansion: { workers: {}, stopped: {} }, projectFilter } as Settings)
+    return { open: roots!.open, recent: roots!.recent, rest: roots!.rest, bike: groups['/w/bike'] && [groups['/w/bike'].closed, groups['/w/bike'].children] }
+  }
+  expect(view('')).toEqual({ open: ['/w/open'], recent: ['/w/bike', '/w/garden'], rest: [], bike: [true, []] })
+  expect(view(' GARD ')).toMatchObject({ open: ['/w/open'], recent: ['/w/garden'], rest: [] })
+  expect(view('sour')).toMatchObject({ open: ['/w/open'], recent: [], rest: ['/old/bread'] })
+  expect(view('website')).toMatchObject({ recent: ['/w/bike'], bike: [false, ['/w/bike/site']] })
+  expect(view('nothing')).toMatchObject({ open: ['/w/open'], recent: [], rest: [] })
+})

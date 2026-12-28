@@ -14,9 +14,9 @@ export function projectInput(
   order: Order | undefined,
   revision: number,
 ): Work {
-  const { prefs, query, expansion, data } = s
+  const { prefs, query, projectFilter, expansion, data } = s
   const before = prev?.data
-  const settings = { prefs, query, expansion, order, selected: resolve(data, s.selected)?.key }
+  const settings = { prefs, query, projectFilter, expansion, order, selected: resolve(data, s.selected)?.key }
   const sessions: LayoutInput['sessions'] = {}
   const searching = !!query.trim()
   const fresh = !before || (searching && !prev?.query.trim())
@@ -78,6 +78,7 @@ export function useLayoutWorker(order: Order | undefined) {
         s.layoutRevision !== last.layoutRevision ||
         s.prefs !== last.prefs ||
         s.query !== last.query ||
+        s.projectFilter !== last.projectFilter ||
         s.selected !== last.selected ||
         s.expansion !== last.expansion
       )

@@ -384,20 +384,27 @@ const Group = memo(function Group({ id }: { id: string }) {
 const ProjectList = memo(function ProjectList() {
   const roots = useStore((s) => s.sidebar.roots)
   if (!roots) return <div className="small sidebar-empty">Scanning sessions…</div>
-  const { needs, open, recent, rest, restCount, allProjects, searching } = roots
+  const { needs, open, recent, rest, restCount, allProjects, searching, filter } = roots
   return (
     <>
       {open.map(group)}
-      {recent.length > 0 && (
+      {(recent.length > 0 || filter) && (
         <>
-          <h2 className="side-label recent-label">Recent</h2>
+          <RecentHead roots={[...recent, ...rest]} />
           {recent.map(group)}
         </>
       )}
       {searching && !needs.length && !open.length && (
         <div className="small sidebar-empty">No matches in the session list.</div>
       )}
-      {restCount > 0 && (
+      {filter && rest.length > 0 && (
+        <>
+          <div className="side-label">Older</div>
+          {rest.map(group)}
+        </>
+      )}
+      {filter && !recent.length && !rest.length && <div className="small sidebar-empty">No closed project with that name.</div>}
+      {!filter && restCount > 0 && (
         <>
           <button
             className="more-line archgroup"
@@ -462,10 +469,38 @@ function SearchField() {
     />
   )
 }
-function FoldAll() {
-  const paths = useStore((st) => Object.keys(st.data?.projects || {}).join('\n'))
+/** The heading above the projects without open sessions: fold them to their names, or find one by name. */
+function RecentHead({ roots }: { roots: string[] }) {
+  const filter = useStore((st) => st.projectFilter)
+  return (
+    <div className="recent-head">
+      <h2 className="side-label">Recent projects</h2>
+      <input
+        type="search"
+        aria-label="Filter projects"
+        data-tip="Find a project without open sessions by its name or folder, also among the older ones. Esc clears it."
+        placeholder="Filter…"
+        value={filter}
+        onChange={(e) => useStore.setState({ projectFilter: e.target.value })}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
+          e.preventDefault()
+          e.stopPropagation()
+          useStore.setState({ projectFilter: '' })
+        }}
+      />
+      <FoldAll roots={roots} />
+    </div>
+  )
+}
+/** Folds every project, or only those in the given ones, down to their names. */
+function FoldAll({ roots }: { roots?: string[] }) {
+  const within = (all: string[]) =>
+    roots ? all.filter((path) => roots.some((root) => path === root || path.startsWith(root.replace(/\/$/, '') + '/'))) : all
+  const paths = useStore((st) => within(Object.keys(st.data?.projects || {})).join('\n'))
+  const what = roots ? 'these projects' : 'all projects'
   const allClosed = useStore((st) => {
-    const all = Object.keys(st.data?.projects || {})
+    const all = within(Object.keys(st.data?.projects || {}))
     return all.length > 0 && all.every((path) => st.prefs.projectClosed[path])
   })
   if (!paths) return null
@@ -479,8 +514,8 @@ function FoldAll() {
   return (
     <button
       className="fold-all"
-      data-tip={allClosed ? 'Expand all projects' : 'Collapse all projects, to see just the project list'}
-      aria-label={allClosed ? 'Expand all projects' : 'Collapse all projects'}
+      data-tip={allClosed ? 'Expand ' + what : 'Collapse ' + what + ', to see just their names'}
+      aria-label={(allClosed ? 'Expand ' : 'Collapse ') + what}
       onClick={() => set(!allClosed)}
       style={{ fontSize: 12, padding: '2px 6px', lineHeight: 0 }}
     >

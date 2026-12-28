@@ -28,7 +28,9 @@ try {
     const calls = [], errors = []
     page.on('pageerror', e => errors.push(e))
     await page.route('**/api/**', route => {
-      const { token, ...body } = route.request().postDataJSON()
+      if (route.request().url().includes('/api/step?')) return route.fulfill({ json: { step: null } })
+      const { token, step, ...body } = route.request().postDataJSON()
+      if (body.sid === 'demo') assert.match(step, /^[a-f0-9-]{36}$/)
       calls.push([route.request().url().split('/').pop(), body])
       if (route.request().url().endsWith('/send')) return route.fulfill({ json: {
         item: { id: body.client_id, text: body.text, state: 'handed', created: Date.now() / 1000 }, outbox_sid: body.sid,
