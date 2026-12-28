@@ -228,35 +228,18 @@ class RunnerTest(Sandboxed):
         self.assertIn("doesn't exist", got["error"])
         self.sent.assert_not_called()
 
-    def test_a_full_session_waits_only_a_few_minutes_for_background_work(self):
+    def test_background_work_is_named_and_never_ended_also_in_a_full_session(self):
         self.rec["status"] = "shell"
-        server.scan.return_value["pending"] = ["Bash: a hung ssh"]
-        failed = self.enterContext(patch.object(server.transcript, "stopped_by_error", return_value=None))
-        prompt = self.enterContext(patch.object(server, "at_prompt", return_value=True))
+        server.scan.return_value["pending"] = ["Bash: two weeks of calculating"]
+        self.enterContext(patch.object(server.transcript, "stopped_by_error", return_value=("context", "Prompt is too long")))
         clock = self.enterContext(patch.object(server.time, "time", return_value=time.time()))
-        def run(later=0):
-            clock.return_value += later
+        for _ in range(3):
+            clock.return_value += 3600
             server.run_agent_slims()
-            return agent_slim.get(self.entry["id"])
-        self.assertEqual(run(3600)["reason"], "background work is still running")    # not full: it waits as long as it takes
-        failed.return_value = ("limit", "You've hit your limit")
-        self.assertEqual(run(3600)["reason"], "background work is still running")
-        failed.return_value = ("context", "Prompt is too long")
-        self.assertIn("ends that work after 5 minutes", run()["reason"])
-        failed.return_value = None                   # it could go on after all: the time starts again
-        run(200)
-        failed.return_value = ("context", "Prompt is too long")
-        run()
-        self.assertEqual(run(299)["state"], "waiting")
-        prompt.return_value = False                  # a turn or a dialog: never cut that off
-        self.assertEqual(run(60)["state"], "waiting")
+            got = agent_slim.get(self.entry["id"])
+            self.assertEqual((got["state"], got["reason"]),
+                             ("waiting", "background work is still running: Bash: two weeks of calculating"))
         self.restart.assert_not_called()
-        prompt.return_value = True
-        self.assertEqual(run()["state"], "done")
-        self.restart.assert_called_once_with(SID, "strip", 10, untouched=False, stop_work=True)
-        text = self.sent.call_args.args[1]
-        self.assertIn("Ended: Bash: a hung ssh.", text)
-        self.assertEqual(transcript.slim_note(text), "slimmed by docs-lead · 600k → 90k")
 
     def test_a_fork_that_could_not_restart_is_reported(self):
         self.restart.side_effect = server.SlimRestartFailed(FORK, ValueError("boom"))

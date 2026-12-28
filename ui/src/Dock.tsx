@@ -15,6 +15,7 @@ import { StatusDot, Menu, href, Warnings, AccountPill, AgentPill, Chev, Countdow
 import { namedBy, now, usd, k, lvl, fmtTime, warmPerDay } from './format'
 import { Price } from './Price'
 import { perform, post } from './actions'
+import { leftoverWork } from './controls'
 import type { Session } from './types'
 
 function Relations({ s }: { s: Session }) {
@@ -222,6 +223,16 @@ function QueuedSlim({ s }: { s: Session }) {
     <div className="notice" role="status">
       {q.state === 'running' ? 'Slimming' : 'Slim queued'} by {q.by} ({q.mode})
       {q.state !== 'running' && q.reason ? ': ' + q.reason : ''}
+      {q.state !== 'running' && s.failed === 'context' && leftoverWork(s) && (
+        <div>
+          The session is full and can't go on before it is slimmed. Look at what still runs above: if you don't need it,
+          stop it there, or{' '}
+          <button data-tip="Opens Slim, which names what it would end. Nothing happens before you confirm"
+            onClick={() => useStore.setState({ slim: s.sid })}>
+            Slim and end it…
+          </button>
+        </div>
+      )}
     </div>
   )
 }

@@ -4228,38 +4228,21 @@ def api_agent_slim_cancel(body):
 SLIM_WAITS = ("background job is still starting or running", "Finish or cancel Smart distill")
 
 
-FULL_GRACE = 300     # a session that stopped on "Prompt is too long" can't use what its background work brings
+def agent_slim_ready(entry):
+    """-> why it must still wait, or '' when it can run now (checked again under the session's lock).
 
-
-def agent_slim_overdue(entry):
-    """The session is full and only background work keeps the slim waiting: after a few minutes, for work that is about
-    to finish (an upload, a commit), the slim ends that work. On 28 Dec 2026 a lead stood still because of a hung ssh."""
-    sid, iid = entry["sid"], entry["id"]
-    rec, path = live_rec(sid), transcript_of(sid)
-    failed = rec and path and transcript.stopped_by_error(path, stat_key(path))
-    if not failed or failed[0] != "context":
-        if entry.get("full_since"):
-            agent_slim.update(iid, expect="waiting", full_since=None)
-            entry["full_since"] = None
-        return False
-    if not entry.get("full_since"):
-        entry["full_since"] = time.time()
-        agent_slim.update(iid, expect="waiting", full_since=entry["full_since"])
-    return time.time() - entry["full_since"] >= FULL_GRACE and at_prompt(sid, rec)
-
-
-def agent_slim_ready(entry, overdue=False):
-    """-> why it must still wait, or '' when it can run now (checked again under the session's lock)."""
+    Background work is never ended here, also when the session is full and can't use the result: it can be a
+    calculation that has run for weeks and saves nothing until its end. The user or the lead decides case by case."""
     sid = entry["sid"]
     rec = live_rec(sid)
     if session_dialog(sid):
         return "a dialog is open: it waits for the answer"
-    if rec and rec.get("status") != "idle" and not overdue:
-        if rec.get("status") != "shell":
-            return "its turn is still running"
-        return "background work is still running" + (
-            f". The session is full, so the slim ends that work after {FULL_GRACE // 60} minutes" if entry.get("full_since") else "")
     path = transcript_of(sid)
+    if rec and rec.get("status") == "shell":
+        work = [str(w)[:120] for w in scan(path, rec["_proc_start"]).get("pending") or []]
+        return "background work is still running" + (": " + "; ".join(work[:6]) if work else "")
+    if rec and rec.get("status") != "idle":
+        return "its turn is still running"
     if rec and entry.get("self") and not main_turn_ended(path):
         return "its turn is still running"
     if any(i["state"] in ("queued", "sending") for i in outbox.for_session(sid)):
@@ -4269,8 +4252,7 @@ def agent_slim_ready(entry, overdue=False):
 
 def run_agent_slim(entry):
     sid, iid = entry["sid"], entry["id"]
-    overdue = agent_slim_overdue(entry)
-    reason = agent_slim_ready(entry, overdue)
+    reason = agent_slim_ready(entry)
     if reason:
         if reason != entry.get("reason"):
             agent_slim.update(iid, expect="waiting", reason=reason)
@@ -4297,8 +4279,7 @@ def run_agent_slim(entry):
                 after = slim.estimate(path, before, entry["keep"], pin, untouched=False, **slim_options(entry["mode"]))["modes"][entry["mode"]]["ctx"]
             except Exception:     # only the number the divider shows: never let it stop the slim
                 after = before
-            ended = [str(work)[:160] for work in facts.get("pending") or []][:12] if overdue else []
-            result = restart_slim(sid, entry["mode"], entry["keep"], untouched=False, **({"stop_work": True} if overdue else {}))
+            result = restart_slim(sid, entry["mode"], entry["keep"], untouched=False)
             agent_slim.update(iid, fork=result["sid"])      # before the lock opens: a message may be waiting for it
         except SlimRestartFailed as error:
             agent_slim.update(iid, state="failed", error=str(error), fork=error.fork, reason="")
@@ -4318,7 +4299,7 @@ def run_agent_slim(entry):
     except (OSError, ValueError, RuntimeError) as error:
         print(f"agent slim: resume quote for {fork[:8]}: {error!r}", flush=True)
     # The slimmed copy hears about it once; the outbox delivers it as soon as the copy is at its prompt.
-    outbox.add(fork, agent_slim.message(entry["by"], before, after, sid, ended))
+    outbox.add(fork, agent_slim.message(entry["by"], before, after, sid))
     done = agent_slim.update(iid, state="done", fork=fork, before=before, after=after, reason="")
     actions.DIALOGS.bump()
     return done
