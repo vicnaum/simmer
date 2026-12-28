@@ -77,6 +77,7 @@ type State = {
   conversations: Record<string, Conversation>
   prefs: Preferences
   query: string
+  projectFilter: string
   selected: string
   seen: Record<string, number>
   searchHit?: import('./search').SearchTarget
@@ -109,6 +110,7 @@ export const useStore = create<State>(() => ({
   conversations: {},
   prefs,
   query: '',
+  projectFilter: '',
   selected: '',
   seen: load('sess.seen', {}),
   error: '',
