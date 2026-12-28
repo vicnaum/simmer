@@ -1517,6 +1517,13 @@ def _collect(days, wait_codex, now, rev, cache):
 
         rows.append(cache.row(bid, inputs, build, warnings))
 
+    kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
+    codex = codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths, cache=cache)
+    rows.extend(codex)
+    for row in codex:
+        key = row["key"]
+        if path := agent_paths.get(key):
+            asked.append((key, key, key, path, None, 0))
     try:
         updates = asks.collect(asked)
         for i, row in enumerate(rows):
@@ -1527,8 +1534,6 @@ def _collect(days, wait_codex, now, rev, cache):
                 rows[i] = dict(row, attention=info)
     except Exception as e:       # a question must never take the session list down
         warnings.append(f"Couldn't read the questions to you: {e!r}")
-    kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
-    rows.extend(codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths, cache=cache))
     if cache.check:
         # Keep rows outside a shorter lookback until the next safety rebuild.
         cache.rows = {r["key"]: cache.rows[r["key"]] for r in rows if r["key"] in cache.rows}

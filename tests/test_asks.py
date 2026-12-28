@@ -16,6 +16,7 @@ import actions
 import ask_blocks
 import asks
 import attention
+import codex_bridge
 import events
 import outbox
 import server
@@ -122,6 +123,56 @@ class StoreTest(unittest.TestCase):
     def look(self, name, key="k", lineage="k", rewound_from=None, own_since=0):
         asks.collect([(key, lineage, name, str(self.root / f"{name}.jsonl"), rewound_from, own_since)])
         return {r["id"]: r for r in asks.rows().get(key, ())}
+
+    def test_codex_rule_only_for_managed_resumes(self):
+        from hooks.sess_hook import ASK_RULE
+        tid = "12345678-1111-4111-8111-111111111111"
+        bridge = codex_bridge.Bridge()
+        with (patch.object(actions, "SESS", str(self.root)),
+              patch.object(bridge, "conn") as conn, patch.object(bridge, "models", return_value=[])):
+            rpc = conn.return_value.request
+            rpc.return_value = {"thread": {"id": tid}}
+            bridge.reopen(tid)
+            self.assertNotIn("developerInstructions", rpc.call_args.args[1])
+            bridge.start(str(self.root))
+            self.assertEqual(rpc.call_args.args[1]["developerInstructions"], ASK_RULE)
+            bridge.reopen(tid)
+            self.assertEqual(rpc.call_args.args[1]["developerInstructions"], ASK_RULE)
+
+    @unittest.skipIf(transcript.zstd is None, "requires stdlib zstd")
+    def test_codex_compressed_rollout(self):
+        path = self.root / "rollout.jsonl"
+        raw = json.dumps(dict(type="response_item", timestamp="2026-01-01T00:00:00Z",
+                              payload=dict(type="message", role="assistant", content=[dict(type="output_text", text=DB)])))
+        Path(str(path) + ".zst").write_bytes(transcript.zstd.compress((raw + "\n").encode()))
+        asks.collect([("k", "k", "codex:thread", str(path), None, 0)])
+        self.assertEqual(asks.rows()["k"][0]["question"], "Which database?")
+
+    def test_codex_rollout_to_card_and_back(self):
+        sid = "codex:thread"
+        path = self.root / "rollout.jsonl"
+        def item(role, text):
+            return json.dumps(dict(type="response_item", timestamp="2026-01-01T00:00:00Z",
+                                   payload=dict(type="message", role=role, content=[dict(type="output_text", text=text)])))
+        path.write_text(item("user", DB) + "\n" + item("developer", DB) + "\n" + item("assistant", DB))
+        rows = [(sid, sid, sid, str(path), None, 0)]
+        asks.collect(rows)
+        self.assertNotIn(sid, asks.rows())
+        with path.open("a") as f:
+            f.write("\n")
+        asks.collect(rows)
+        self.assertEqual(asks.rows()[sid][0]["question"], "Which database?")
+        display, _ = codex_bridge.rows_from_thread({"turns": [{"items": [{"type": "agentMessage", "text": DB}]}]})
+        self.assertEqual(display[0]["parts"], ask_blocks.parts(DB))
+        with (patch.object(server, "BRIDGE") as bridge, patch.object(server, "session_dialog", return_value=False)):
+            bridge.send.return_value = {"submitted": True, "delivered": True}
+            bridge.thread_with_turns.return_value = {"turns": []}
+            code, result = server._api_send(dict(sid=sid, text="SQLite", client_id="a" * 32,
+                asks={"key": sid, "answers": {"db": {"pick": "SQLite"}}}))
+            self.assertEqual(code, 200, result)
+            bridge.send.assert_called_once_with("thread", "SQLite", [])
+        asks.collect(rows)
+        self.assertEqual(asks.rows()[sid][0]["status"], "answered")
 
     def test_upgrade_scans_once_and_same_ids_do_not_collide(self):
         self.say("s", DB)

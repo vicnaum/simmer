@@ -57,7 +57,7 @@ def _edit():
         yield data
 
 
-def _read(path):
+def _read(path, codex=False):
     """Every block in the main conversation: [pos, ts, part], read incrementally. `dead` are positions a rewind dropped."""
     st = os.stat(path)
     identity = [st.st_dev, st.st_ino, transcript._rewrites.get(path, 0)]
@@ -65,6 +65,23 @@ def _read(path):
     old = _files.get(path)
     if old and old["state"] == state:
         return old
+    if codex and path.endswith(".zst"):
+        # The catalog can keep the original .jsonl name after compression.
+        if transcript.zstd is None:
+            raise OSError("Compressed rollout is unavailable")
+        found, offset = [], 0
+        try:
+            with transcript.zstd.open(path, "rb") as stream:
+                for raw in stream:
+                    if BLOCK.search(raw):
+                        found.extend(_blocks(raw, offset, True))
+                    offset += len(raw)
+        except (transcript.zstd.ZstdError, EOFError) as error:
+            raise OSError("Damaged compressed rollout") from error
+        entry = {"state": state, "offset": offset, "found": found, "dead": [], "turns": [], "attention": {}}
+        with _files_lock:
+            _files[path] = entry
+        return entry
     if old and old["state"][0] == identity and old["offset"] <= st.st_size:
         offset, found, turns = old["offset"], list(old["found"]), list(old["turns"])
     else:
@@ -79,9 +96,9 @@ def _read(path):
             while match := BLOCK.search(data, stop, end):
                 at = match.start()
                 start, stop = data.rfind(b"\n", 0, at) + 1, data.find(b"\n", at) + 1
-                found += _blocks(data[start:stop], offset + start)
+                found += _blocks(data[start:stop], offset + start, codex)
             # Before the first rule marker, old transcripts only need the cheap card scan.
-            stop = 0 if turns else data.find(attention.RULE.encode(), 0, end)
+            stop = -1 if codex else 0 if turns else data.find(attention.RULE.encode(), 0, end)
             if stop >= 0:
                 stop = data.rfind(b"\n", 0, stop) + 1
                 while match := TURN.search(data, stop, end):
@@ -100,7 +117,7 @@ def _read(path):
             offset += end
             rest = data[end:]
     dead = ()
-    if found or turns:
+    if not codex and (found or turns):
         chain = transcript._active_chain(path, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
         dead = [pos for pos, _, _ in found + turns if chain and pos in chain.dead]
     entry = {"state": state, "offset": offset, "found": found, "dead": dead, "turns": turns,
@@ -110,17 +127,27 @@ def _read(path):
     return entry
 
 
-def _blocks(raw, pos):
+def _blocks(raw, pos, codex=False):
     try:
         record = fastjson.loads(raw)
     except ValueError:
         return []
-    if not isinstance(record, dict) or record.get("type") != "assistant" or record.get("isSidechain") \
-            or record.get("isApiErrorMessage"):
+    if codex:
+        # event_msg mirrors the same answer. Only use the canonical response item.
+        if not isinstance(record, dict) or record.get("type") != "response_item":
+            return []
+        item = record.get("payload")
+        if not isinstance(item, dict) or item.get("type") != "message" or item.get("role") != "assistant":
+            return []
+        content, kind = item.get("content"), "output_text"
+    else:
+        if not isinstance(record, dict) or record.get("type") != "assistant" or record.get("isSidechain") \
+                or record.get("isApiErrorMessage"):
+            return []
+        content, kind = (record.get("message") or {}).get("content"), "text"
+    if not isinstance(content, list):
         return []
-    content = (record.get("message") or {}).get("content")
-    texts = [b.get("text") or "" for b in content if isinstance(b, dict) and b.get("type") == "text"] \
-        if isinstance(content, list) else []
+    texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == kind and isinstance(b.get("text"), str)]
     ts = transcript._epoch(record.get("timestamp")) or 0
     return [[pos, ts, part] for text in texts for part in ask_blocks.parts(text) or () if isinstance(part, dict)]
 
@@ -153,13 +180,18 @@ def collect(rows):
     changes, updates = [], {}
     for key, lineage, sid, path, rewound_from, own_since in rows:
         try:
+            codex = sid.startswith("codex:")
+            if codex:
+                path = os.fspath(path)
+                if path.endswith(".jsonl") and not os.path.exists(path):
+                    path += ".zst"
             if path not in _files and os.stat(path).st_mtime < since:
                 continue
-            entry = _read(path)
+            entry = _read(path, codex=codex)
         except OSError:
             continue
         info = entry["attention"]
-        if info["rule"] and info["rule"] >= own_since:
+        if info.get("rule") and info["rule"] >= own_since:
             updates[key] = info
         mark = path, entry["state"]
         if _merged.get(key) == mark:

@@ -793,7 +793,10 @@ def hook_command(name, *args):
 
 
 def write_hooks_settings():
+    from hooks.sess_hook import ASK_RULE
     install_hooks()
+    # Agent-chat can start Codex independently of the running server.
+    atomic_json(os.path.join(SESS, "hooks", "card-rule.json"), ASK_RULE)
     hook = hook_command
     cmd = hook("sess_hook.py")
     settings = {"statusLine": {"type": "command", "command": hook("status_line.py")}, "hooks": {
