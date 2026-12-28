@@ -10,6 +10,28 @@ type Answer = (action: string, extra?: object) => void
 export function answerText(q: Question, picks: string[], free: string) {
   return q.multiSelect ? [...picks, free.trim()].filter(Boolean).join(', ') : free.trim() || picks[0] || ''
 }
+/** Esc closes an open question, as in the terminal. Not while typing in a field of its own, nor with a menu open. */
+function useEscape(close: () => void, enabled = true) {
+  const latest = useRef(close)
+  latest.current = close
+  useEffect(() => {
+    if (!enabled) return
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.repeat ||
+        event.isComposing ||
+        document.querySelector('dialog[open],#lightbox,#ctxmenu,#rename-input') ||
+        (event.target as Element)?.matches?.('input,textarea:not(#input),select')
+      )
+        return
+      event.preventDefault() // before the message box takes it as "stop the turn"
+      latest.current()
+    }
+    document.addEventListener('keydown', escape, true)
+    return () => document.removeEventListener('keydown', escape, true)
+  }, [enabled])
+}
 function Questions({ d, answer }: { d: Dialog; answer: Answer }) {
   const codex = d.tool === 'codex:question'
   const [picks, set] = useState<Record<number, string[]>>({}),
@@ -18,6 +40,8 @@ function Questions({ d, answer }: { d: Dialog; answer: Answer }) {
   const answers = Object.fromEntries(
     questions.map((q, i) => [codex ? q.id : q.question, answerText(q, picks[i] || [], other[i] || '')]),
   )
+  const decline = () => answer('deny', { message: 'The user declined to answer.' })
+  useEscape(decline, !codex && !Object.values(picks).some((v) => v.length) && !Object.values(other).some(Boolean)) // never what was chosen
   const disabled = codex && (!questions.length || Object.values(answers).some((v) => !v))
   return (
     <>
@@ -73,7 +97,7 @@ function Questions({ d, answer }: { d: Dialog; answer: Answer }) {
         </button>
         {!codex && (
           <>
-            <button data-tip="Continue without providing answers to these questions" onClick={() => answer('deny', { message: 'The user declined to answer.' })}>Decline</button>
+            <button data-tip="Close it without answers (Esc). Claude goes on" onClick={decline}>Decline</button>
             <span className="hint">also shown in the session's terminal - the first answer wins</span>
           </>
         )}
@@ -441,6 +465,8 @@ export function Dialogs({ s }: { s: Session }) {
   return fallback
 }
 function Fallback({ s, picker, busy }: { s: Session; picker: boolean; busy: boolean }) {
+  const close = () => void interrupt(s, true)
+  useEscape(close, s.kind === 'bg' && !busy)
   return (
     <div className="card">
       <h3>{picker ? 'Slash-command picker open' : 'Waiting for ' + (s.waiting_for || 'you')}</h3>
@@ -454,8 +480,8 @@ function Fallback({ s, picker, busy }: { s: Session; picker: boolean; busy: bool
       </div>
       <div className="row">
         {s.kind === 'bg' && (
-          <button data-tip="Dismiss Claude’s terminal picker by sending Escape" disabled={busy} onClick={() => interrupt(s, true)}>
-            {busy ? 'Sending Esc…' : 'Press Esc'}
+          <button data-tip="Close it in Claude’s terminal (Esc)" disabled={busy} onClick={close}>
+            {busy ? 'Closing…' : 'Close'}
           </button>
         )}
         {(s.account || 'a') === 'a' && s.job && (
@@ -475,6 +501,9 @@ function TerminalQuestion({ s, fallback }: { s: Session; fallback: React.ReactNo
   const [q, set] = useState<ScreenQuestion | null>()
   const [error, fail] = useState('')
   const [sending, send] = useState(-1)
+  const closing = useStore((st) => !!st.busy['esc:' + s.sid])
+  const close = () => void interrupt(s, true)
+  useEscape(close, !!q && sending < 0 && !closing)
   useEffect(() => {
     let live = true
     set(undefined)
@@ -505,13 +534,16 @@ function TerminalQuestion({ s, fallback }: { s: Session; fallback: React.ReactNo
           <button
             key={i}
             className={i === q.selected ? 'primary' : undefined}
-            disabled={sending >= 0}
+            disabled={sending >= 0 || closing}
             data-tip={'Answer “' + label + '” in Claude’s terminal'}
             onClick={() => void answer(i)}
           >
             {sending === i ? 'Answering…' : label}
           </button>
         ))}
+        <button disabled={sending >= 0 || closing} data-tip="Close it without an answer (Esc). Claude stops and waits for your message" onClick={close}>
+          {closing ? 'Closing…' : 'Close'}
+        </button>
       </div>
       <div className="hint">
         Claude asked this in its terminal, not through Simmer. The highlighted button is what Claude suggests.
