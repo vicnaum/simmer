@@ -1029,12 +1029,11 @@ label.strip-option, .fork-kinds label.strip-option { display: flex; align-items:
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 10px;
-  border: 1px solid currentColor;
-  border-radius: 8px;
+  border-color: var(--line);
   overflow-wrap: anywhere;
 }
-.session-offer > div { flex: 1 1 240px; }
+.session-offer > div { flex: 1 1 360px; }
+.session-offer [role="alert"] { color: var(--bad); }
 
 .card.step { border-color: var(--accent); }
 .card.step h3 { display: flex; align-items: center; gap: 8px; }

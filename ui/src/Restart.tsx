@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { failure, notice, perform, post } from './actions'
+import { failure, notice, perform, post, report } from './actions'
 import { panel } from './controls'
 import { resolve, useStore } from './store'
 import type { Session } from './types'
@@ -18,8 +18,34 @@ export function restartTarget(s: Session) {
   return { sid: s.sid, job: s.job, account: s.account || 'a' }
 }
 
+export function conversion(s: Session, key: string, progress: string, work: () => Promise<void>) {
+  const update = (value?: { progress?: string; error?: string }) =>
+    useStore.setState(st => ({ conversions: { ...st.conversions, [s.sid]: value } }))
+  return perform(s.sid, key, async () => {
+    update({ progress })
+    try {
+      await work()
+      update()
+    } catch (e) {
+      update({ error: failure(e) })
+      const active = useStore.getState().panel
+      if (active?.repair && active.target === s.sid) panel()
+      throw e
+    }
+  })
+}
+
+export function continueSession(s: Session, stopped: boolean) {
+  return conversion(s, stopped ? 'resume:' + s.sid : 'life:' + s.key,
+    stopped ? 'Starting the session again…' : 'Moving the conversation to Simmer…', async () => {
+      const result = stopped ? await post('resume', { sid: s.sid, recover: true }) : await post('move', { sid: s.sid })
+      report(s.sid, result)
+      notice(s.sid, stopped ? 'Session started again.' : 'Moved to background.')
+    })
+}
+
 export function repairSession(s: Session) {
-  return perform(s.sid, 'restart:' + s.key, async () => {
+  return conversion(s, 'restart:' + s.key, 'Restarting with Simmer’s features…', async () => {
     const result = await post<Preview | { sid: string; mode: string }>('restart', {
       ...restartTarget(s), repair: true, start: true,
     })
@@ -64,7 +90,7 @@ export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair
       fail('This session changed. Close this dialog and try again.')
       return
     }
-    void perform(target.sid, 'restart:' + s.key, async () => {
+    const run = async () => {
       const result = await post<{ sid: string; mode: string }>('restart', {
         ...target, mode, ticket: preview?.ticket, confirm: confirmed,
       })
@@ -72,7 +98,9 @@ export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair
       const active = useStore.getState().panel
       if (active?.kind === 'restart' && active.target === target.sid) panel()
       notice(target.sid, 'Restarted with ' + modes.find(([value]) => value === mode)?.[1] + '.')
-    })
+    }
+    if (repair) void conversion(s, 'restart:' + s.key, 'Restarting with Simmer’s features…', run)
+    else void perform(target.sid, 'restart:' + s.key, run)
   }
   return (
     <>

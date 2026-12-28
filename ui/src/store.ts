@@ -70,6 +70,7 @@ type State = {
   outbox: Record<string, import('./delivery').RecordItem[]>
   local: Record<string, import('./delivery').Item[]>
   draftRevision: Record<string, number>
+  conversions: Record<string, { progress?: string; error?: string } | undefined>
   notices: Record<string, string>
   busy: Record<string, boolean>
   /** what the server does with a session right now, by session ID */
@@ -104,6 +105,7 @@ export const useStore = create<State>(() => ({
   outbox: {},
   local: {},
   draftRevision: {},
+  conversions: {},
   notices: {},
   undo: [],
   busy: {},
