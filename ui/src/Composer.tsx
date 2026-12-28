@@ -448,7 +448,7 @@ export function Composer({ s }: { s: Session }) {
       {!step && !confirmation && !slim && !terminal && <SlimNudge s={s} blocked={blocked} />}
       {!step && (confirmation || slim) && (
         <Slim
-          key={confirmation?.id || sid}
+          key={'slim:' + (confirmation?.id || sid)}
           s={s}
           item={confirmation}
           close={() => show(false)}
@@ -456,7 +456,7 @@ export function Composer({ s }: { s: Session }) {
         />
       )}
       {!codex && (
-        <SessionOffer key={sid} s={s} terminal={terminal} />
+        <SessionOffer key={'offer:' + sid} s={s} terminal={terminal} />
       )}
       {!terminal && (
         <Editor
