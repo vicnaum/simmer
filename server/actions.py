@@ -849,6 +849,34 @@ def hooks_settings(profile=None):
     return HOOKS_SETTINGS
 
 
+def with_session_hooks(flags, profile):
+    """Install hooks on the saved job. Adding arguments to --resume can create a copy."""
+    ensure_hooks(profile)
+    path = hooks_settings(profile)
+    options = flags[:flags.index("--")] if "--" in flags else flags
+    positions = [i for i, arg in enumerate(options) if arg.split("=", 1)[0] == "--settings"]
+    if not positions:
+        return ["--settings", path, *flags]
+    i = positions[0]
+    end = i + (2 if options[i] == "--settings" else 1)
+    value = options[end - 1].partition("=")[2] if end == i + 1 else next(iter(options[i+1:]), "")
+    if len(positions) == 1 and value == path:
+        return flags
+    if len(positions) != 1 or not value.lstrip().startswith("{"):
+        raise ValueError("This job has custom settings files. Simmer cannot safely replace them.")
+    settings = json.loads(value)
+    ours = json.loads(Path(path).read_text())
+    if settings.get("disableAllHooks") or not isinstance(settings.setdefault("hooks", {}), dict):
+        raise ValueError("This job disables or overrides hooks.")
+    for event, groups in ours["hooks"].items():
+        existing = settings["hooks"].setdefault(event, [])
+        if not isinstance(existing, list):
+            raise ValueError("Invalid saved Claude hooks")
+        existing.extend(group for group in groups if group not in existing)
+    settings.setdefault("statusLine", ours["statusLine"])
+    return [*flags[:i], "--settings", json.dumps(settings, separators=(",", ":")), *flags[end:]]
+
+
 def ensure_hooks(profile):
     if profile and profile.id != "a" and not os.path.isfile(hooks_settings(profile)):
         write_hooks_settings()
@@ -910,7 +938,7 @@ def remember_permission(sid, mode):
             choices[sid] = mode
 
 
-def prepare_permission(sid, job, profile=None):
+def prepare_permission(sid, job, profile=None, *, convert=False):
     """Only rewrite the stopped job. Extra CLI options on a bare resume can create another SID."""
     path, saved = restart_state(profile, job, sid)
     if saved.get("state") in ("starting", "working", "queued") or driver.registry_record(sid):
@@ -918,6 +946,8 @@ def prepare_permission(sid, job, profile=None):
     reconcile_permissions(profile.home, {sid: {"id": job}})
     flags = saved["respawnFlags"]
     updated = permission_flags(flags, session_permission(sid))[1]
+    if convert:
+        updated = with_session_hooks(updated, profile)
     if flags != updated:
         if restart_state(profile, job, sid)[1] != saved:
             raise ValueError("Claude job changed before wake")
@@ -1330,7 +1360,7 @@ class ResumeNotStarted(ValueError):
     """The transfer failed before the launch command was invoked."""
 
 
-def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, required_job, transfer):
+def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, required_job, transfer, convert=False):
     profile = profile or claude_profiles.for_session(sid)
     if transfer is None and claude_profiles.transferring(sid):
         raise ValueError("Resolve the pending Claude account change before waking this session.")
@@ -1354,7 +1384,7 @@ def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, req
     if existing:
         _wait_for_end(existing.get("id"), profile=profile)
         if not required_job:  # Restart with has already installed the requested flags.
-            prepare_permission(sid, existing["id"], profile)
+            prepare_permission(sid, existing["id"], profile, convert=convert)
         _add_mod(existing, profile)
     cmd = ["claude", "--bg", "--resume", sid]
     if not existing:
@@ -1363,11 +1393,11 @@ def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, req
 
 
 def resume(sid, cwd, perm_mode=None, name=None, model=None, *, same_session=False, profile=None,
-           required_job=None, transfer=None):
+           required_job=None, transfer=None, convert=False):
     """Continue a closed session as a background job. Refuses when any process holds it."""
     try:
         profile, cwd, existing, cmd, env = _prepare_resume(
-            sid, cwd, perm_mode, name, model, same_session, profile, required_job, transfer)
+            sid, cwd, perm_mode, name, model, same_session, profile, required_job, transfer, convert)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as error:
         if transfer is None:
             raise

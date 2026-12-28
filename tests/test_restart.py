@@ -3,6 +3,7 @@ import unittest_sandbox  # noqa: F401 - isolate homes before importing sess
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -56,6 +57,85 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(options, {"same_session": True, "profile": claude_profiles.get("b"), "required_job": "job"})
         self.rec = dict(self.old, pid=43, status="idle")
         return {"sid": sid, "job": "job"}
+
+    def install(self):
+        self.enterContext(patch.object(actions, "HOOKS_SETTINGS", str(self.file.parent / "hooks-settings.json")))
+        self.enterContext(patch.object(actions, "chat_hooks", return_value={}))
+        actions.write_hooks_settings()
+        self.body["repair"] = True
+
+    def fake_resume(self, flags):
+        from hooks.sess_hook import ASK_RULE
+        value = flags[flags.index("--settings") + 1]
+        settings = json.loads(value if value.startswith("{") else Path(value).read_text())
+        cmd = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        event = json.dumps(dict(hook_event_name="SessionStart", source="resume", session_id=self.sid))
+        reply = subprocess.check_output(["/bin/sh", "-c", cmd], input=event, text=True)
+        self.assertEqual(json.loads(reply)["hookSpecificOutput"]["additionalContext"], ASK_RULE)
+
+    def test_repair_keeps_job_and_live_mode_and_runs_session_start(self):
+        self.install()
+        self.saved.update(name="demo")
+        self.saved["respawnFlags"] += ["--settings", '{"env":{"EXAMPLE":"1"}}']
+        self.file.write_text(json.dumps(self.saved))
+        with patch.object(server, "scan", return_value={"pending": ["Build docs"], "in_flight": False}):
+            preview = server.api_restart(self.body)
+            self.assertEqual(preview["risks"], ["Build docs"])
+            request = dict(self.body, ticket=preview["ticket"], mode="plan")
+            with self.assertRaisesRegex(ValueError, "confirmation"):
+                server.api_restart(request)
+            self.stop.assert_not_called()
+            self.assertEqual(server.api_restart(dict(request, confirm=True))["mode"], "plan")
+        saved = json.loads(self.file.read_text())
+        flags = saved["respawnFlags"]
+        self.assertEqual(saved["name"], "demo")
+        self.assertEqual(flags[flags.index("--model") + 1], "haiku")
+        self.assertEqual(json.loads(flags[flags.index("--settings") + 1])["env"]["EXAMPLE"], "1")
+        self.fake_resume(flags)
+
+    def test_repair_rechecks_idle_and_live_permissions(self):
+        self.install()
+        request = dict(self.body, ticket=server.api_restart(self.body)["ticket"], mode="plan", confirm=True)
+        for status in ("busy", "waiting", "shell"):
+            self.rec.update(status=status)
+            with self.assertRaisesRegex(ValueError, "idle"):
+                server.api_restart(request)
+        self.rec.update(status="idle")
+        self.mode.return_value = "default"
+        with self.assertRaisesRegex(ValueError, "permissions changed"):
+            server.api_restart(request)
+        self.stop.assert_not_called()
+
+    def test_repair_failed_wake_restores_original_job(self):
+        self.install()
+        self.resume.side_effect = ValueError("launch failed")
+        with self.assertRaisesRegex(ValueError, "Resume the session"):
+            server.api_restart(dict(self.body, ticket=server.api_restart(self.body)["ticket"], mode="plan"))
+        self.assertEqual(json.loads(self.file.read_text()), self.saved)
+
+    def test_terminal_conversion_resumes_by_id_and_runs_session_start(self):
+        self.install()
+        self.rec.update(kind="interactive")
+        self.row.update(pid=None, sessionId=self.sid, state="done")
+        profile = claude_profiles.get("b")
+        with (patch.object(server, "transcript_of", return_value=str(self.file)),
+              patch.object(server, "session_profile", return_value=profile),
+              patch.object(server, "head_facts", return_value={}),
+              patch.object(server, "wake_model", return_value=None),
+              patch.object(server, "scan", return_value={"pending": []}),
+              patch.object(server.skills_api, "require") as skills,
+              patch.object(driver, "registry_record", return_value=None),
+              patch.object(actions, "rebind_claude")):
+            def move(sid, cwd, *args, **kwargs):
+                skills.return_value.stop_process.assert_called_once()
+                self.kill.assert_called_with(42, 0)
+                self.assertTrue(kwargs["same_session"])
+                cmd = actions._prepare_resume(sid, cwd, *args, True, profile, None, None, kwargs["convert"])[3]
+                self.assertEqual(cmd, ["claude", "--bg", "--resume", self.sid])
+                self.fake_resume(json.loads(self.file.read_text())["respawnFlags"])
+                return dict(sid=sid, job="job")
+            self.resume.side_effect = move
+            self.assertEqual(server.api_move(self.body)["sid"], self.sid)
 
     def test_live_mode_and_exact_job(self):
         preview = server.api_restart(self.body)
