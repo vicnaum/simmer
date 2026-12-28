@@ -189,7 +189,7 @@ def _window(name):
     return None
 
 
-def _meter_rows(provider, ts, limits):
+def meter_rows(provider, ts, limits):
     if ts is None:
         return
     if provider == "codex":
@@ -217,7 +217,7 @@ def _meter_rows(provider, ts, limits):
             yield (provider, window, str(pool), ts, float(used), reset)
 
 
-def _limits(row):
+def limits_of(row):
     for key in ("rate_limits", "rateLimits", "rate_limit_info", "rateLimitInfo", "rate_limit"):
         if isinstance(row.get(key), dict):
             return row[key]
@@ -246,7 +246,7 @@ def _claude_event(row, pos, ts):
     kind = row.get("type")
     if kind == "rate_limit_event" or row.get("subtype") == "rate_limit_event":
         payload = object_of(row.get("payload")) or row
-        return "meter", _limits(payload)
+        return "meter", limits_of(payload)
     if kind in ("custom-title", "ai-title"):
         title = row.get("customTitle") or row.get("aiTitle") or row.get("title")
         if isinstance(title, str) and title.strip().startswith("scratch-measure-"):
@@ -382,7 +382,7 @@ class Ledger:
         # A sentinel makes a missing reset comparable under SQLite's UNIQUE semantics.
         self.conn.executemany("INSERT OR IGNORE INTO meters VALUES (?, ?, ?, ?, ?, ?)",
                               ((*point[:5], point[5] if point[5] is not None else -1)
-                               for point in _meter_rows(provider, ts, limits)))
+                               for point in meter_rows(provider, ts, limits)))
 
     def _upgrade_claude_meters(self, profiles, launches):
         # Pre-upgrade status samples carry no SID. The original snapshots
@@ -458,7 +458,7 @@ class Ledger:
                 ts = timestamp(snap.get("ts"))
                 account = claude_profiles.snapshot_account(path.stem, dict(snap, ts=ts), launches, self.sess_dir)
                 provider = claude_profiles.provider(account)
-                self._record_meters(provider, ts, _limits(snap))
+                self._record_meters(provider, ts, limits_of(snap))
             self.conn.commit()
         except BaseException:
             self.conn.rollback()
@@ -525,7 +525,7 @@ class Ledger:
                     local_turn = True
             if not is_claude and (kind == "rate_limit_event" or payload.get("type") in
                                   ("token_count", "rate_limit_event")):
-                self._record_meters(provider, ts, _limits(payload or row))
+                self._record_meters(provider, ts, limits_of(payload or row))
             event = (_claude_event if is_claude else _codex_event)(row, pos, ts)
             if event:
                 category, detail = event

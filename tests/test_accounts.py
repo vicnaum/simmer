@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch, Mock
 
@@ -83,14 +84,14 @@ class SecondAccountTest(unittest.TestCase):
             self.assertEqual(kept["env"], {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
             actions.sync_settings()
         # A folder without settings of its own follows the first account's.
-        accounts.choose(str(self.root / "fresh"))
+        accounts.choose(str(self.root / "fresh"), "c")
         self.assertEqual(json.loads((self.root / "fresh" / "settings.json").read_text())["permissions"],
                          {"allow": ["Bash(*)"]})
 
     def days(self, home):
         return share_claude_work.kept_days(json.loads((home / "settings.json").read_text()))
 
-    def linked_with(self, b):
+    def linked_with(self, b, letter="b"):
         """Set b up, and return how long it kept conversations at the moment of each link."""
         seen, link = [], Path.symlink_to
 
@@ -99,7 +100,7 @@ class SecondAccountTest(unittest.TestCase):
                 seen.append(self.days(b))
             return link(path, target, **options)
         with patch.object(Path, "symlink_to", watched):
-            accounts.choose(str(b))
+            accounts.choose(str(b), letter)
         self.assertGreaterEqual(len(seen), len(share_claude_work.DIRECTORIES) + 1)
         return seen
 
@@ -109,32 +110,30 @@ class SecondAccountTest(unittest.TestCase):
         conversations after 30 days."""
         (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 100500, "model": "opus"}))
         login = {"oauthAccount": {"accountUuid": "u"}, "remoteControlAtStartup": False}
-        for name, settings in (("new", None), ("made-by-claude", {"remoteControlAtStartup": False}),
-                               ("own", {"model": "haiku"}), ("own-short", {"model": "haiku", "cleanupPeriodDays": 7})):
+        for letter, name, settings in (("b", "new", None), ("c", "made-by-claude", {"remoteControlAtStartup": False}),
+                               ("d", "own", {"model": "haiku"}), ("e", "own-short", {"model": "haiku", "cleanupPeriodDays": 7})):
             with self.subTest(name):
                 b = self.root / name
                 if settings is not None:
                     (b / "sessions").mkdir(parents=True)
                     (b / "settings.json").write_text(json.dumps(settings))
                     (b / ".claude.json").write_text(json.dumps(login))
-                self.assertEqual(set(self.linked_with(b)), {100500})
+                self.assertEqual(set(self.linked_with(b, letter)), {100500})
                 kept = json.loads((b / "settings.json").read_text())
                 self.assertEqual(kept["cleanupPeriodDays"], 100500)
                 self.assertEqual(kept["model"], "haiku" if name.startswith("own") else "opus")
                 if settings is not None:
                     self.assertEqual(json.loads((b / ".claude.json").read_text()), login)
-                accounts.choose("")
 
     def test_without_a_setting_of_the_first_account_claudes_30_days_count(self):
         b = self.root / "own"
         b.mkdir()
         (b / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 7}))
         self.assertEqual(set(self.linked_with(b)), {30})
-        accounts.choose("")
         longer = self.root / "longer"
         longer.mkdir()
         (longer / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 365}))
-        self.assertEqual(set(self.linked_with(longer)), {365})
+        self.assertEqual(set(self.linked_with(longer, "c")), {365})
 
     def test_unreadable_settings_leave_the_folder_unlinked(self):
         for broken in (self.a, self.root / "work"):
@@ -193,17 +192,25 @@ class SecondAccountTest(unittest.TestCase):
         accounts.status(retry=True)
         self.assertIs(json.loads((b / ".claude.json").read_text())["remoteControlAtStartup"], False)
 
-    def test_a_new_folder_forgets_the_old_plan_value(self):
-        accounts.choose(str(self.root / "work"))
+    def test_a_letter_stays_with_its_folder(self):
+        """The owner records name only the letter: given to another folder, its old sessions got the wrong login."""
+        work, other = self.root / "work", self.root / "other"
+        accounts.choose(str(work))
         value = self.state / "plan-value-b.json"
         value.write_text('{"ratio": 40, "week": 23, "resets": 1, "ledger_version": 2}')
-        accounts.choose(str(self.root / "work"))
+        accounts.choose(str(work))
         self.assertTrue(value.exists())
-        accounts.choose(str(self.root / "other"))
-        self.assertFalse(value.exists())
-        value.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "as another one"):
+            accounts.choose(str(other))
+        self.assertEqual((self.saved(), other.exists()), (str(work), False))
         accounts.choose("")
         self.assertFalse(value.exists())
+        with self.assertRaisesRegex(ValueError, "as another one"):
+            accounts.choose(str(other))
+        self.assertEqual([accounts.proposal(), accounts.proposal(str(other)), accounts.proposal(str(work))], ["c", "c", "b"])
+        accounts.choose(str(work), accounts.proposal(str(work)))
+        self.assertEqual(self.saved(), str(work))
+        self.assertNotIn("claude_profiles_former", json.loads((self.state / "settings.json").read_text()))
 
     def test_several_accounts_side_by_side(self):
         """B, C and D each get their own files, letters and settings; one that goes doesn't touch the others."""
@@ -296,6 +303,102 @@ class SecondAccountTest(unittest.TestCase):
         self.assertEqual([(memory / n).read_text() for n in ("tea.md", "tea-claude-c.md", "cake.md")],
                          ["green", "black", "cake"])
         self.assertEqual((c / "pre-link-backup/projects/p/memory/tea.md").read_text(), "black")
+
+    def answer(self, **login):
+        """What `claude auth status` prints from now on."""
+        actions.subprocess.run.return_value = Mock(returncode=0, stdout=json.dumps(
+            {"loggedIn": True, "authMethod": "claude.ai", "planTier": "max_5x", "email": "b@example.invalid", **login}))
+
+    def log_in(self, home, uuid):
+        path = home / ".claude.json"
+        config = json.loads(path.read_text()) if path.exists() else {}
+        path.write_text(json.dumps({**config, "oauthAccount": {"accountUuid": uuid, "organizationUuid": "org"}}))
+
+    def test_the_settings_page_shows_every_account(self):
+        self.log_in(self.a, "one")
+        accounts.choose(str(self.root / "work"))
+        page = accounts.overview()
+        self.assertEqual([(c["account"], c["logged_in"]) for c in page["accounts"]], [("a", False), ("b", False)])
+        self.assertEqual(page["next"], {"account": "c", "folder": "~/.claude-c"})
+        self.log_in(self.root / "work", "two")
+        self.answer(loginExpiresAt="2020-01-01T00:00:00.000Z")
+        first, second = accounts.overview()["accounts"]
+        self.assertEqual((second["email"], second["plan"], second["price"], second["expired"], second["problem"]),
+                         ("b@example.invalid", {"name": "Max", "price": 100}, None, True, None))
+        self.assertIsNone(first["same_as"])
+
+    def test_the_same_login_twice_is_said_and_not_used(self):
+        b, c = self.root / "b", self.root / "c"
+        accounts.choose(str(b))
+        accounts.choose(str(c), "c")
+        for home, uuid in ((self.a, "one"), (b, "two"), (c, "two")):
+            self.log_in(home, uuid)
+        self.answer()
+        cards = {card["account"]: card for card in accounts.overview()["accounts"]}
+        self.assertEqual([cards[k]["same_as"] for k in "abc"], [None, None, "b"])
+        self.assertIn("same login as Claude B", cards["c"]["problem"])
+        self.assertIsNone(cards["b"]["problem"])
+        with self.assertRaisesRegex(ValueError, "same login as Claude B"):
+            actions.new_session(str(self.root), account="c")
+
+    def test_login_opens_the_terminal_with_the_accounts_own_folder(self):
+        import server
+        b = self.root / "my work"
+        accounts.choose(str(b))
+        with patch.object(server, "open_terminal") as terminal, patch.object(server.shutil, "which", return_value="/bin/claude"), \
+                patch.dict(os.environ, {"ANTHROPIC_API_KEY": "secret", "CLAUDE_CONFIG_DIR": "/elsewhere"}):
+            server.api_accounts({"action": "login", "account": "b"})
+            command = terminal.call_args.args[0]
+            server.api_accounts({"action": "login", "account": "a"})
+        self.assertIn(f"'CLAUDE_CONFIG_DIR={b}' /bin/claude auth login", command)
+        self.assertIn("-u ANTHROPIC_API_KEY", command)
+        self.assertNotIn("secret", command)
+        self.assertNotIn("ANTHROPIC", terminal.call_args.args[0])       # the first account keeps its own way in
+        for account in ("c", None, "a b"):
+            with self.assertRaises(ValueError):
+                server.api_accounts({"action": "login", "account": account})
+
+    def test_another_login_starts_its_plan_value_over_but_the_same_one_does_not(self):
+        import server
+        b = self.root / "work"
+        accounts.choose(str(b))
+        self.log_in(b, "two")
+        self.answer()
+        value = Mock()
+        with patch.object(server, "open_terminal"), patch.object(server.shutil, "which", return_value="/bin/claude"), \
+                patch.object(server, "plan_value_of", return_value=value):
+            server.api_accounts({"action": "login", "account": "b"})
+            for _ in range(2):              # the page asks while the login is still running
+                server.api_accounts({"action": "status", "account": "b"})
+            value.forget.assert_not_called()
+            self.log_in(b, "three")
+            for _ in range(2):
+                server.api_accounts({"action": "status", "account": "b"})
+            value.forget.assert_called_once_with()
+
+    def test_usage_without_a_session(self):
+        import server
+        b = self.root / "work"
+        accounts.choose(str(b))
+        self.log_in(b, "two")
+        events = [{"type": "system"}, *({"type": "rate_limit_event", "rate_limit_info": {
+            "rateLimitType": kind, "utilization": used, "resetsAt": time.time() + 3600}}
+            for kind, used in (("five_hour", 0.25), ("seven_day", 0.5)))]
+
+        def claude(command, **options):
+            if command[1] == "auth":
+                return Mock(returncode=0, stdout='{"loggedIn": true}')
+            self.assertEqual(options["env"]["CLAUDE_CONFIG_DIR"], str(b))
+            return Mock(returncode=0, stdout="\n".join(map(json.dumps, events)))
+        with patch.object(actions.subprocess, "run", side_effect=claude), \
+                patch.object(server, "STATUS_DIR", str(self.state / "status")):
+            accounts.read_usage(claude_profiles.get("b"))
+            usage = server.claude_usage(server.status_snapshots(refresh=True), time.time(), "b")
+            self.assertEqual((usage["five_hour"], usage["week"]), (25, 50))
+            self.assertIsNone(server.claude_usage(server.status_snapshots(), time.time(), "a"))
+            events[1:] = []
+            with self.assertRaisesRegex(ValueError, "no usage"):
+                accounts.read_usage(claude_profiles.get("b"))
 
     def test_remove_keeps_the_folder(self):
         b = self.root / "work"

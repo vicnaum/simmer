@@ -39,6 +39,33 @@ class DefaultsTest(unittest.TestCase):
         self.assertEqual(defaults.load(self.path)["new_session_permission"], "default")
 
 
+class PlanPriceTest(unittest.TestCase):
+    def test_a_corrected_price_counts_at_once_and_can_be_taken_back(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(actions, "SESS", folder))
+        path = os.path.join(folder, "plan-value-c.json")
+        week = plan_value.week_price(LOGIN)
+        with open(path, "w") as f:
+            json.dump({"ratio": 40, "week": round(week, 2), "resets": time.time(), "ledger_version": plan_value.LEDGER_VERSION}, f)
+        value = plan_value.PlanValue(Mock(), login=lambda: LOGIN, path=path, account="c")
+        reported = plan_value.reported(LOGIN)[1]
+        plan_value.choose_price("c", reported / 2)
+        value.reprice()
+        self.assertAlmostEqual(value.value["ratio"], 80, delta=0.1)
+        self.assertAlmostEqual(value.value["week"], week / 2, delta=0.01)
+        value.refresh()             # the next regular look keeps it
+        self.assertAlmostEqual(value.value["ratio"], 80, delta=0.1)
+        self.assertIsNone(plan_value.chosen_price("a"))
+        plan_value.choose_price("c", None)
+        value.reprice()
+        self.assertAlmostEqual(value.value["ratio"], 40, delta=0.1)
+        for wrong in (0, -5, "100", True, 10 ** 6):
+            with self.assertRaises(ValueError):
+                plan_value.choose_price("c", wrong)
+        value.forget()
+        self.assertIsNone(plan_value.PlanValue(Mock(), path=path, account="c").value)
+
+
 class PlanValueTest(unittest.TestCase):
     period = {"used_pct": 100, "amount": 3174.5, "resets": 5}
 

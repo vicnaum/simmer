@@ -17,27 +17,139 @@ already has its own keeps them; Simmer only turns Remote Control, push notificat
 
 Claude deletes conversations older than cleanupPeriodDays when it starts, also through a link. So a folder is linked
 only after its settings.json keeps them at least as long as the first account's."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
+import string
+import subprocess
 import sys
+import tempfile
+import time
 import unicodedata
 
 import actions
 import claude_profiles
+import plan_value
 import share_claude_work
+import usage_ledger
 
 
 def _settings_path():
     return claude_profiles.state_home() / "settings.json"
 
 
-def _folder(account):
+def _settings():
     try:
-        value = json.loads(_settings_path().read_text()).get(claude_profiles.setting(account))
-    except (OSError, ValueError, AttributeError):
-        return None
+        settings = json.loads(_settings_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
+def _folder(account):
+    value = _settings().get(claude_profiles.setting(account))
     return value if isinstance(value, str) and value else None
+
+
+def _former():
+    """letter -> folder of the accounts taken out of Simmer. A letter stays with its folder: the owner records of its
+    sessions name only the letter, and would point to the wrong login."""
+    former = _settings().get("claude_profiles_former")
+    return former if isinstance(former, dict) else {}
+
+
+def proposal(folder=None):
+    """The letter and folder for one more account. A folder that was one before gets its letter back."""
+    former = _former()
+    if folder:
+        home = str(Path(unicodedata.normalize("NFC", os.path.expanduser(folder))).resolve())
+        if known := next((letter for letter, path in former.items() if path == home), None):
+            return known
+    letter = next((c for c in string.ascii_lowercase[1:] if not _folder(c) and c not in former), None)
+    if not letter:
+        raise ValueError("No letter is left for one more account.")
+    return letter
+
+
+def card(profile):
+    """What the settings page shows of one account. Asks Claude about the login, so this takes a moment."""
+    account = profile.id
+    status = actions.login_status(profile)
+    plan, price = plan_value.reported(status), plan_value.chosen_price(account)
+    expires = usage_ledger.timestamp(status.get("loginExpiresAt"))
+    out = {"account": account, "home": str(profile.home), "logged_in": bool(status.get("loggedIn")),
+           "expired": bool(expires and expires < time.time()), "email": status.get("email"),
+           "plan": {"name": plan[0], "price": plan[1]} if plan else None, "price": price,
+           "same_as": claude_profiles.same_login(profile) if account != "a" else None,
+           "problem": actions.account_unavailable(profile, status) if account != "a" or not status else None,
+           # Changes with every login, so the page sees when one that was started is done.
+           "stamp": hashlib.sha256(repr((status.get("loggedIn"), status.get("loginExpiresAt"),
+                                         claude_profiles.identity(profile))).encode()).hexdigest()[:16]}
+    if account != "a":
+        out.update(shared=claude_profiles.shares(profile), own_settings=not claude_profiles.mirrors_settings(account))
+    return out
+
+
+def overview():
+    try:
+        profiles = claude_profiles.configured()
+    except ValueError as error:
+        return {"accounts": [], "error": str(error), "next": None}
+    with ThreadPoolExecutor(8) as pool:
+        cards = list(pool.map(card, profiles))
+    letter = proposal()
+    return {"accounts": cards, "next": {"account": letter, "folder": f"~/.claude-{letter}"}}
+
+
+def recheck(account):
+    """Check again: first what an open session of the account held up, turning Remote Control off."""
+    problem = status(account, retry=True).get("problem") if account != "a" else None
+    now = card(claude_profiles.get(account))
+    return {**now, "problem": problem or now["problem"]}
+
+
+def login_command(profile, claude):
+    """`claude auth login` for this account, for the user's terminal. Claude can ask for a code there, so Simmer
+    doesn't run it by itself: it never sees what is typed or printed."""
+    env = profile.env(launching=False)
+    names = ["CLAUDE_CONFIG_DIR", *(claude_profiles.AUTH_OVERRIDES if profile.id != "a" else ())]
+    return ["/usr/bin/env", *(arg for name in names if name not in env for arg in ("-u", name)),
+            *(f"{name}={env[name]}" for name in names if name in env), claude, "auth", "login"]
+
+
+def read_usage(profile):
+    """The account's present limits, from one very short question to the smallest model. Only when the user asks for
+    it or right after a login: it uses a little of the limit itself."""
+    if reason := actions.account_unavailable(profile):
+        raise ValueError(reason)
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            result = subprocess.run(["claude", "-p", "Answer only: ok", "--model", "claude-haiku-5-5",
+                                     "--no-session-persistence", "--setting-sources", "", "--output-format",
+                                     "stream-json", "--verbose"], cwd=folder, env=profile.env(), capture_output=True,
+                                    text=True, timeout=90, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError(f"Claude didn't answer: {type(error).__name__}") from error
+    now, windows = time.time(), {}
+    for line in result.stdout.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("type") == "rate_limit_event":
+            for _, window, _, _, used, resets in usage_ledger.meter_rows("claude", now, usage_ledger.limits_of(row)):
+                windows[{"5-hour": "five_hour", "weekly": "seven_day"}.get(window, window)] = {
+                    "used_percentage": used, "resets_at": resets}
+    if not windows:
+        raise ValueError("Claude's answer had no usage in it.")
+    name = f"usage-{profile.id}"
+    status_folder = claude_profiles.state_home() / "status"
+    status_folder.mkdir(parents=True, exist_ok=True)
+    actions.atomic_json(status_folder / f"{name}.json", {
+        "sid": name, "account": profile.id, "ts": now, "rate_limits": windows})
+    actions.DIALOGS.bump()
 
 
 def status(account="b", *, retry=False):
@@ -179,10 +291,14 @@ def choose(folder, account="b", *, follow=False):
     folder = folder.strip()
     path, setting = _settings_path(), claude_profiles.setting(account)
     previous = _folder(account)
+    before = previous or _former().get(account)
     if not folder:
         with actions.edit_json(str(path), {}) as settings:
             settings.pop(setting, None)
             settings.pop(setting + "_mirror", None)
+            if previous:
+                settings["claude_profiles_former"] = {**(settings.get("claude_profiles_former") or {}), account: previous}
+        plan_value.choose_price(account, None)
         _forget_plan_value(account)
         actions.write_hooks_settings()
         actions.DIALOGS.bump()
@@ -198,6 +314,9 @@ def choose(folder, account="b", *, follow=False):
         if home == other or other in home.parents or home in other.parents:
             raise ValueError(f"{name} needs its own folder, apart from "
                              + ("Claude's usual one." if other == a else f"{other}, which another account uses."))
+    if before and before != str(home):
+        raise ValueError(f"{name} is the folder {before}. Its sessions would get the wrong account: add {home} as "
+                         "another one.")
     created = not home.exists()
     own_settings = not created and not follow and _own_settings(home, account)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -208,6 +327,9 @@ def choose(folder, account="b", *, follow=False):
         old_mirror = settings.get(setting + "_mirror")
         settings[setting] = str(home)
         settings[setting + "_mirror"] = not own_settings
+        former = {k: v for k, v in (settings.pop("claude_profiles_former", None) or {}).items() if k != account}
+        if former:
+            settings["claude_profiles_former"] = former
     try:
         _remote_control_off(claude_profiles.get(account), _shared_servers() if fresh else None)
         actions.sync_settings()
@@ -220,8 +342,6 @@ def choose(folder, account="b", *, follow=False):
                 settings.pop(setting, None)
                 settings.pop(setting + "_mirror", None)
         raise
-    if previous != str(home):
-        _forget_plan_value(account)
     actions.write_hooks_settings()
     actions.DIALOGS.bump()
     return status(account)

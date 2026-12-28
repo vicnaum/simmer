@@ -415,6 +415,22 @@ def for_session(sid, path=None):
 # the session counts). A background session of another login opens normally and asks "This session belongs to
 # another account" only at the first prompt, so no screen check can see it coming (measured on 2.1.356).
 
+def identity(profile):
+    """Whose login this account's folder holds, None without one. Read from Claude's config: no process, no secret."""
+    try:
+        login = json.loads(profile.config.read_text())["oauthAccount"]
+        return (login["accountUuid"], login.get("organizationUuid")) if login["accountUuid"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def same_login(profile):
+    """The letter of an earlier account that uses the same login. Two letters for one login would share its limits
+    and count its usage twice."""
+    own = identity(profile)
+    return next((p.id for p in configured() if p.id < profile.id and identity(p) == own), None) if own else None
+
+
 def login_owner(profile):
     """The owner Claude records for sessions of this profile's subscription login."""
     try:

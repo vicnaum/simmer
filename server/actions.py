@@ -1058,29 +1058,37 @@ def new_session_folder(cwd, create_folder, *, account="a"):
         raise ValueError(f"Created folder {cwd}. Couldn't start the session: {e}") from e
 
 
-def account_unavailable(profile):
-    """Report only readiness. Never forward the CLI's identity details to the browser."""
+def login_status(profile):
+    """What Claude says about this account's login. {} when that can't be found out."""
+    try:
+        result = subprocess.run(["claude", "auth", "status"], cwd=profile.home, env=profile.env(launching=False),
+                                capture_output=True, text=True, timeout=10)
+        status = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    known = isinstance(status, dict) and (status.get("loggedIn") is False
+                                          or status.get("loggedIn") is True and result.returncode == 0)
+    return status if known else {}
+
+
+def account_unavailable(profile, status=None):
+    """Why no session can start on this account, None when it can. status: a login_status just read."""
     if profile is None:
         return "Not configured in Simmer's settings."
     label = profile.id.upper()
     if not profile.config.is_file():
         return f"Not logged in. Sign in to Claude {label}."
     try:
-        env = profile.env()
+        profile.env()
     except ValueError as error:
         return str(error)
-    try:
-        result = subprocess.run(["claude", "auth", "status"], cwd=profile.home, env=env,
-                                capture_output=True, text=True, timeout=10)
-        status = json.loads(result.stdout)
-        if isinstance(status, dict):
-            if status.get("loggedIn") is False:
-                return f"Not logged in. Sign in to Claude {label}."
-            if status.get("loggedIn") is True and result.returncode == 0:
-                return None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    return f"Could not check the Claude {label} login."
+    if other := claude_profiles.same_login(profile):
+        return (f"Claude {label} has the same login as Claude {other.upper()}. Log in to Claude {label} with "
+                "another account.")
+    status = login_status(profile) if status is None else status
+    if not status:
+        return f"Could not check the Claude {label} login."
+    return None if status["loggedIn"] else f"Not logged in. Sign in to Claude {label}."
 
 
 def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, create_folder=False, account="a"):

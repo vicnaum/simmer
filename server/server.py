@@ -535,16 +535,44 @@ def plan_value_of(account):
         return PLAN_VALUES[account]
 
 
-def api_second_account(body):
-    """Settings: {"check": true} looks again (and retries what an open session held up); {"folder": ...} chooses."""
-    if body.get("check"):
-        return accounts.status(retry=True)
-    before = claude_profiles.configured()[1:]
-    result = accounts.choose(body.get("folder"))
-    if claude_profiles.configured()[1:] != before:
-        with (value := plan_value_of("b")).lock:        # the old login's measured value doesn't apply to the new one
-            value.value, value.next = None, 0
-    return result
+_logins = {}         # account -> its login when the user started a new one
+
+
+def api_accounts(body):
+    """The settings page's Claude accounts. Every action answers with the account's card, or all of them."""
+    action, account = body.get("action"), body.get("account")
+    if action == "add":
+        folder = body.get("folder")
+        accounts.choose(folder, accounts.proposal(folder if isinstance(folder, str) else None))
+        return accounts.overview()
+    profile = claude_profiles.get(account)
+    if action == "remove":
+        accounts.choose("", account)
+        plan_value_of(account).forget()
+        return accounts.overview()
+    if action == "login":
+        executable = shutil.which("claude")
+        if not executable:
+            raise ValueError("Simmer could not find claude on its PATH.")
+        _logins[account] = claude_profiles.identity(profile)
+        command = shlex.join(accounts.login_command(profile, os.path.abspath(executable)))
+        open_terminal("cd && " + command + " && echo 'You can close this window.'")
+        return {"ok": True}
+    if action == "plan":
+        price = body.get("price")
+        plan_value.choose_price(account, price)
+        plan_value_of(account).reprice()
+    elif action == "usage":
+        accounts.read_usage(profile)
+    elif action == "check":
+        return accounts.recheck(account)
+    elif action != "status":
+        raise ValueError("Unknown account action.")
+    card = accounts.card(profile)
+    now = claude_profiles.identity(profile)
+    if now and account in _logins and now != _logins[account] and _logins.pop(account):
+        plan_value_of(account).forget()         # another login: what was measured was the old one's
+    return card
 
 
 def plan_values():
@@ -4807,6 +4835,11 @@ def open_session_terminal(sid, days):
         removals = [arg for key in variables if key not in env for arg in ("-u", key)]
         command = f"cd -- {shlex.quote(cwd)} && " + shlex.join(
             ["/usr/bin/env", *removals, *assignments, os.path.abspath(executable), verb, target])
+    return open_terminal(command)
+
+
+def open_terminal(command):
+    """Run this command in a new window of the user's terminal: iTerm when they have it."""
     iterm = os.path.exists("/Applications/iTerm.app")
     app, script = ("iTerm", ITERM_OPEN) if iterm else ("Terminal", TERMINAL_OPEN)
     try:
@@ -7044,8 +7077,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, distill_status(sid, quote=q.get("quote") == "1"))
             if u.path == "/api/setup":
                 return self.send(200, first_start.status())
-            if u.path == "/api/second-account":
-                return self.send(200, accounts.status())
+            if u.path == "/api/accounts":
+                return self.send(200, accounts.overview())
             if u.path == "/api/screen-question":
                 return self.send(200, api_screen_question(sid))
             if u.path == "/api/send-progress":
@@ -7201,8 +7234,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_new(body))
             if u.path == "/api/setup":
                 return self.send(200, first_start.save(body))
-            if u.path == "/api/second-account":
-                return self.send(200, api_second_account(body))
+            if u.path == "/api/accounts":
+                return self.send(200, api_accounts(body))
             if u.path == "/api/keepalive":
                 return self.send(200, api_keepalive(body))
             if u.path == "/api/draft-uploads":

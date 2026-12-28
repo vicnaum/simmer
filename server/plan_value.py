@@ -13,18 +13,52 @@ import actions
 import claude_profiles
 
 PATH = os.path.join(actions.SESS, "plan-value.json")
-MONTHLY = {"pro": 20, "max_5x": 100, "max_20x": 200}   # US dollars, by planTier (or subscriptionType for Pro)
+# By planTier (or subscriptionType for Pro): the name and US dollars a month.
+PLANS = {"pro": ("Pro", 20), "max_5x": ("Max", 100), "max_20x": ("Ultra", 200)}
 LEDGER_VERSION = 2       # Receipt-corrected usage. Discard older saved ratios.
 MIN_USED = 20           # below this, whole-percent meter steps make the ratio too rough
 LOGIN_TTL = 86400
 RETRY = 300             # after a failure, e.g. while the first usage scan still holds the ledger
 
 
-def week_price(auth):
+def reported(auth):
+    """The plan Claude reports for this login: (name, dollars a month), None for one without a known price."""
     if not isinstance(auth, dict) or not auth.get("loggedIn") or auth.get("authMethod") != "claude.ai":
         return None
-    price = MONTHLY.get(auth.get("planTier") or auth.get("subscriptionType"))
-    return price * 12 * 7 / 365.25 if price else None
+    return PLANS.get(auth.get("planTier") or auth.get("subscriptionType"))
+
+
+def _settings():
+    return os.path.join(actions.SESS, "settings.json")
+
+
+def chosen_price(account):
+    """Dollars a month the user entered for this account, None to go by what Claude reports."""
+    try:
+        with open(_settings()) as f:
+            price = json.load(f)["claude_plans"][account]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return price if type(price) in (int, float) and price > 0 else None
+
+
+def choose_price(account, price):
+    if price is not None and (type(price) not in (int, float) or not 1 <= price <= 10000):
+        raise ValueError("Enter a monthly price between $1 and $10,000.")
+    with actions.edit_json(_settings(), {}) as settings:
+        prices = {k: v for k, v in (settings.get("claude_plans") or {}).items() if k != account}
+        if price is not None:
+            prices[account] = price
+        settings.pop("claude_plans", None)
+        if prices:
+            settings["claude_plans"] = prices
+
+
+def week_price(auth, monthly=None):
+    if monthly is None:
+        plan = reported(auth)
+        monthly = plan and plan[1]
+    return monthly * 12 * 7 / 365.25 if monthly else None
 
 
 WEEK_SECONDS = 7 * 86400
@@ -70,7 +104,7 @@ class PlanValue:
 
     def refresh(self):
         try:
-            week = week_price(self.login())
+            week = week_price(self.login(), chosen_price(self.account))
             # A plan without a price has no value. A finished week that can't be measured keeps the last one.
             # Measuring reads the whole ledger. Until another week is over there is nothing new to measure.
             known = self.value
@@ -87,6 +121,25 @@ class PlanValue:
             changed, self.value = value != self.value, value
             self.next = time.time() + (LOGIN_TTL / 4)
         if changed:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            actions.atomic_json(self.path, value or {})
-            actions.DIALOGS.bump()
+            self.save(value)
+
+    def save(self, value):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        actions.atomic_json(self.path, value or {})
+        actions.DIALOGS.bump()
+
+    def reprice(self):
+        """The user corrected the plan's price. What was measured stays: the same use, for another price."""
+        week = week_price(self.login(), chosen_price(self.account))
+        with self.lock:
+            if self.value:
+                self.value = {**self.value, "ratio": round(self.value["ratio"] * self.value["week"] / week, 2),
+                              "week": round(week, 2)} if week else None
+            self.next, value = 0, self.value
+        self.save(value)
+
+    def forget(self):
+        """What was measured belongs to the login it was measured for."""
+        with self.lock:
+            self.value, self.next = None, 0
+        self.save(None)
