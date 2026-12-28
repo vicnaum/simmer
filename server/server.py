@@ -18,7 +18,7 @@ import ctypes
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache, wraps
 import glob
 import hashlib
@@ -313,6 +313,16 @@ def codex_rows(days, kept, names, wait=False, *, paths=None, cache=None):
         inputs = (t, mark, settings, tid in terminals, names.get(tid))
         rows.append(cache.row(key, inputs, lambda _: codex_row(t, names, terminals, settings)))
     return rows
+
+
+def codex_card_sources(rows, paths):
+    for row in rows:
+        key = row["key"]
+        try:
+            if key in paths and os.path.isfile(codex_bridge.card_marker(key.removeprefix("codex:"))):
+                yield key, key, key, paths[key], None, 0
+        except ValueError:  # not a Codex UUID
+            continue
 
 
 def codex_row(t, names, terminals, settings):
@@ -1521,10 +1531,7 @@ def _collect(days, wait_codex, now, rev, cache):
     kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
     codex = codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths, cache=cache)
     rows.extend(codex)
-    for row in codex:
-        key = row["key"]
-        if path := agent_paths.get(key):
-            asked.append((key, key, key, path, None, 0))
+    asked.extend(codex_card_sources(codex, agent_paths))
     try:
         updates = asks.collect(asked)
         for i, row in enumerate(rows):
@@ -1816,16 +1823,29 @@ def resume_title(sid, path, rec=None):
 _stopping = {}
 
 
+def process_start(pid):
+    # Same UTC epoch as the skills session record. An inconclusive ps result
+    # cannot prove that the old writer exited.
+    try:
+        out = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                                      env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}, timeout=5)
+        return datetime.strptime(" ".join(out.split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc).timestamp()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def check_stopped(sid):
-    pid = _stopping.get(sid)
-    if pid is None:
+    if sid not in _stopping:
         return
+    pid, started = _stopping[sid]
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        _stopping.pop(sid, None)
-        return
-    raise ValueError("The previous process has not exited. Wait for it to finish.")
+    except (ProcessLookupError, PermissionError):
+        pass
+    else:
+        if process_start(pid) in (None, started):
+            raise ValueError("The previous process has not exited. Wait for it to finish.")
+    _stopping.pop(sid, None)
 
 
 def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False, convert=False):
@@ -4780,19 +4800,18 @@ def api_move(body):
     if existing:
         _, saved = actions.restart_state(profile, existing["id"], sid)
         actions.with_session_hooks(saved["respawnFlags"], profile)
-    _stopping[sid] = lr["pid"]
     msg = skills_api.require().stop_process(lr)  # checks the holder is still idle
+    _stopping[sid] = lr["pid"], lr["_proc_start"]
     _live_cache["at"] = 0
     try:
         # A registry entry can disappear before the terminal process exits.
         for _ in range(50):
             try:
                 os.kill(lr["pid"], 0)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
+                _stopping.pop(sid, None)
                 break
             time.sleep(0.1)
-        else:
-            raise ValueError("The terminal process has not exited. Wait for it to finish.")
         r = resume_claude(sid, path, f, cwd=lr.get("cwd"), same_session=True, convert=True)
     except actions.WorkspaceNotTrusted as e:
         raise actions.WorkspaceNotTrusted(e.cwd, f"Stopped the terminal process ({msg}). {e}", account=e.account, profile=e.profile) from e
@@ -6298,9 +6317,13 @@ def current_permission(sid, job, rec, flags):
     return driver.permission_mode(sid, job, rec["pid"])
 
 
-def stop_for_restart(profile, job, pid):
+def stop_for_restart(profile, job, pid, *, holder=None):
     actions.stop(job, profile=profile)
+    if holder:
+        _stopping[holder["sessionId"]] = pid, holder["_proc_start"]
     actions._wait_for_end(job, profile=profile)
+    if holder:
+        return check_stopped(holder["sessionId"])
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -6354,9 +6377,7 @@ def api_restart(body):
         latest = restart_holder(sid, profile, job)
         if not latest or restart_preview(sid, profile, job, flags, latest, repair)["ticket"] != preview["ticket"]:
             raise ValueError("The session changed. Reopen Restart with… to review it.")
-        _stopping[sid] = rec["pid"]
-        stop_for_restart(profile, job, rec["pid"])
-        _stopping.pop(sid, None)
+        stop_for_restart(profile, job, rec["pid"], holder=rec)
     try:
         if live_rec(sid) or session_profile(sid) != profile:
             raise ValueError("The session changed during restart. No permissions changed.")
@@ -6392,9 +6413,7 @@ def api_restart(body):
         # Never stop a different process to compensate for a failed verification.
         holder = restart_holder(sid, profile, job)
         if holder and expected == (holder["pid"], holder["_proc_start"]):
-            _stopping[sid] = holder["pid"]
-            stop_for_restart(profile, job, holder["pid"])
-            _stopping.pop(sid, None)
+            stop_for_restart(profile, job, holder["pid"], holder=holder)
         if not live_rec(sid):
             _, failed = actions.restart_state(profile, job, sid)
             # Claude can move --model to the end of the saved options on wake.

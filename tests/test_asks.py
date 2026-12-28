@@ -124,6 +124,18 @@ class StoreTest(unittest.TestCase):
         asks.collect([(key, lineage, name, str(self.root / f"{name}.jsonl"), rewound_from, own_since)])
         return {r["id"]: r for r in asks.rows().get(key, ())}
 
+    def test_only_marked_codex_rollouts_go_to_card_collection(self):
+        tid = "12345678-1111-4111-8111-111111111111"
+        key = "codex:" + tid
+        paths = {key: "managed.jsonl", "codex:" + tid[:-1] + "2": "other.jsonl", "codex:bad": "invalid.jsonl"}
+        rows = [{"key": k} for k in paths]
+        with patch.object(actions, "SESS", str(self.root)):
+            self.assertEqual(list(server.codex_card_sources(rows, paths)), [])
+            marker = Path(codex_bridge.card_marker(tid))
+            marker.parent.mkdir()
+            marker.touch()
+            self.assertEqual(list(server.codex_card_sources(rows, paths)), [(key, key, key, paths[key], None, 0)])
+
     def test_codex_rule_only_for_managed_resumes(self):
         from hooks.sess_hook import ASK_RULE
         tid = "12345678-1111-4111-8111-111111111111"

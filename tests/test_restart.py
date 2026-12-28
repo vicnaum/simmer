@@ -45,6 +45,7 @@ class RestartTests(unittest.TestCase):
         self.enterContext(patch.object(server, "live_rec", side_effect=lambda sid: self.rec))
         self.stop = self.enterContext(patch.object(actions, "stop", side_effect=self.stopped))
         self.wait = self.enterContext(patch.object(actions, "_wait_for_end"))
+        self.started = self.enterContext(patch.object(server, "process_start", return_value=1))
         self.kill = self.enterContext(patch.object(os, "kill", side_effect=ProcessLookupError))
         self.resume = self.enterContext(patch.object(actions, "resume", side_effect=self.wake))
         self.mode = self.enterContext(patch.object(driver, "permission_mode", return_value="plan"))
@@ -174,6 +175,32 @@ class RestartTests(unittest.TestCase):
             self.resume.side_effect = move
             self.assertEqual(server.api_move(self.body)["sid"], self.sid)
 
+    def test_reused_pid_does_not_block_recovery(self):
+        server._stopping[self.sid] = (42, 1)
+        self.kill.side_effect = None
+        self.started.return_value = 2
+        server.check_stopped(self.sid)
+        self.started.assert_called_once_with(42)
+        self.assertNotIn(self.sid, server._stopping)
+
+    def test_foreign_pid_does_not_block_recovery(self):
+        server._stopping[self.sid] = (42, 1)
+        self.kill.side_effect = PermissionError
+        server.check_stopped(self.sid)
+        self.assertNotIn(self.sid, server._stopping)
+
+    def test_refused_stop_does_not_register_an_exiting_process(self):
+        self.rec.update(kind="interactive")
+        with (patch.object(server, "transcript_of", return_value=str(self.file)),
+              patch.object(server, "session_profile", return_value=claude_profiles.get("b")),
+              patch.object(server, "scan", return_value={"pending": []}),
+              patch.object(server.skills_api, "require") as skills,
+              patch.object(actions, "jobs", return_value={})):
+            skills.return_value.stop_process.side_effect = RuntimeError("busy")
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                server.api_move(self.body)
+        self.assertNotIn(self.sid, server._stopping)
+
     def test_terminal_conversion_waits_for_exit_even_if_registry_disappears(self):
         self.rec.update(kind="interactive")
         self.kill.side_effect = None
@@ -278,7 +305,7 @@ class RestartTests(unittest.TestCase):
 
     def test_process_must_exit_before_edit(self):
         self.kill.side_effect = None
-        with self.assertRaisesRegex(ValueError, "still running"):
+        with self.assertRaisesRegex(ValueError, "has not exited"):
             server.api_restart(dict(self.body, ticket=server.api_restart(self.body)["ticket"], mode="auto"))
         self.assertEqual(json.loads(self.file.read_text()), self.saved)
         self.resume.assert_not_called()
