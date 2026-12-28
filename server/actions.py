@@ -924,6 +924,27 @@ def prepare_permission(sid, job, profile=None):
         atomic_json(path, {**saved, "respawnFlags": updated})
 
 
+@functools.lru_cache(maxsize=1024)
+def _job_hooks(home, job, pid):
+    saved = json.loads((Path(home) / "jobs" / job / "state.json").read_text())
+    flags = saved["respawnFlags"]
+    named = [b for a, b in zip(flags, flags[1:]) if a == "--settings"] + [
+        a.partition("=")[2] for a in flags if a.startswith("--settings=")]
+    ours = os.path.join(SESS, "hooks") + os.sep     # agent-chat writes the settings into the command itself for B and beyond
+    return any(ours in json.dumps(json.loads(x).get("hooks", {}).get("PermissionRequest")) if x.lstrip().startswith("{")
+               else os.path.dirname(x) == SESS and os.path.basename(x).startswith("hooks-settings") for x in named)
+
+
+def job_hooks(account, job, pid):
+    """Was this running job started with our hooks? Claude records its options, whoever started it. None: not known."""
+    if not job or not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
+        return None
+    try:
+        return _job_hooks(str(claude_profiles.get(account or "a").home), job, pid)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def _launch_flags(perm_mode, name, model, *, profile=None):
     import mod_bridge
 

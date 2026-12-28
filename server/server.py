@@ -1689,6 +1689,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     f = scan(paths[cur], rec["_proc_start"] if rec else 0, warnings)
     hold = holds.get(cur)
     warm_until = cache_warm_until(f, now, hold, cur, launched_by_sess) if len(recs) == 1 else None
+    hooks = actions.job_hooks(account, rec.get("jobId"), rec.get("pid")) if rec else None
     cwd = (rec or {}).get("cwd") or heads[cur]["cwd"] or sl.get("cwd") or (last_h or {}).get("project") or "?"
     kl = ka_lines.get(cur[:8])
     pin, prd = SKILLS.prices(f["model"]) if SKILLS else (0, 0)
@@ -1746,7 +1747,7 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
         account=account, account_history=launched_by_sess.get(cur, {}).get("account_history", []),
         job=(rec or {}).get("jobId") or job.get("id"),
         bg_state=job.get("state"), waiting_for=(rec or {}).get("waitingFor"),
-        perm=perm, sess_hooks=cur in launched_by_sess,
+        perm=perm, sess_hooks=hooks if hooks is not None else cur in launched_by_sess,
         box_saved=((outbox.box_saved() if boxes is None else boxes).get(cur) or [None])[-1],
         failed=failed and failed[0], failed_text=failed and failed[1], downgraded=downgraded,
     )
