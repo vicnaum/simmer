@@ -36,6 +36,8 @@ type Roots = {
   needs: Entry[]
   open: string[]
   recent: string[]
+  /** the projects under Recent projects, with their sub-projects */
+  recentPaths: string[]
   rest: string[]
   restCount: number
   allProjects: boolean
@@ -193,12 +195,16 @@ export function plan(data: LayoutInput, { prefs, query, expansion, order, select
   const open = view.open.map((p) => project(p))
   const recent = view.recent.filter((p) => !filter || found(p)).map((p) => project(p))
   const rest = (filter ? view.rest.filter(found) : prefs.allProjects ? view.rest : []).map((p) => project(p))
+  // Every project shown there, by where it is listed: a parent folder such as ~ can also contain the open ones above.
+  const listed = new Set([...recent, ...rest])
+  const paths = (p: Group): string[] => [p.project.cwd, ...p.children.flatMap(paths)]
+  const recentPaths = [...view.recent, ...view.rest].filter((p) => listed.has(p.project.cwd)).flatMap(paths)
   return {
     groups,
     badges,
     parents,
     homes,
-    roots: { needs, open, recent, rest, restCount: view.restCount, allProjects: prefs.allProjects, searching, filter },
+    roots: { needs, open, recent, rest, recentPaths, restCount: view.restCount, allProjects: prefs.allProjects, searching, filter },
   }
 }
 

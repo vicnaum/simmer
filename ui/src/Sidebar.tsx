@@ -384,13 +384,13 @@ const Group = memo(function Group({ id }: { id: string }) {
 const ProjectList = memo(function ProjectList() {
   const roots = useStore((s) => s.sidebar.roots)
   if (!roots) return <div className="small sidebar-empty">Scanning sessions…</div>
-  const { needs, open, recent, rest, restCount, allProjects, searching, filter } = roots
+  const { needs, open, recent, rest, recentPaths, restCount, allProjects, searching, filter } = roots
   return (
     <>
       {open.map(group)}
       {(recent.length > 0 || filter) && (
         <>
-          <RecentHead roots={[...recent, ...rest]} />
+          <RecentHead paths={recentPaths} />
           {recent.map(group)}
         </>
       )}
@@ -470,7 +470,7 @@ function SearchField() {
   )
 }
 /** The heading above the projects without open sessions: fold them to their names, or find one by name. */
-function RecentHead({ roots }: { roots: string[] }) {
+function RecentHead({ paths }: { paths: string[] }) {
   const filter = useStore((st) => st.projectFilter)
   return (
     <div className="recent-head">
@@ -489,16 +489,15 @@ function RecentHead({ roots }: { roots: string[] }) {
           useStore.setState({ projectFilter: '' })
         }}
       />
-      <FoldAll roots={roots} />
+      <FoldAll only={paths} />
     </div>
   )
 }
-/** Folds every project, or only those in the given ones, down to their names. */
-function FoldAll({ roots }: { roots?: string[] }) {
-  const within = (all: string[]) =>
-    roots ? all.filter((path) => roots.some((root) => path === root || path.startsWith(root.replace(/\/$/, '') + '/'))) : all
+/** Folds every project, or only the given ones, down to their names. */
+export function FoldAll({ only }: { only?: string[] }) {
+  const within = (all: string[]) => only || all
   const paths = useStore((st) => within(Object.keys(st.data?.projects || {})).join('\n'))
-  const what = roots ? 'these projects' : 'all projects'
+  const what = only ? 'these projects' : 'all projects'
   const allClosed = useStore((st) => {
     const all = within(Object.keys(st.data?.projects || {}))
     return all.length > 0 && all.every((path) => st.prefs.projectClosed[path])
