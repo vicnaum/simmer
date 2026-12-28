@@ -77,6 +77,15 @@ class ClaudeProfilesTest(unittest.TestCase):
             (state / "status" / f"b-{sid}.json").write_text("{}")
             self.assertEqual(claude_profiles.snapshot_account(sid, {"sid": sid}, {}, state), "b")
 
+    def test_an_older_simmer_never_sees_a_letter_it_does_not_know(self):
+        """It refuses to list any session when a record in claude-accounts names another account than a or b."""
+        first, more = self.state / "claude-accounts", self.state / "claude-accounts-more"
+        for account in "abcbdcaca":
+            claude_profiles.remember(self.sid, account)
+            self.assertEqual(claude_profiles.saved(self.sid), account)
+            self.assertEqual([(d.name, p.read_text()) for d in (first, more) if d.exists() for p in d.iterdir()],
+                             [(claude_profiles.owner_folder(account), account)])
+
     def test_a_shared_and_a_separate_account_beside_each_other(self):
         """B links the first account's projects, C keeps its own: each session goes to its account, never by a guess."""
         c = self.state.with_name("c")

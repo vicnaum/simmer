@@ -264,10 +264,21 @@ def shared(profiles):
 _saved = {}          # asked for every row of the list; each file is replaced as a whole when it changes
 
 
+def owner_folder(account):
+    """Where the owner records are: one file per session, holding the letter. A Simmer from before there could be more
+    than two accounts can't list any session when it finds another letter than a or b, so those are kept apart. A record
+    there counts before one in the first folder."""
+    return "claude-accounts" if account in ("a", "b") else "claude-accounts-more"
+
+
 def saved(sid, state=None):
     if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
         return None
-    path = os.path.join(state or state_home(), "claude-accounts", sid)
+    state = state or state_home()
+    return _saved_in(os.path.join(state, owner_folder("c"), sid)) or _saved_in(os.path.join(state, owner_folder("a"), sid))
+
+
+def _saved_in(path):
     mark = _signature(path)
     if mark is None:
         _saved.pop(path, None)
@@ -347,11 +358,13 @@ def remember(sid, account, *, commit=False):
         return
     if saved(sid) == account:
         return
-    root = state_home() / "claude-accounts"
+    root = state_home() / owner_folder(account)
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as out:
         out.write(account)
     os.replace(out.name, root / sid)
+    # One record per session. Until this is gone, the one in the second folder counts.
+    (state_home() / owner_folder("c" if account in ("a", "b") else "a") / sid).unlink(missing_ok=True)
 
 
 def inherit(source, child, path=None):

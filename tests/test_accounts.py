@@ -288,7 +288,7 @@ class SecondAccountTest(unittest.TestCase):
         share_claude_work.apply(self.a, c, self.state, (), "c")
         self.assertTrue(accounts.status("c")["shared"])
         self.assertTrue((self.a / "projects" / "p" / (sid + ".jsonl")).is_file())
-        self.assertEqual((self.state / "claude-accounts" / sid).read_text(), "c")
+        self.assertEqual((self.state / "claude-accounts-more" / sid).read_text(), "c")
         self.assertEqual(claude_profiles.for_session(sid).id, "c")
         self.assertIn(sid, (self.a / "history.jsonl").read_text())
         self.assertEqual((memory / "MEMORY.md").read_text(),

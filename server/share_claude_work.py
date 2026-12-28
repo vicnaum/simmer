@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import tempfile
 
+import claude_profiles
+
 DIRECTORIES = ("projects", "file-history", "paste-cache", "agents", "hooks", "plans",
                "tasks", "notes", "commands", "rules", "output-styles")
 HISTORY = "history.jsonl"
@@ -150,8 +152,7 @@ def preflight(a, b, state, steps, account="b"):
         relative = Path(name)
         if (len(relative.parts) == 3 and relative.parts[0] == "projects"
                 and relative.suffix == ".jsonl" and SID.fullmatch(dest.stem)):
-            owner = state / "claude-accounts" / dest.stem
-            if (owner.exists() and owner.read_text().strip() != account) or any((a / "projects").glob("*/" + dest.name)):
+            if claude_profiles.saved(dest.stem, state) not in (None, account) or any((a / "projects").glob("*/" + dest.name)):
                 conflicts.append(f"Session already in A: {dest.stem}")
             owners.add(dest.stem)
     if conflicts:
@@ -177,7 +178,7 @@ def apply(a, b, state, tests, account="b"):
     steps = plan(a, b, tests)
     owners = preflight(a, b, state, steps, account)
     (b / BACKUP).mkdir(mode=0o700, exist_ok=True)
-    directory = state / "claude-accounts"
+    directory = state / claude_profiles.owner_folder(account)
     directory.mkdir(exist_ok=True)
     for sid in owners:
         publish_owner(directory, sid, account)

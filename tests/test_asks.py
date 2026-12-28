@@ -489,13 +489,13 @@ class HookTest(unittest.TestCase):
             self.assertEqual(json.loads(Path(actions.SESS, "status", f"b-{sid}.json").read_text())["account"], "b")
             self.assertNotIn(server.HERE, Path(actions.SESS, "hooks", "sess_hook.py").read_text())
 
-    def test_both_accounts_get_the_hook(self):
+    def test_all_accounts_get_the_hook(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(actions, "SESS", temp), \
                 patch.object(actions, "HOOKS_SETTINGS", os.path.join(temp, "h.json")), \
-                patch.object(actions.claude_profiles, "configured", return_value=[1, 2]), \
-                patch.object(actions.claude_profiles, "get", return_value=SimpleNamespace(id="b")):
+                patch.object(actions.claude_profiles, "configured",
+                             return_value=[SimpleNamespace(id=letter) for letter in "abc"]):
             actions.write_hooks_settings()
-            for name in ("h.json", "hooks-settings-b.json"):
+            for name in ("h.json", "hooks-settings-b.json", "hooks-settings-c.json"):
                 self.assertIn("SessionStart", json.loads((Path(temp) / name).read_text())["hooks"])
 
 

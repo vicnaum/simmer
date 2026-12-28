@@ -394,7 +394,7 @@ class Ledger:
                  or any(object_of(entry).get("account_history") for entry in launches.values())
                  or self.conn.execute("SELECT 1 FROM meters WHERE provider LIKE 'claude-%' LIMIT 1").fetchone() is not None
                  or any(claude_profiles.saved(p.name, self.sess_dir) not in (None, "a")
-                        for p in (self.sess_dir / "claude-accounts").glob("*") if p.is_file()))
+                        for p in self.sess_dir.glob("claude-accounts*/*") if p.is_file()))
         self.conn.execute("""CREATE TABLE legacy_claude_meters AS SELECT * FROM meters
                              WHERE provider LIKE 'claude%' AND ?""", (mixed,))
         if mixed:
