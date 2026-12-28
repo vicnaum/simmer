@@ -278,8 +278,6 @@ def _remote_control_off(profile, servers=None):
     """A further account starts without Remote Control (claude_profiles refuses to launch it otherwise). Claude
     rewrites its config file while it runs, so only change it when no session of this account is open.
     Returns False when an open session held it up. servers: MCP servers to add if it doesn't have them."""
-    if _open_sessions(profile):
-        return False
     path = profile.config
     try:
         config = json.loads(path.read_text())
@@ -290,8 +288,11 @@ def _remote_control_off(profile, servers=None):
     wanted = {**config, "remoteControlAtStartup": False}
     if servers:
         wanted["mcpServers"] = {**servers, **(config.get("mcpServers") or {})}
-    if wanted != config:
-        actions.atomic_json(path, wanted, indent=2)
+    if wanted == config:
+        return True
+    if _open_sessions(profile):
+        return False
+    actions.atomic_json(path, wanted, indent=2)
     return True
 
 

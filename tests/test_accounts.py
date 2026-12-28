@@ -204,6 +204,9 @@ class SecondAccountTest(unittest.TestCase):
         (b / "sessions" / "2.json").unlink()
         accounts.status(retry=True)
         self.assertIs(json.loads((b / ".claude.json").read_text())["remoteControlAtStartup"], False)
+        # Off already: an open session holds nothing up.
+        (b / "sessions" / "2.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "y"}))
+        self.assertNotIn("Remote Control", accounts.status(retry=True)["problem"] or "")
 
     def test_a_letter_stays_with_its_folder(self):
         """The owner records name only the letter: given to another folder, its old sessions got the wrong login."""
