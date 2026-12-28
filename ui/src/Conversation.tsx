@@ -12,6 +12,7 @@ import { append, conversation, load, save, useStore } from './store'
 import { earlier, get } from './stream'
 import { resize } from './common'
 import { useScroll } from './scroll'
+import { Previous, type Before } from './Previous'
 import { Dock } from './Dock'
 import { Questions } from './Asks'
 import { Running, type Child } from './Activity'
@@ -51,11 +52,13 @@ function Edge({ side }: { side: 'left' | 'right' }) {
   )
 }
 function ChatFrame({
-  sid, box, quoteSid, footer, children,
+  sid, box, quoteSid, before, footer, children,
 }: {
   sid: string
   box: RefObject<HTMLDivElement | null>
   quoteSid?: string
+  /** set where the user's own messages are: offers the way to the previous one */
+  before?: Before
   footer?: ReactNode
   children: ReactNode
 }) {
@@ -110,6 +113,7 @@ function ChatFrame({
       </div>
       <Links sid={sid} />
       {quoteSid && <Quote sid={quoteSid} />}
+      {before && <Previous box={box} before={before} />}
       {footer}
       <div className="chat-width-edges">
         <Edge side="left" />
@@ -249,7 +253,10 @@ function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
           Jump to latest
         </button>
       </div>
-      <ChatFrame sid={hit.sid} box={box} quoteSid={s?.sid} footer={
+      <ChatFrame sid={hit.sid} box={box} quoteSid={s?.sid} before={{
+        more: !!view && view.start > 0, loading: !!loading, error: error?.page === 'before' ? error.message : undefined,
+        load: () => void loadPage('before'),
+      }} footer={
         <button className="new-messages" onClick={() => leaveSearchHistory(s)}
           data-tip="Return to the latest messages and follow new replies">↓ latest messages</button>}>
         {!view && !error && <div className="empty" role="status">Finding the message…</div>}
@@ -385,6 +392,9 @@ function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (
       sid={sid}
       box={box}
       quoteSid={!child ? s?.sid : undefined}
+      before={child || !c ? undefined : {
+        more: !!c.start, loading: !!c.earlier, error: c.earlierError, load: () => void earlier(key, params),
+      }}
       footer={
         <button
           className="new-messages"
