@@ -488,21 +488,21 @@ export function Conversation(props: Props) {
           )}
         </div>
         {!child && props.s && <Questions key={props.s.key} s={props.s} />}
-      </div>
-      {child && writable && <TellAgent key={'tell:' + child.id} sid={props.sid} agent={child.id} />}
-      {!child &&
-        (props.original ? (
-          <div className="dock">
-            <div className="sinfo">
-              <Menu short />
-              <strong>Original conversation</strong>
-              <span className="smeta">{props.sid.slice(0, 8)}</span>
-              {current && <a href={href(current)}>Back to current session</a>}
+        {child && writable && <TellAgent key={'tell:' + child.id} sid={props.sid} agent={child.id} />}
+        {!child &&
+          (props.original ? (
+            <div className="dock">
+              <div className="sinfo">
+                <Menu short />
+                <strong>Original conversation</strong>
+                <span className="smeta">{props.sid.slice(0, 8)}</span>
+                {current && <a href={href(current)}>Back to current session</a>}
+              </div>
             </div>
-          </div>
-        ) : (
-          <Dock s={props.s} />
-        ))}
+          ) : (
+            <Dock s={props.s} />
+          ))}
+      </div>
     </>
   )
 }
