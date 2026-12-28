@@ -112,9 +112,11 @@ def cancel(iid):
     return current
 
 
-def message(by, before, after, source):
+def message(by, before, after, source, ended=()):
+    lost = ("\n\nIt was full, so the slim did not wait any longer for its background work. Ended: " + "; ".join(ended)
+            + ". Check what is still needed and start it again.") if ended else ""
     return (f"[sess slim] You were slimmed by {by} ({before // 1000}k → ~{after // 1000}k). Tool output and thinking "
-            f"were cut; the dialogue stays, and the full original is session {source}. Continue where you were.")
+            f"were cut; the dialogue stays, and the full original is session {source}. Continue where you were." + lost)
 
 
 def reset_running():
