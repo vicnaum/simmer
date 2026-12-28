@@ -18,9 +18,9 @@ A free Mac app for Claude Code and Codex.</p>
 - **Every subagent within reach.** See what each one is doing, write to it, or stop just that one.
 - **Slim down long conversations.** Cut out old tool output, or plan with the agent what to keep, and go on in a smaller
   copy. The original stays untouched.
-- **Two Claude accounts, if you have them.** Add a second Claude login in Settings, pick the account for each new
-  session, see both plans' usage, and continue a session on the other account
-  ([how](docs/second-account.md)).
+- **Several Claude accounts, if you have them.** Add another Claude login in Settings, pick the account for each new
+  session, see every plan's usage, and continue a session on another account
+  ([how](docs/claude-accounts.md)).
 - **The hot pot keeps your cache warm.** 🍲 After an hour without a message, Claude Code has to read a long conversation
   again at full price. Switch on the pot, and small pings keep it warm until you're back.
 
@@ -131,7 +131,8 @@ The Settings page writes `~/.claude/sess/settings.json`. New users get the first
 | `keep_warm` | `chosen` (only sessions you keep warm), `auto` (also those that seem to wait for something) |
 | `start_codex` | `true`, `false`: start Codex's background process at login. In a checkout, `--install` again after a change |
 | `helpers` | `false`, `true`: agent-chat and the skills for sessions Simmer starts |
-| `claude_profile_b` | the folder of a second Claude account |
+| `claude_profile_b`, `claude_profile_c` … | the folders of further Claude accounts |
+| `claude_plans` | what an account costs a month in dollars, when it isn't what Claude reports: `{"b": 100}` |
 
 ## How it works
 
