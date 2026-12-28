@@ -3,7 +3,7 @@ import { useStore, load, resolve, save } from './store'
 import { cardKey, answerOf, current, given, prepare, prepared, questions, sendAnswers, setStatus, useAsks } from './questions'
 import type { Answer, Ask, AskText, Kind } from './questions'
 import { searchHref } from './search'
-import { Chev } from './common'
+import { Chev, When } from './common'
 import { md } from './text'
 import type { Row, Session } from './types'
 
@@ -18,11 +18,14 @@ const outcome = (ask: Ask) =>
         [ask.answer?.pick, ask.answer?.text].filter(Boolean).join('. ') || 'on its way'].filter(Boolean).join(': '))
     : { open: '', done: ask.kind === 'decision' || ask.kind === 'report' ? 'Seen' : 'Done', notneeded: 'Not needed', hidden: 'Hidden' }[ask.status]
 
-function Text({ ask }: { ask: AskText }) {
-  return <>
-    {ask.kind === 'report' && <span className="report-state">{ask.state}</span>}
-    <div className="ask-q md" dangerouslySetInnerHTML={{ __html: md(ask.question) }} />
-  </>
+function Text({ ask, ts }: { ask: AskText; ts?: string | number }) {
+  return (
+    <div className="ask-text">
+      {!!ts && <When ts={ts} className="ask-when" />}
+      {ask.kind === 'report' && <span className="report-state">{ask.state}</span>}
+      <div className="ask-q md" dangerouslySetInnerHTML={{ __html: md(ask.question) }} />
+    </div>
+  )
 }
 
 /** Options and the user's own words for an open question. What they pick and type is a draft until they send it. */
@@ -171,7 +174,7 @@ function useReportSeen(s: Session | undefined, ask: Ask | undefined) {
 }
 
 /** A question where the agent asked it. Older wordings and other sessions' questions are only shown. */
-function ChatCard({ part, pos, sid }: { part: AskText; pos: number; sid?: string }) {
+function ChatCard({ part, pos, sid, ts }: { part: AskText; pos: number; sid?: string; ts?: string | number }) {
   const s = useStore((st) => resolve(st.data, st.selected))
   const ask = useQuestions(s).find((a) => cardKey(a) === cardKey(part))
   const [expanded, expand] = useState(false)
@@ -188,7 +191,7 @@ function ChatCard({ part, pos, sid }: { part: AskText; pos: number; sid?: string
       )}
       {(part.kind !== 'decision' || expanded) && <>
         {waits && <Prepared />}
-        <Text ask={part} />
+        <Text ask={part} ts={ts} />
         {live ? (
           <Actions s={s} ask={ask} />
         ) : (
@@ -211,12 +214,12 @@ function ChatCard({ part, pos, sid }: { part: AskText; pos: number; sid?: string
   )
 }
 /** An answer with question blocks: its text as usual, the blocks as cards. */
-export function AskParts({ parts, pos, sid }: { parts: NonNullable<Row['parts']>; pos: number; sid?: string }) {
+export function AskParts({ parts, pos, sid, ts }: { parts: NonNullable<Row['parts']>; pos: number; sid?: string; ts?: string | number }) {
   return parts.map((part, i) =>
     typeof part === 'string' ? (
       <div key={i} dangerouslySetInnerHTML={{ __html: md(part) }} />
     ) : 'question' in part ? (
-      <ChatCard key={i} part={part} pos={pos} sid={sid} />
+      <ChatCard key={i} part={part} pos={pos} sid={sid} ts={ts} />
     ) : (
       <div key={i} className="small">✓ {part.kind === 'todo' ? 'task' : part.kind === 'decision' ? 'decision' : 'question'} settled</div>
     ),
@@ -358,7 +361,7 @@ export function Questions({ s }: { s: Session }) {
             {cards.map((ask) => (
               <div className={(kind === 'ask' ? 'ask' : 'ask ' + kind) + (isPrepared(ask) ? ' prepared' : '')} key={cardKey(ask)}>
                 {isPrepared(ask) && <Prepared />}
-                <Text ask={ask} />
+                <Text ask={ask} ts={ask.ts * 1000} />
                 <Actions s={s} ask={ask} jump={() => {
                   goTo(s, ask)
                   if (narrow) show(false)
@@ -369,7 +372,7 @@ export function Questions({ s }: { s: Session }) {
         ))}
         {untold.map((ask) => (
           <div className={`ask settled ${ask.kind || ''}`} key={cardKey(ask)}>
-            <Text ask={ask} />
+            <Text ask={ask} ts={ask.ts * 1000} />
             <div className="ask-outcome">Not needed. The agent doesn't know yet</div>
             {notes.has(cardKey(ask)) && <div className="ask-outcome">Your comment: {notes.get(cardKey(ask))}</div>}
             <div className="ask-actions">
@@ -390,7 +393,7 @@ export function Questions({ s }: { s: Session }) {
         {past &&
           settled.map((ask) => (
             <div className={`ask settled ${ask.kind || ''}`} key={cardKey(ask)}>
-              <Text ask={ask} />
+              <Text ask={ask} ts={ask.ts * 1000} />
               <div className="ask-outcome">{outcome(ask)}</div>
               <div className="ask-actions">
                 <button data-tip="Show the message where this was asked" onClick={() => goTo(s, ask)}>

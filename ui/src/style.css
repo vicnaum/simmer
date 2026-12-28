@@ -982,6 +982,10 @@ button.archgroup { border-top: 1px solid var(--line); }
 .ask.report { --ask: var(--report); --ask-bg: var(--report-bg); --ask-line: var(--report-line); --ask-ink: #fffaf0; --ask-mute: #ffe4ba; }
 .report-state { align-self: flex-start; font-size: 11px; line-height: 1.2; text-transform: uppercase; letter-spacing: .06em; font-weight: 650; color: var(--ask-mute); }
 .settled .report-state { color: var(--report); }
+.ask-text > .report-state { display: block; margin-bottom: 6px; }
+.ask-when { float: right; margin-left: 10px; font-size: 11px; line-height: 1.35; font-weight: 400; color: var(--ask-mute); white-space: nowrap; }
+.settled .ask-when { color: var(--mute); }
+.answer-when { display: block; margin: 6px 0 0; color: var(--mute); }
 .report .ask-outcome { color: inherit; }
 .quiet-dot { display: inline-block; flex: none; width: 7px; height: 7px; margin: 0 5px 1px; border-radius: 50%; background: var(--faint); }
 .ask.todo { --ask: var(--todo); --ask-bg: var(--todo-bg); --ask-line: var(--todo-line); --ask-ink: #f2fff7; --ask-mute: #c3ebd6; }

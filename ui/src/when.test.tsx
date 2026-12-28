@@ -1,0 +1,25 @@
+import { expect, test } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { shortTime } from './format'
+import { Messages } from './Messages'
+import type { Row } from './types'
+
+test('the date shows only when it is not today, the year only when it is another one', () => {
+  const today = new Date(2026, 11, 28, 16, 30)
+  expect(shortTime(new Date(2026, 11, 28, 9, 5).getTime(), today)).not.toMatch(/Dec|28/)
+  expect(shortTime(new Date(2026, 11, 27, 9, 5).getTime(), today)).toMatch(/27/)
+  expect(shortTime(new Date(2026, 11, 27, 9, 5).getTime(), today)).not.toMatch(/2026/)
+  expect(shortTime(new Date(2025, 11, 27, 9, 5).getTime(), today)).toMatch(/2025/)
+  expect(shortTime('')).toBe('')
+})
+test('final answers show their time, the newest text also how long ago', () => {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString()
+  const rows = [
+    { k: 'prompt', pos: 1, ts: at(60), text: 'Build it' }, { k: 'text', pos: 2, ts: at(59), text: 'Looking' },
+    { k: 'tool', pos: 3, ts: at(58), id: 't', name: 'Read' }, { k: 'text', pos: 4, ts: at(50), text: 'Built' },
+    { k: 'prompt', pos: 5, ts: at(20), text: 'Test it' }, { k: 'text', pos: 6, ts: at(12), text: 'Tested' },
+  ] as unknown as Row[]
+  const html = renderToStaticMarkup(<Messages rows={rows} inserts={[]} matched={new Map()} pending={false} blocked={false} query="" busy={false} />)
+  expect(html.match(/answer-when/g)).toHaveLength(2)
+  expect(html.match(/12m ago<\/time>/g)).toHaveLength(1)
+})

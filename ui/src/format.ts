@@ -133,7 +133,14 @@ const fmtTime = (ts: string | number) => {
   const d = new Date(ts)
   return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
-export { k, usd, apiNote, subPrices, mmss, lvl, dur, ago, apiCostLabel, apiCostLine, apiCostTip, branchCostTip, fmtTime }
+/** The time alone today, with the date before that and the year when it isn't this one. */
+const shortTime = (ts: string | number, today = new Date()) => {
+  if (!ts) return ''
+  const d = new Date(ts), sameYear = d.getFullYear() === today.getFullYear()
+  return d.toLocaleString([], { hour: '2-digit', minute: '2-digit',
+    ...(d.toDateString() === today.toDateString() ? {} : { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) }) })
+}
+export { shortTime, k, usd, apiNote, subPrices, mmss, lvl, dur, ago, apiCostLabel, apiCostLine, apiCostTip, branchCostTip, fmtTime }
 
 // Match server.py _pace before assigning a threshold color.
 export function weeklyPace(used: number, resets: number, time: number) {

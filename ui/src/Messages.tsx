@@ -10,6 +10,7 @@ import { useStore, resolve } from './store'
 import { md, renderPromptText, sentPaths } from './text'
 import { collapsePokes, finalAnswers } from './turns'
 import { fmtTime } from './format'
+import { When } from './common'
 import type { ImageRef, Row } from './types'
 
 function image(query: string, im: ImageRef, index: number) {
@@ -117,10 +118,11 @@ type Props = {
   id: string
   query: string
   final: boolean
+  newest?: boolean
   result?: Row
   highlight: boolean
 }
-const Message = memo(function Message({ controls, item, r, id, query, final, result, highlight }: Props) {
+const Message = memo(function Message({ controls, item, r, id, query, final, newest, result, highlight }: Props) {
   const [open, setOpen] = useState(false)
   const attr = { 'data-scroll-row': id, 'data-message-hit': highlight || undefined, tabIndex: highlight ? -1 : undefined }
   const disclosure = (cls: string) => ({
@@ -210,7 +212,7 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
           </div>
           <div className="label">
             {r.source === 'queued' ? 'queued · ' : ''}
-            {fmtTime(r.ts)}
+            <When ts={r.ts} className="" />
             {controls}
           </div>
         </div>
@@ -227,10 +229,11 @@ const Message = memo(function Message({ controls, item, r, id, query, final, res
             <CopyReply text={text} pos={r.pos} query={query} />
           </div>
           {r.parts && !changed ? (
-            <AskParts parts={r.parts} pos={r.pos} sid={editable(query)} />
+            <AskParts parts={r.parts} pos={r.pos} sid={editable(query)} ts={r.ts} />
           ) : (
             <div dangerouslySetInnerHTML={{ __html: md(text) }} />
           )}
+          {(final || newest) && <When ts={r.ts} since={newest} className="label answer-when" />}
         </div>
       )
       return editable(query) ? (
@@ -331,6 +334,7 @@ export const Messages = memo(function Messages({
   )
   const latest = rows.findLast((r) => r.k === 'prompt')
   const finals = finalAnswers(rows, busy)
+  const newest = display.findLast((r) => r.k === 'text') // not a hidden reply to a keepalive ping
   const highlighted = hit && display.find((r) => r.pos === hit.pos && r.k === (hit.who === 'user' ? 'prompt' : 'text'))
   const results = new Map(rows.filter((r) => r.k === 'result').map((r) => [r.id, r]))
   const seen = new Map<string, number>(),
@@ -408,6 +412,7 @@ export const Messages = memo(function Messages({
         }
         query={query}
         final={finals.has(r.pos)}
+        newest={r === newest}
         result={r.k === 'tool' ? results.get(r.id) : undefined}
       />
     )

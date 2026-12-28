@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { now, mmss, dur } from './format'
+import { ago, now, mmss, dur, shortTime } from './format'
 import { load, save, useStore } from './store'
 import type { Session } from './types'
 
@@ -10,6 +10,17 @@ export function useClock(period = 1000) {
     return () => clearInterval(id)
   }, [period])
   return now()
+}
+/** When something was said: today's time, else with the date. `since` adds how long ago that was. ts in milliseconds or ISO. */
+export function When({ ts, since, className = 'label' }: { ts: string | number; since?: boolean; className?: string }) {
+  useClock(30000)
+  if (!ts) return null
+  const past = ago(new Date(ts).getTime() / 1000) + ' ago'
+  return (
+    <time className={className} data-tip={new Date(ts).toLocaleString() + (since ? '' : ' · ' + past)}>
+      {shortTime(ts)}{since && ' · ' + past}
+    </time>
+  )
 }
 export function Countdown({ until, expire }: { until: number; expire?: () => void }) {
   const left = until - useClock()
