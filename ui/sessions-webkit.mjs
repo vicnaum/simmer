@@ -11,6 +11,7 @@ const server = await createServer({
       export { createElement as h } from 'react'
       export { createRoot } from 'react-dom/client'
       export { useStore } from './src/store'
+      export { Questions } from './src/Asks'
       export { SessionOffer } from './src/Composer'
       export { DockPanel, Modal } from './src/Panels'
       import './src/style.css'
@@ -21,7 +22,7 @@ const server = await createServer({
 await server.listen()
 const browser = await playwright[process.env.BROWSER || 'webkit'].launch()
 try {
-  for (const kind of ['interactive', 'bg', 'busy', 'waiting', 'dismiss']) {
+  for (const kind of ['interactive', 'bg', 'busy', 'waiting', 'dismiss', 'codex']) {
     const page = await browser.newPage()
     page.setDefaultTimeout(5000)
     const calls = [], errors = []
@@ -29,12 +30,26 @@ try {
     await page.route('**/api/**', route => {
       const { token, ...body } = route.request().postDataJSON()
       calls.push([route.request().url().split('/').pop(), body])
+      if (route.request().url().endsWith('/send')) return route.fulfill({ json: {
+        item: { id: body.client_id, text: body.text, state: 'handed', created: Date.now() / 1000 }, outbox_sid: body.sid,
+      } })
       return route.fulfill({ json: { ok: true, sid: 'demo', mode: 'plan', ticket: 't', current: 'plan', risks: ['Build docs'] } })
     })
-    await page.route('**/next/', route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }))
+    await page.route('**/next/', route => route.fulfill({ contentType: 'text/html', body: '<main id="main" style="width:100vw;height:100vh"></main>' }))
     await page.goto(server.resolvedUrls.local[0])
     await page.evaluate(async kind => {
-      const { h, createRoot, useStore, SessionOffer, DockPanel, Modal } = await import('/next/fixture.js')
+      const { h, createRoot, useStore, SessionOffer, DockPanel, Modal, Questions } = await import('/next/fixture.js')
+      if (kind === 'codex') {
+        const sid = 'codex:demo'
+        const s = { sid, key: sid, cli: 'codex', kind, running: true, status: 'idle', asks: [
+          { sid, id: 'release', question: 'Which build?', options: [{ label: 'Preview' }, { label: 'Stable' }],
+            status: 'open', pos: 1, ts: 1, at: 1 },
+        ] }
+        const data = { sessions: { [sid]: s }, dialogs: [] }
+        useStore.setState({ data, server: data, selected: sid })
+        createRoot(document.querySelector('main')).render(h(Questions, { s }))
+        return
+      }
       const s = { sid: 'demo', key: 'demo', kind, cli: 'claude', running: true, job: 'j', account: 'b',
         status: ['busy', 'waiting'].includes(kind) ? kind : 'idle' }
       useStore.setState({ data: { sessions: { demo: s }, dialogs: [] }, selected: 'demo' })
@@ -42,7 +57,14 @@ try {
         h(DockPanel, { s }), h(Modal)))
     }, kind)
     const button = name => page.getByRole('button', { name, exact: true })
-    if (kind === 'interactive') {
+    if (kind === 'codex') {
+      await page.getByText('Stable', { exact: true }).click()
+      await Promise.all([page.waitForResponse('**/api/send'), page.locator('footer button').click()])
+      const [name, body] = calls[0]
+      assert.equal(name, 'send')
+      assert.equal(body.sid, 'codex:demo')
+      assert.equal(body.asks.answers.release.pick, 'Stable')
+    } else if (kind === 'interactive') {
       await button('Continue it here').click()
       await Promise.all([page.waitForResponse('**/api/move'), button('Confirm move').click()])
       assert.deepEqual(calls, [['move', { sid: 'demo' }]])

@@ -59,18 +59,22 @@ function Reply({ s, ask, send }: { s: Session; ask: Ask; send?: () => void }) {
           if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing) return
           e.preventDefault()
           if (send) send()
-          else if (!(s.running && s.kind !== 'bg')) void sendAnswers(s)
+          else if (!readOnlyTerminal(s)) void sendAnswers(s)
         }}
       />
     </>
   )
 }
+function readOnlyTerminal(s: Session) {
+  return s.cli !== 'codex' && s.running && s.kind !== 'bg'
+}
+
 function Send({ s }: { s: Session }) {
   useAsks()
   useStore((st) => st.local)
   const busy = useStore((st) => st.busy['asks:' + s.key])
   const { ready, notneeded } = current(s)
-  const terminal = s.running && s.kind !== 'bg'
+  const terminal = readOnlyTerminal(s)
   return (
     <button
       className="primary ask-send"
@@ -97,7 +101,7 @@ function Actions({ s, ask, jump }: { s: Session; ask: Ask; jump?: () => void }) 
   const { text } = answer
   const [challenge, setChallenge] = useState(false)
   const busy = useStore((st) => st.busy['asks:' + s.key])
-  const terminal = s.running && s.kind !== 'bg'
+  const terminal = readOnlyTerminal(s)
   const go = jump && <button onClick={jump}>Go to</button>
   const comment = text?.trim() ? ', with comment' : ''
   const hide = <button data-tip="Take it off this list. Nothing is sent" onClick={() => setStatus(s, id, 'hidden')}>Hide</button>
