@@ -1001,6 +1001,7 @@ button.archgroup { border-top: 1px solid var(--line); }
 .card-heading button { color: inherit; background: transparent; padding: 2px 6px; font-size: 12px; }
 .questions-strip { flex: none; display: flex; gap: 16px; writing-mode: vertical-rl; padding: 12px 4px; border: 0; border-radius: 0; background: var(--side); color: var(--ask); font-size: 12px; font-weight: 600; }
 .questions-strip:hover:not(:disabled) { background: var(--panel); }
+.questions-strip .past { color: var(--mute); font-weight: 400; }
 /* Beside a narrow chat: over it, never squeezing it. */
 .chat-row > .questions.over { grid-area: 1 / 1; justify-self: end; z-index: 5; box-shadow: -8px 0 24px rgb(0 0 0 / 22%); }
 .questions-strip.over { position: absolute; right: 12px; top: 32px; z-index: 5; writing-mode: horizontal-tb; padding: 3px 10px; border-radius: 99px; }

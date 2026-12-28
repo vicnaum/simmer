@@ -191,6 +191,17 @@ try {
       await button('All seen').click()
       await panel.waitFor({ state: 'hidden' })
       assert.equal(sent.length, 2)
+      // Nothing is open any more: the settled ones stay within reach, the latest first.
+      await page.locator('.questions-strip').getByText(/Past cards \d/).waitFor()
+      if (process.env.CARDS_OUTPUT) await page.screenshot({ path: process.env.CARDS_OUTPUT + '/past-strip.png' })
+      await page.locator('.questions-strip').click()
+      await panel.locator('.ask.settled').first().waitFor()
+      assert.match(await panel.locator('.ask.settled').first().innerText(), /Exports use JSON/)
+      if (process.env.CARDS_OUTPUT) await page.screenshot({ path: process.env.CARDS_OUTPUT + '/past-open.png' })
+      await button('Fold').click()
+      await page.locator('.questions-strip').click()
+      await panel.locator('.ask.settled').first().getByText('Reopen').click()
+      await panel.locator('.card-heading', { hasText: 'Decisions 1' }).waitFor()
     }
     assert.deepEqual(errors, [])
     await page.close()

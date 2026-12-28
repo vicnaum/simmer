@@ -304,12 +304,13 @@ export function Questions({ s }: { s: Session }) {
   const list = useQuestions(s)
   const open = list.filter((a) => a.status === 'open')
   const untold = list.filter((a) => a.tell) // not needed, but the agent may still be waiting
-  const settled = list.filter((a) => a.status !== 'open' && !a.tell).sort((a, b) => a.at - b.at)
+  const settled = list.filter((a) => a.status !== 'open' && !a.tell).sort((a, b) => b.at - a.at)
   const drafts = useAsks((st) => st.drafts[s.key])
   const [narrow, setNarrow] = useState(() => (document.getElementById('main')?.clientWidth || 0) < NARROW)
   const [folds, setFolds] = useState(() => load<Record<string, string[]>>(FOLDS, {}))
   const [opened, setOpened] = useState(false) // by hand, on a phone
   const [past, setPast] = useState(false)
+  const [review, setReview] = useState(false) // the past cards, opened by hand while nothing is open
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < NARROW))
     observer.observe(document.getElementById('main')!)
@@ -322,10 +323,16 @@ export function Questions({ s }: { s: Session }) {
       if (ask.status === 'answered' || (ask.kind === 'decision' && ask.status === 'done')) prepare(s.key, cardKey(ask))
     }
   }, [s.asks, s.key, drafts])
-  if (!open.length && !untold.length) return null
+  // With nothing left to do only a thin strip stays: the way back to the cards of the past.
+  const nothing = !open.length && !untold.length
+  if (nothing && !settled.length) return null
   const openCards = open.map((a) => `${cardKey(a)}@${a.ts}`)
   const phone = (document.getElementById('main')?.clientWidth || 0) <= PHONE
   const show = (value: boolean) => {
+    if (nothing) {
+      setReview(value)
+      return setPast(value)
+    }
     const { [s.key]: _, ...others } = folds
     const next = Object.fromEntries([...Object.entries(others).slice(-99), ...(value ? [] : [[s.key, openCards]])])
     setFolds(next)
@@ -341,18 +348,18 @@ export function Questions({ s }: { s: Session }) {
     const name = { report: 'Reports', todo: 'To do', ask: 'Questions', decision: 'Decisions' }[kind]
     return { kind, cards, name }
   }).filter(({ cards }) => cards.length)
-  if (isFolded(folds[s.key], openCards, phone && !opened))
+  if (nothing ? !review : isFolded(folds[s.key], openCards, phone && !opened))
     return (
-      <button className={'questions-strip' + (narrow ? ' over' : '')} data-tip="Show cards" onClick={() => show(true)}>
+      <button className={'questions-strip' + (narrow ? ' over' : '')} data-tip={nothing ? 'Show the cards you settled or hid' : 'Show cards'} onClick={() => show(true)}>
         {groups.map(({ kind, name, cards }) => <span key={kind} style={{ color: `var(--${kind})` }}>{name} {cards.length}</span>)}
-        {!open.length && 'Not told yet'}
+        {nothing ? <span className="past">Past cards {settled.length}</span> : !open.length && 'Not told yet'}
       </button>
     )
   return (
     <section className={'questions' + (narrow ? ' over' : '')} aria-label="Cards" style={width ? ({ '--questions-width': width + 'px' } as CSSProperties) : undefined}>
       <div className="questions-edge" data-tip="Drag to resize. Double click to reset." {...edge} />
       <header>
-        <strong>{open.length ? 'Cards' : 'Not told yet'}</strong>
+        <strong>{nothing ? 'Past cards' : open.length ? 'Cards' : 'Not told yet'}</strong>
         <button data-tip="Fold to a thin strip" onClick={() => show(false)}>Fold</button>
       </header>
       <div className="questions-list">
