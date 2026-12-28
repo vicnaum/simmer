@@ -387,10 +387,10 @@ export function Modal() {
       onCancel={(e) => (busy ? e.preventDefault() : panel())}
     >
       {state.kind === 'continue-account' ? (
-        state.target !== s.sid || state.account !== (s.account || 'a') ? (
+        state.target !== s.sid || state.account !== (s.account || 'a') || !state.destination ? (
           <button disabled={busy} onClick={() => panel()}>{busy ? 'Continuing…' : 'Session changed. Close'}</button>
         ) : (
-          <Slim key={s.sid} s={s} destination={state.account === 'a' ? 'b' : 'a'} blocked={busy}
+          <Slim key={s.sid} s={s} destination={state.destination} blocked={busy}
             close={() => { if (useStore.getState().panel === state) panel() }} />
         )
       ) : state.kind === 'restart' ? (

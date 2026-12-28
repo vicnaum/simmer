@@ -48,6 +48,7 @@ import actions
 import asks
 import claude_profiles
 import checkout
+import accounts
 import claude_check
 import codex_bridge
 import defaults
@@ -61,7 +62,6 @@ import first_start
 import outbox
 import plan_value
 import search_index
-import second_account
 import skills_api
 import slim
 import agent_slim
@@ -143,7 +143,7 @@ def claude_usage(snaps, now, account):
     rl = best["rate_limits"]
     w = rl.get("seven_day") or {}
     h = rl.get("five_hour") or {}
-    if account == "b":
+    if account != "a":
         if w.get("resets_at") and w["resets_at"] <= now:
             w = {}
         if h.get("resets_at") and h["resets_at"] <= now:
@@ -163,8 +163,8 @@ def usage(snaps, now, wait=False):
         else:
             threading.Thread(target=refresh_codex_usage, args=(now,), daemon=True).start()
     out = {"claude": claude, "codex": _usage_cache["codex"]}
-    if len(claude_profiles.configured()) > 1:
-        out["claude-b"] = claude_usage(snaps, now, "b")
+    for profile in claude_profiles.configured()[1:]:
+        out[claude_profiles.provider(profile.id)] = claude_usage(snaps, now, profile.id)
     return out
 
 
@@ -515,26 +515,41 @@ class UsagePeriodCache:
 
 
 USAGE_LEDGER = Ledger(sess_dir=actions.SESS)
-USAGE_PERIODS = {p: UsagePeriodCache(USAGE_LEDGER, p) for p in ("claude", "claude-b", "codex")}
+USAGE_PERIODS, PLAN_VALUES = {}, {}      # made when an account is first asked for: it can be added at any time
+_accounts_lock = threading.Lock()
 
-PLAN_VALUES = {account: plan_value.PlanValue(USAGE_LEDGER, account=account) for account in ("a", "b")}
+
+def usage_period(provider):
+    if provider != "codex" and provider not in {claude_profiles.provider(p.id) for p in claude_profiles.configured()}:
+        return None
+    with _accounts_lock:
+        if provider not in USAGE_PERIODS:
+            USAGE_PERIODS[provider] = UsagePeriodCache(USAGE_LEDGER, provider)
+        return USAGE_PERIODS[provider]
+
+
+def plan_value_of(account):
+    with _accounts_lock:
+        if account not in PLAN_VALUES:
+            PLAN_VALUES[account] = plan_value.PlanValue(USAGE_LEDGER, account=account)
+        return PLAN_VALUES[account]
 
 
 def api_second_account(body):
     """Settings: {"check": true} looks again (and retries what an open session held up); {"folder": ...} chooses."""
     if body.get("check"):
-        return second_account.status(retry=True)
+        return accounts.status(retry=True)
     before = claude_profiles.configured()[1:]
-    result = second_account.choose(body.get("folder"))
+    result = accounts.choose(body.get("folder"))
     if claude_profiles.configured()[1:] != before:
-        with PLAN_VALUES["b"].lock:         # the old login's measured value doesn't apply to the new one
-            PLAN_VALUES["b"].value, PLAN_VALUES["b"].next = None, 0
+        with (value := plan_value_of("b")).lock:        # the old login's measured value doesn't apply to the new one
+            value.value, value.next = None, 0
     return result
 
 
 def plan_values():
     """Each configured Claude account's measured plan value (None until a full week was measured)."""
-    return {p.id: PLAN_VALUES[p.id].get() for p in claude_profiles.configured()}
+    return {p.id: plan_value_of(p.id).get() for p in claude_profiles.configured()}
 
 
 _AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -1396,7 +1411,7 @@ def _collect(days, wait_codex, now, rev, cache):
     for sid in facts:
         lineages[roots.get(sid, sid)].append(sid)
     return_mark = file_mark(RETURNER.path)
-    shared = claude_profiles.shared(claude_profiles.configured())
+    shared = one_folder()
     for bid, members in groups.items():
         members = [sid for sid in members if not launched_by_sess.get(sid, {}).get("distiller")]
         if not members:
@@ -1604,12 +1619,18 @@ def lineage_twins(live_by_sid, roots, names):
     return out
 
 
+def one_folder():
+    """Whether all accounts work in the first one's folder. A session without an owner record is the first one's then."""
+    profiles = claude_profiles.configured()
+    return claude_profiles.shared(profiles) and not claude_profiles.separate(profiles)
+
+
 def row_account(cur, rec, path, shared=None):
     account = rec.get("account") or claude_profiles.saved(cur)
     if account:
         return account
     if shared is None:
-        shared = claude_profiles.shared(claude_profiles.configured())
+        shared = one_folder()
     return "a" if shared else session_profile(cur, path).id
 
 
@@ -4776,8 +4797,8 @@ def open_session_terminal(sid, days):
             raise ValueError("The session's Claude account changed. Refresh the session list and try again.")
         env = profile.env()
         variables = ["CLAUDE_CONFIG_DIR"]
-        if profile.id == "b":
-            actions.verify_b_job({"id": job}, profile, sid=sid)
+        if profile.id != "a":
+            actions.verify_job({"id": job}, profile, sid=sid)
             variables.extend(claude_profiles.AUTH_OVERRIDES)
             variables.append("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
         if row.get("running") is False:
@@ -5671,11 +5692,14 @@ _restart_modes = {}
 _menu_auth = {}
 
 
-def account_destination(account, *, menu=False):
-    profiles = claude_profiles.configured()
-    if account not in ("a", "b") or not claude_profiles.shared(profiles):
-        raise ValueError("Configure Claude B and share the projects folder before switching accounts.")
-    target = profiles[1 if account == "a" else 0]
+def account_destination(account, to, *, menu=False):
+    profiles = {p.id: p for p in claude_profiles.configured()}
+    target = profiles.get(to)
+    if account == to or account not in profiles or not target or not all(
+            claude_profiles.shares(p) for p in (profiles[account], target)):
+        other = to if account == "a" else account
+        name = claude_profiles.label(other) if claude_profiles.valid(other) else "The account"
+        raise ValueError(f"Configure {name} and share the projects folder before switching accounts.")
     # Only menu hints can use cached credentials readiness. Every preview
     # and launch invalidates the hint before running its own fresh check.
     if menu:
@@ -5801,8 +5825,8 @@ def verify_account_launch(sid, job, target, cwd, marker, pending):
     try:
         if rec.get("cwd") != cwd:
             raise ValueError("Claude opened a different folder on the destination.")
-        if target.id == "b":
-            actions.verify_b_job({"id": job}, target, sid=sid)
+        if target.id != "a":
+            actions.verify_job({"id": job}, target, sid=sid)
         terminal = driver.Attached(job, profile=target)
         try:
             if terminal.wait_ready():
@@ -5930,12 +5954,12 @@ def continue_context(body, *, menu=False):
         if claude_profiles.transferring(sid):
             raise ValueError("Account change pending.")
         distill_guard(sid)
-    target = account_destination(account, menu=menu)
+    target = account_destination(account, body.get("target"), menu=menu)
     path = transcript_of(sid)
     if not path or Path(path).stem != sid or not Path(path).resolve().is_relative_to((target.home / "projects").resolve()):
         raise ValueError("This transcript is not in the shared projects folder.")
     source = session_profile(sid, path)
-    if source.id != account or (not menu and body.get("target") != target.id):
+    if source.id != account:
         raise ValueError("The account changed. Reopen the session menu.")
     source.env()
     for profile in (source, target):
@@ -6002,7 +6026,7 @@ def api_continue_account(body):
         if body.get("trust_ticket") != trust["ticket"]:
             raise ValueError("Claude needs folder trust. Reopen the account choices to review the folder.")
         actions.trust_workspace(trust["cwd"], trust["identity"], account=target.id, profile=target)
-        if destination_trust(cwd, target) or account_destination(account) != target:
+        if destination_trust(cwd, target) or account_destination(account, target.id) != target:
             raise ValueError("Could not verify workspace trust on the destination. No session was moved.")
     title = resume_title(sid, path, rec)
     latest = live_rec(sid)
@@ -6027,7 +6051,7 @@ def api_continue_account(body):
             # The stopped turn may have written the first owner row, or a restriction, after the preview.
             copy = claude_profiles.needs_copy(path, sid, target, owner)
         if mode != "asis":
-            if account_destination(account) != target:
+            if account_destination(account, target.id) != target:
                 raise ValueError("The destination changed before slimming.")
             dest, _ = slim.slim(path, mode, keep, summary_profile=target, owner=owner, **slim_options(mode))
         elif copy:
@@ -6036,7 +6060,7 @@ def api_continue_account(body):
             actions.remember_permission(dest, actions.session_permission(sid))
             PATHS.pop(dest, None)
         with transfer_destination(sid, dest, path, target) as pending:
-            if (account_destination(account) != target or claude_profiles.login_owner(target) != owner
+            if (account_destination(account, target.id) != target or claude_profiles.login_owner(target) != owner
                     or live_rec(sid) or session_profile(sid, path) != source
                     or actions.workspace_identity(cwd) != folder or (not stop_work and outbox.for_session(sid))
                     or distill_prompts_after(path, revision[1])):
@@ -6134,7 +6158,7 @@ def api_restart(body):
     profile = session_profile(sid)
     if profile.id != body.get("account"):
         raise ValueError("This session's account changed. Refresh and retry.")
-    profile.env()  # Check B's login routing and Remote Control policy before stopping anything.
+    profile.env()  # Check a further account's login routing and Remote Control policy before stopping anything.
     _, saved = actions.restart_state(profile, job, sid)
     flags = saved["respawnFlags"]
     row = actions.jobs(fresh=True, profile=profile).get(sid)
@@ -6940,7 +6964,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = dict(snapshot, usage_period=True, projects=projects)
                 return self.send(200, result)
             if u.path == "/api/usage-period":
-                cache = USAGE_PERIODS.get(q.get("provider"))
+                cache = usage_period(q.get("provider"))
                 if cache is None:
                     return self.send(400, {"error": "Choose Claude or Codex."})
                 return self.send(200, cache.get())
@@ -7021,7 +7045,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/setup":
                 return self.send(200, first_start.status())
             if u.path == "/api/second-account":
-                return self.send(200, second_account.status())
+                return self.send(200, accounts.status())
             if u.path == "/api/screen-question":
                 return self.send(200, api_screen_question(sid))
             if u.path == "/api/send-progress":
@@ -7170,9 +7194,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_move_project(body))
             if u.path == "/api/archive":
                 return self.send(200, api_archive(body))
-            if u.path == "/api/claude-b-status":
-                profile = next(iter(claude_profiles.configured()[1:]), None)
-                return self.send(200, {"reason": actions.b_unavailable(profile)})
+            if u.path == "/api/account-status":
+                profile = next((p for p in claude_profiles.configured() if p.id == body.get("account")), None)
+                return self.send(200, {"reason": actions.account_unavailable(profile)})
             if u.path == "/api/new":
                 return self.send(200, api_new(body))
             if u.path == "/api/setup":
@@ -7309,11 +7333,11 @@ def main():
         if a.port == primary_port():
             first_start.refresh()
         try:
-            stamp = actions.sync_b_settings()
+            stamp = actions.sync_settings()
         except (OSError, ValueError) as error:      # e.g. a broken settings.json: the watcher tries again
-            print(f"Claude B settings sync failed: {error}", file=sys.stderr, flush=True)
+            print(f"Claude account settings sync failed: {error}", file=sys.stderr, flush=True)
             stamp = None
-        threading.Thread(target=actions.watch_b_settings, args=(stamp,), daemon=True, name="settings-b").start()
+        threading.Thread(target=actions.watch_settings, args=(stamp,), daemon=True, name="account-settings").start()
         actions.write_hooks_settings()
         mod_bridge.start()
         conf = os.path.join(actions.SESS, "web.json")

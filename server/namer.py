@@ -125,9 +125,9 @@ def main():
         named = {ident for ident, alias in projects.items()
                  if clean_name(alias.get("name"), 60) and (alias.get("name_by") != "haiku" or not redo)}
         items = [{"id": p["cwd"], "folder": p["folder"], "readme": folder_context(p["cwd"]),
-                  "titles": [s["title"] for s in p["sessions"] if s.get("account") != "b"][:12]}
+                  "titles": [s["title"] for s in p["sessions"] if (s.get("account") or "a") == "a"][:12]}
                  for p in data["projects"]
-                 if p["cwd"] not in named and any(s.get("account") != "b" for s in p["sessions"])]
+                 if p["cwd"] not in named and any((s.get("account") or "a") == "a" for s in p["sessions"])]
         schema = {"type": "object", "properties": {"names": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"}, "name": {"type": ["string", "null"]}}, "required": ["id", "name"]}}},
             "required": ["names"]}

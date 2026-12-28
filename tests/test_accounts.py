@@ -9,7 +9,7 @@ from unittest.mock import patch, Mock
 
 import actions
 import claude_profiles
-import second_account
+import accounts
 import share_claude_work
 
 
@@ -32,12 +32,12 @@ class SecondAccountTest(unittest.TestCase):
         return json.loads((self.state / "settings.json").read_text()).get("claude_profile_b")
 
     def test_nothing_shows_without_a_second_account(self):
-        self.assertEqual(second_account.status(), {"folder": None})
+        self.assertEqual(accounts.status(), {"folder": None})
         self.assertEqual(len(claude_profiles.configured()), 1)
 
     def test_new_folder_shares_conversations_and_turns_remote_control_off(self):
         b = self.root / "work"
-        status = second_account.choose(str(b))
+        status = accounts.choose(str(b))
         self.assertEqual(self.saved(), str(b))
         for name in (*share_claude_work.DIRECTORIES, share_claude_work.HISTORY):
             self.assertTrue((b / name).is_symlink(), name)
@@ -55,7 +55,7 @@ class SecondAccountTest(unittest.TestCase):
         b = self.root / "own"
         (b / "projects" / "p").mkdir(parents=True)
         (b / "projects" / "p" / "x.jsonl").write_text("{}\n")
-        status = second_account.choose(str(b))
+        status = accounts.choose(str(b))
         self.assertFalse((b / "projects").is_symlink())
         self.assertFalse(status["shared"])
         self.assertFalse(any((self.a / "projects").iterdir()) if (self.a / "projects").exists() else False)
@@ -63,7 +63,7 @@ class SecondAccountTest(unittest.TestCase):
     def test_refused_folders_leave_the_setting_alone(self):
         for folder in ("relative/path", str(self.a), str(self.a / "inside")):
             with self.subTest(folder=folder), self.assertRaises(ValueError):
-                second_account.choose(folder)
+                accounts.choose(folder)
             self.assertFalse((self.state / "settings.json").exists() and self.saved())
         self.assertFalse((self.a / "inside").exists())
 
@@ -74,16 +74,16 @@ class SecondAccountTest(unittest.TestCase):
                "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "guard"}]}]}}
         (b / "settings.json").write_text(json.dumps(own))
         (self.a / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(*)"]}, "model": "opus"}))
-        status = second_account.choose(str(b))
+        status = accounts.choose(str(b))
         self.assertTrue(status["own_settings"])
         for _ in range(2):          # at choosing, and again as the watcher and every start do
             kept = json.loads((b / "settings.json").read_text())
             self.assertEqual({k: kept[k] for k in own}, own)
             self.assertIs(kept["remoteControlAtStartup"], False)
             self.assertEqual(kept["env"], {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-            actions.sync_b_settings()
+            actions.sync_settings()
         # A folder without settings of its own follows the first account's.
-        second_account.choose(str(self.root / "fresh"))
+        accounts.choose(str(self.root / "fresh"))
         self.assertEqual(json.loads((self.root / "fresh" / "settings.json").read_text())["permissions"],
                          {"allow": ["Bash(*)"]})
 
@@ -99,7 +99,7 @@ class SecondAccountTest(unittest.TestCase):
                 seen.append(self.days(b))
             return link(path, target, **options)
         with patch.object(Path, "symlink_to", watched):
-            second_account.choose(str(b))
+            accounts.choose(str(b))
         self.assertGreaterEqual(len(seen), len(share_claude_work.DIRECTORIES) + 1)
         return seen
 
@@ -123,14 +123,14 @@ class SecondAccountTest(unittest.TestCase):
                 self.assertEqual(kept["model"], "haiku" if name.startswith("own") else "opus")
                 if settings is not None:
                     self.assertEqual(json.loads((b / ".claude.json").read_text()), login)
-                second_account.choose("")
+                accounts.choose("")
 
     def test_without_a_setting_of_the_first_account_claudes_30_days_count(self):
         b = self.root / "own"
         b.mkdir()
         (b / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 7}))
         self.assertEqual(set(self.linked_with(b)), {30})
-        second_account.choose("")
+        accounts.choose("")
         longer = self.root / "longer"
         longer.mkdir()
         (longer / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 365}))
@@ -142,24 +142,24 @@ class SecondAccountTest(unittest.TestCase):
                 (self.root / "work").mkdir(exist_ok=True)
                 (broken / "settings.json").write_text('{"cleanup')
                 with self.assertRaises(ValueError):
-                    second_account.choose(str(self.root / "work"))
+                    accounts.choose(str(self.root / "work"))
                 self.assertFalse(any(p.is_symlink() for p in (self.root / "work").iterdir()))
                 (broken / "settings.json").unlink()
 
     def test_a_folder_linked_by_an_earlier_version_is_repaired(self):
         b = self.root / "work"
-        second_account.choose(str(b))
+        accounts.choose(str(b))
         (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 100500}))
         for mirrored in (True, False):          # both as 0.4.0 and 0.5.0 could leave them
             with self.subTest(mirrored=mirrored):
                 (self.state / "settings.json").write_text(json.dumps(
                     {"claude_profile_b": str(b), "claude_profile_b_mirror": mirrored}))
                 (b / "settings.json").write_text('{"remoteControlAtStartup": false}')
-                stamp = actions.sync_b_settings()       # as at every start
+                stamp = actions.sync_settings()       # as at every start
                 self.assertEqual(self.days(b), 100500)
                 (b / "settings.json").write_text(json.dumps(
                     {**json.loads((b / "settings.json").read_text()), "cleanupPeriodDays": 7}))
-                actions.sync_b_settings(stamp)          # and as the watcher does
+                actions.sync_settings(stamp)          # and as the watcher does
                 self.assertEqual(self.days(b), 100500)
 
     def test_a_folder_that_shares_nothing_keeps_its_own_time(self):
@@ -167,48 +167,140 @@ class SecondAccountTest(unittest.TestCase):
         (b / "projects" / "p").mkdir(parents=True)
         (b / "settings.json").write_text(json.dumps({"model": "haiku", "cleanupPeriodDays": 7}))
         (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 100500}))
-        second_account.choose(str(b))
+        accounts.choose(str(b))
         self.assertEqual(self.days(b), 7)
 
     def test_a_folder_that_followed_the_first_account_follows_it_again(self):
         (self.a / "settings.json").write_text('{"model": "opus"}')
         b = self.root / "work"
-        second_account.choose(str(b))
-        second_account.choose("")
-        self.assertFalse(second_account.choose(str(b))["own_settings"])
+        accounts.choose(str(b))
+        accounts.choose("")
+        self.assertFalse(accounts.choose(str(b))["own_settings"])
 
     def test_only_a_running_session_holds_up_remote_control(self):
         b = self.root / "own"
         (b / "projects").mkdir(parents=True)
         (b / "sessions").mkdir()
         (b / "sessions" / "1.json").write_text(json.dumps({"pid": 999999, "sessionId": "x"}))
-        second_account.choose(str(b))
+        accounts.choose(str(b))
         self.assertIs(json.loads((b / ".claude.json").read_text())["remoteControlAtStartup"], False)
         (b / ".claude.json").write_text("{}")
         (b / "sessions" / "2.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "y"}))
-        status = second_account.status(retry=True)
+        status = accounts.status(retry=True)
         self.assertIn("Close them, then Check again", status["problem"])
         self.assertEqual(json.loads((b / ".claude.json").read_text()), {})
         (b / "sessions" / "2.json").unlink()
-        second_account.status(retry=True)
+        accounts.status(retry=True)
         self.assertIs(json.loads((b / ".claude.json").read_text())["remoteControlAtStartup"], False)
 
     def test_a_new_folder_forgets_the_old_plan_value(self):
-        second_account.choose(str(self.root / "work"))
+        accounts.choose(str(self.root / "work"))
         value = self.state / "plan-value-b.json"
         value.write_text('{"ratio": 40, "week": 23, "resets": 1, "ledger_version": 2}')
-        second_account.choose(str(self.root / "work"))
+        accounts.choose(str(self.root / "work"))
         self.assertTrue(value.exists())
-        second_account.choose(str(self.root / "other"))
+        accounts.choose(str(self.root / "other"))
         self.assertFalse(value.exists())
         value.write_text("{}")
-        second_account.choose("")
+        accounts.choose("")
         self.assertFalse(value.exists())
+
+    def test_several_accounts_side_by_side(self):
+        """B, C and D each get their own files, letters and settings; one that goes doesn't touch the others."""
+        (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 400, "model": "opus"}))
+        (self.a / "CLAUDE.md").write_text("rules")
+        (self.a / ".claude.json").write_text(json.dumps(
+            {"mcpServers": {"episodic-memory": {"command": "search"}, "other": {"command": "x"}}}))
+        homes = {letter: self.root / ("home-" + letter) for letter in "bcd"}
+        for letter, home in homes.items():
+            self.assertTrue(accounts.choose(str(home), letter)["shared"])
+        self.assertEqual([p.id for p in claude_profiles.configured()], ["a", "b", "c", "d"])
+        for letter, home in homes.items():
+            config = json.loads((home / ".claude.json").read_text())
+            self.assertIs(config["remoteControlAtStartup"], False)
+            self.assertEqual(config["mcpServers"], {"episodic-memory": {"command": "search"}})
+            self.assertEqual((home / "CLAUDE.md").resolve(), (self.a / "CLAUDE.md").resolve())
+            hooks = json.loads((self.state / f"hooks-settings-{letter}.json").read_text())
+            self.assertTrue(hooks["statusLine"]["command"].endswith("status_line.py " + letter))
+        # A change of the first account's settings, also one that takes a key away, reaches all of them.
+        (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 500}))
+        actions.sync_settings()
+        for home in homes.values():
+            settings = json.loads((home / "settings.json").read_text())
+            self.assertEqual((settings["cleanupPeriodDays"], "model" in settings), (500, False))
+        # One broken account doesn't hold up the others' settings.
+        (homes["b"] / "settings.json").write_text("{")
+        (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 600}))
+        with self.assertRaisesRegex(ValueError, "^Claude B: "):
+            actions.sync_settings()
+        self.assertEqual(self.days(homes["d"]), 600)
+        accounts.choose("", "c")
+        self.assertEqual([p.id for p in claude_profiles.configured()], ["a", "b", "d"])
+        with self.assertRaisesRegex(ValueError, "another account uses"):
+            accounts.choose(str(homes["d"]), "c")
+
+    def test_a_folder_with_a_login_and_empty_folders_shares(self):
+        c = self.root / "c"
+        (c / "projects").mkdir(parents=True)
+        (c / "history.jsonl").touch()
+        (c / ".claude.json").write_text('{"oauthAccount": {"accountUuid": "u"}}')
+        self.assertTrue(accounts.choose(str(c), "c")["shared"])
+        self.assertEqual(json.loads((c / ".claude.json").read_text()),
+                         {"oauthAccount": {"accountUuid": "u"}, "remoteControlAtStartup": False})
+
+    def test_an_account_that_already_worked_by_itself_moves_its_work_over(self):
+        """C ran sessions in a folder of its own, with a copy of the first account's settings, before Simmer knew it."""
+        sid = "33333333-3333-4333-8333-333333333333"
+        (self.a / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 400, "model": "opus"}))
+        memory = self.a / "projects" / "p" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "MEMORY.md").write_text("- [Tea](tea.md)")
+        (memory / "tea.md").write_text("green")
+        (memory / "same.md").write_text("same")
+        c = self.root / "c"
+        own = c / "projects" / "p" / "memory"
+        own.mkdir(parents=True)
+        (own / "MEMORY.md").write_text("- [Tea](tea.md)\n- [Tea of C](tea.md) new\n- [Cake](cake.md)\n")
+        (own / "tea.md").write_text("black")
+        (own / "cake.md").write_text("cake")
+        (own / "same.md").write_text("same")
+        (c / "projects" / "p" / (sid + ".jsonl")).write_text("{}\n")
+        (c / "history.jsonl").write_text(json.dumps({"sessionId": sid, "display": "hello"}) + "\n")
+        (c / "settings.json").write_text(json.dumps({"cleanupPeriodDays": 400, "model": "opus"}))
+        for name in share_claude_work.DIRECTORIES:
+            (self.a / name).mkdir(exist_ok=True)
+        (self.a / "history.jsonl").touch()
+
+        status = accounts.choose(str(c), "c", follow=True)
+        self.assertEqual((status["shared"], status["own_settings"]), (False, False))
+        self.assertEqual(claude_profiles.for_session(sid).id, "c")
+        (c / "sessions").mkdir()
+        (c / "sessions" / "1.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Stop"):
+            share_claude_work.apply(self.a, c, self.state, (), "c")
+        (c / "sessions" / "1.json").unlink()
+        settings = json.loads((c / "settings.json").read_text())
+        (c / "settings.json").write_text(json.dumps({**settings, "cleanupPeriodDays": 30}))
+        with self.assertRaisesRegex(ValueError, "cleanupPeriodDays"):
+            share_claude_work.apply(self.a, c, self.state, (), "c")
+        (c / "settings.json").write_text(json.dumps(settings))
+
+        share_claude_work.apply(self.a, c, self.state, (), "c")
+        self.assertTrue(accounts.status("c")["shared"])
+        self.assertTrue((self.a / "projects" / "p" / (sid + ".jsonl")).is_file())
+        self.assertEqual((self.state / "claude-accounts" / sid).read_text(), "c")
+        self.assertEqual(claude_profiles.for_session(sid).id, "c")
+        self.assertIn(sid, (self.a / "history.jsonl").read_text())
+        self.assertEqual((memory / "MEMORY.md").read_text(),
+                         "- [Tea](tea.md)\n- [Tea](tea-claude-c.md)\n- [Tea of C](tea-claude-c.md) new\n- [Cake](cake.md)\n")
+        self.assertEqual([(memory / n).read_text() for n in ("tea.md", "tea-claude-c.md", "cake.md")],
+                         ["green", "black", "cake"])
+        self.assertEqual((c / "pre-link-backup/projects/p/memory/tea.md").read_text(), "black")
 
     def test_remove_keeps_the_folder(self):
         b = self.root / "work"
-        second_account.choose(str(b))
-        self.assertEqual(second_account.choose(""), {"folder": None})
+        accounts.choose(str(b))
+        self.assertEqual(accounts.choose(""), {"folder": None})
         self.assertIsNone(self.saved())
         self.assertTrue(b.is_dir())
         self.assertEqual(len(claude_profiles.configured()), 1)

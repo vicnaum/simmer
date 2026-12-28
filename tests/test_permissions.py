@@ -86,7 +86,7 @@ class PermissionTests(unittest.TestCase):
         self.profile.id = "b"
         options = actions.transfer_options(self.profile, self.sid, self.row)
         actions.remember_permission(self.sid, "plan")
-        with patch.object(actions, "ensure_b_hooks"):
+        with patch.object(actions, "ensure_hooks"):
             self.prepare(transfer=options)
         self.assertEqual(json.loads(self.path.read_text())["respawnFlags"][-2:], ["--permission-mode", "plan"])
 

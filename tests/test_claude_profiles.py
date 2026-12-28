@@ -77,8 +77,67 @@ class ClaudeProfilesTest(unittest.TestCase):
             (state / "status" / f"b-{sid}.json").write_text("{}")
             self.assertEqual(claude_profiles.snapshot_account(sid, {"sid": sid}, {}, state), "b")
 
+    def test_a_shared_and_a_separate_account_beside_each_other(self):
+        """B links the first account's projects, C keeps its own: each session goes to its account, never by a guess."""
+        c = self.state.with_name("c")
+        c.mkdir()
+        (c / ".claude.json").write_text('{"remoteControlAtStartup": false}')
+        (self.a / "projects" / "p").mkdir(parents=True)
+        (self.b / "projects").symlink_to(self.a / "projects")
+        (c / "projects" / "p").mkdir(parents=True)
+        self.settings.write_text(json.dumps({"claude_profile_c": str(c), "claude_profile_b": str(self.b)}))
+        profiles = claude_profiles.configured()
+        self.assertEqual("".join(p.id for p in profiles), "abc")
+        self.assertEqual([p.id for p in claude_profiles.separate(profiles)], ["c"])
+        self.assertFalse(server.one_folder())
+        sids = {k: k * 8 + "-1111-4111-8111-111111111111" for k in "abc"}
+        for k, home in (("a", self.a), ("b", self.a), ("c", c)):
+            (home / "projects" / "p" / (sids[k] + ".jsonl")).write_text("{}\n")
+        claude_profiles.remember(sids["b"], "b")
+        self.enterContext(patch.object(driver, "registry_record", return_value=None))
+        with patch.object(server, "PATHS", {}), patch.object(server, "CC", str(self.a)):
+            for k, sid in sids.items():
+                path = server.transcript_of(sid)
+                self.assertTrue(path.startswith(str(c if k == "c" else self.a)))
+                self.assertEqual(claude_profiles.for_session(sid, path).id, k)
+                self.assertEqual(claude_profiles.for_session(sid).id, k)
+                self.assertEqual(server.row_account(sid, {}, path), k)
+        # C is taken out of Simmer: its sessions are refused, B's and the first account's go on.
+        self.settings.write_text(json.dumps({"claude_profile_b": str(self.b)}))
+        with self.assertRaisesRegex(ValueError, "Claude C profile is no longer configured"):
+            claude_profiles.for_session(sids["c"], c / "projects" / "p" / (sids["c"] + ".jsonl"))
+        claude_profiles.remember(sids["c"], "c")
+        with self.assertRaisesRegex(ValueError, "Claude C profile is no longer configured"):
+            claude_profiles.for_session(sids["c"])
+        self.assertEqual([claude_profiles.for_session(sids[k]).id for k in "ab"], ["a", "b"])
+
+    def test_every_account_has_its_own_usage_and_marked_snapshots(self):
+        c = self.state.with_name("c")
+        c.mkdir()
+        (c / ".claude.json").write_text('{"remoteControlAtStartup": false}')
+        self.settings.write_text(json.dumps({"claude_profile_b": str(self.b), "claude_profile_c": str(c)}))
+        status = self.state / "status"
+        status.mkdir()
+        later = time.time() + 3600
+        for used, letter in ((10, "a"), (20, "b"), (30, "c")):
+            sid = letter * 8 + "-1111-4111-8111-111111111111"
+            row = {"sid": sid, "ts": time.time(), "rate_limits": {"seven_day": {"used_percentage": used, "resets_at": later}}}
+            (status / f"{sid}.json").write_text(json.dumps(row))        # the user's own status line: no account in it
+            if letter != "a":
+                (status / f"{letter}-{sid}.json").write_text(json.dumps({**row, "account": letter}))
+        with patch.object(server, "STATUS_DIR", str(status)), patch.object(server, "_usage_cache", {"at": time.time(), "codex": None}):
+            usage = server.usage(server.status_snapshots(refresh=True), time.time())
+        self.assertEqual({k: v and v["week"] for k, v in usage.items()},
+                         {"claude": 10, "codex": None, "claude-b": 20, "claude-c": 30})
+        with Ledger(self.a, self.state / "codex", self.state) as ledger:
+            ledger.refresh()
+            self.assertEqual(dict(ledger.conn.execute("SELECT provider, used FROM meters")),
+                             {"claude": 10, "claude-b": 20, "claude-c": 30})
+        self.assertIsNotNone(server.usage_period("claude-c"))
+        self.assertIsNone(server.usage_period("claude-d"))
+
     def test_new_requires_verified_b_login_before_creating_a_folder(self):
-        self.assertIn("Not configured", actions.b_unavailable(None))
+        self.assertIn("Not configured", actions.account_unavailable(None))
         with patch.object(actions.subprocess, "run") as run:
             run.return_value = Mock(stdout='{"loggedIn": false}', returncode=1)
             target = self.state / "not-created"
@@ -88,9 +147,9 @@ class ClaudeProfilesTest(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ["claude", "auth", "status"])
             self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CONFIG_DIR"], str(self.b))
             run.return_value = Mock(stdout='{"loggedIn":true}', returncode=0)
-            self.assertIsNone(actions.b_unavailable(claude_profiles.get("b")))
+            self.assertIsNone(actions.account_unavailable(claude_profiles.get("b")))
             run.return_value = Mock(stdout="unreadable", returncode=0)
-            self.assertIn("Could not check", actions.b_unavailable(claude_profiles.get("b")))
+            self.assertIn("Could not check", actions.account_unavailable(claude_profiles.get("b")))
 
     def test_fork_wakes_on_its_own_profile(self):
         path = self.b / "projects/fixture" / f"{self.sid}.jsonl"
@@ -345,7 +404,7 @@ class ClaudeProfilesTest(unittest.TestCase):
         row = dict(cli="claude", account="b", job="1234abcd", sid=self.sid, cwd=str(self.state))
         with patch.object(server, "session_snapshot", return_value={"projects": [{"sessions": [row]}]}), \
                 patch.object(server, "session_profile", return_value=claude_profiles.get("b")), \
-                patch.object(actions, "verify_b_job"), patch.object(server.shutil, "which", return_value="/bin/claude"), \
+                patch.object(actions, "verify_job"), patch.object(server.shutil, "which", return_value="/bin/claude"), \
                 patch.object(server.subprocess, "run", return_value=Mock(returncode=0)) as run:
             server.open_session_terminal(self.sid, 7)
         command = run.call_args.args[0][-1]
@@ -355,7 +414,7 @@ class ClaudeProfilesTest(unittest.TestCase):
     def test_hooks_created_when_b_is_enabled_after_startup(self):
         path = Path(actions.hooks_settings(claude_profiles.get("b")))
         with patch.object(actions, "HOOKS_SETTINGS", str(self.state / "hooks-settings.json")):
-            actions.sync_b_settings()
+            actions.sync_settings()
             self.assertTrue(json.loads(path.read_text())["statusLine"]["command"].endswith("status_line.py b"))
             path.unlink()
             flags = actions._launch_flags(None, None, None, profile=claude_profiles.get("b"))
@@ -368,17 +427,17 @@ class ClaudeProfilesTest(unittest.TestCase):
         source.write_text('{"remoteControlAtStartup":true,"agentPushNotifEnabled":true,"model":"first"}')
         target.write_text('{"theme":"auto"}')
         before = source.stat()
-        stamp = actions.sync_b_settings()
+        stamp = actions.sync_settings()
         self.assertEqual(source.stat().st_mtime_ns, before.st_mtime_ns)
         self.assertEqual(json.loads(target.read_text()), {"remoteControlAtStartup": False,
                          "agentPushNotifEnabled": False, "theme": "auto", "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, "model": "first"})
         source.write_text('{"effortLevel":"high"}')
-        actions.sync_b_settings(stamp)
+        actions.sync_settings(stamp)
         self.assertEqual(json.loads(target.read_text()), {"remoteControlAtStartup": False,
                          "agentPushNotifEnabled": False, "theme": "auto", "env": {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, "effortLevel": "high"})
         self.settings.write_text("{}")
         source.write_text("{}")
-        self.assertIsNone(actions.sync_b_settings())
+        self.assertIsNone(actions.sync_settings())
         self.assertIn("effortLevel", json.loads(target.read_text()))
 
     def test_refuse_mirror_into_a(self):
@@ -387,7 +446,7 @@ class ClaudeProfilesTest(unittest.TestCase):
         source.write_text('{"remoteControlAtStartup":true}')
         (self.b / "settings.json").symlink_to(source)
         with self.assertRaises(ValueError):
-            actions.sync_b_settings()
+            actions.sync_settings()
         self.assertTrue(json.loads(source.read_text())["remoteControlAtStartup"])
 
     def test_ambiguous_live_account_does_not_change_owner(self):
@@ -412,12 +471,12 @@ class ClaudeProfilesTest(unittest.TestCase):
         (self.a / "settings.json").write_text(json.dumps({"apiKeyHelper": "a", "extraKnownMarketplaces": {},
             "env": {"ANTHROPIC_API_KEY": "fixture", "CLAUDE_CODE_PLUGIN_CACHE_DIR": "a", "EDITOR": "vi"}}))
         (self.b / "settings.json").write_text('{"apiKeyHelper":"b","env":{"CUSTOM":"mine"}}')
-        stamp = actions.sync_b_settings()
+        stamp = actions.sync_settings()
         self.assertEqual((dst / "first").resolve(), src / "first")
         self.assertFalse((dst / "synced").is_symlink())
         self.assertFalse((dst / "own").is_symlink())
         (src / "first").rename(src / "second")
-        actions.sync_b_settings(stamp)
+        actions.sync_settings(stamp)
         self.assertFalse((dst / "first").is_symlink())
         self.assertEqual((dst / "second").resolve(), src / "second")
         out = json.loads((self.b / "settings.json").read_text())
@@ -478,7 +537,7 @@ class ClaudeProfilesTest(unittest.TestCase):
             "ANTHROPIC_API_KEY": "fixture", "CLAUDE_CODE_PLUGIN_CACHE_DIR": "a", "EDITOR": "vi"}}
         (self.a / "settings.json").write_text(json.dumps(original))
         (self.b / "settings.json").write_text(json.dumps({**original, "theme": "auto"}))
-        actions.sync_b_settings()
+        actions.sync_settings()
         out = json.loads((self.b / "settings.json").read_text())
         self.assertNotIn("apiKeyHelper", out)
         self.assertNotIn("extraKnownMarketplaces", out)
@@ -503,6 +562,6 @@ class ClaudeProfilesTest(unittest.TestCase):
         (self.a / "settings.json").write_text('{"apiKeyHelper":"current"}')
         for stale in ({"apiKeyHelper": "old"}, {"env": {"ANTHROPIC_AUTH_TOKEN": "old"}}):
             (self.b / "settings.json").write_text(json.dumps(stale))
-            actions.sync_b_settings()
+            actions.sync_settings()
             with self.assertRaisesRegex(ValueError, "Remove provider"):
                 claude_profiles.get("b").env()

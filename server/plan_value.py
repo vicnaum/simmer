@@ -1,5 +1,5 @@
 """What usage costs this user: the price of their Claude plan against the API price of one full week of use,
-measured for each Claude account on its own (a second account can have another plan).
+measured for each Claude account on its own (they can have different plans).
 
 Until a full weekly limit period has been measured, and for logins or plans without a known price, there is no
 value and Simmer shows API prices."""
@@ -50,7 +50,7 @@ class PlanValue:
         self.ledger, self.account = ledger, account
         self.login = (lambda: read_login(account)) if login is read_login else login
         self.path = path or (PATH if account == "a" else os.path.join(actions.SESS, f"plan-value-{account}.json"))
-        self.provider = "claude" if account == "a" else f"claude-{account}"
+        self.provider = claude_profiles.provider(account)
         self.lock = threading.Lock()
         self.next = 0
         try:

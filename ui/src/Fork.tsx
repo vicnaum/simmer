@@ -91,7 +91,7 @@ export function ForkForTask({ s }: { s: Session }) {
     >
       <h2 id="fork-title">Fork for a task</h2>
       <p className="small">
-        A new session{s.account === 'b' ? ' on Claude B' : ''} with context from <b>{s.title}</b>. That one stays as it is and can keep running.
+        A new session{(s.account || 'a') !== 'a' ? ' on Claude ' + s.account!.toUpperCase() : ''} with context from <b>{s.title}</b>. That one stays as it is and can keep running.
       </p>
       <label>
         Task

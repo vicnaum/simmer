@@ -420,9 +420,9 @@ class Attached(_Terminal):
 
 def _attach(sid, job, **options):
     profile = claude_profiles.for_session(sid)
-    if profile.id == "b":
+    if profile.id != "a":
         import actions
-        actions.verify_b_job({"id": job}, profile, sid=sid)
+        actions.verify_job({"id": job}, profile, sid=sid)
         options["profile"] = profile
     return Attached(job, **options)
 
@@ -1270,7 +1270,7 @@ def trust_workspace(path, *, expected=None, empty=False, profile=None):
                     and any(row.strip() == "Press Enter to continue" for row in rows)
                     and any("https://code.claude.com/docs/en/security" in row for row in rows))
 
-        if profile and profile.id == "b":
+        if profile and profile.id != "a":
             for gate in (theme_prompt, security_notes):
                 terminal.pump(5, lambda: trust_prompt() or gate() or security_notes())
                 if not terminal.closed and gate():
@@ -1537,8 +1537,8 @@ def transcript_end(path):
 
 def validate_profile_input(profile, text):
     first = next(iter(text.split(maxsplit=1)), "").lower()
-    if profile.id == "b" and first in ("/rc", "/remote-control", "/remote", "/login", "/logout", "/teleport"):
-        raise ValueError(f"{first} is unavailable for Claude B in Simmer.")
+    if profile.id != "a" and first in ("/rc", "/remote-control", "/remote", "/login", "/logout", "/teleport"):
+        raise ValueError(f"{first} is unavailable for {claude_profiles.label(profile.id)} in Simmer.")
 
 
 def slash_command(text):

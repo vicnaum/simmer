@@ -279,9 +279,9 @@ class FixtureTests(unittest.TestCase):
         parsed, restored = [], []
         parse = usage_ledger._claude_file
 
-        def parse_changed(path, events):
+        def parse_changed(path, events, provider):
             parsed.append(path.name)
-            return parse(path, events)
+            return parse(path, events, provider)
 
         with patch.object(usage_ledger, "_claude_file", parse_changed):
             fresh = usage_ledger.SessionCostReader(db).read(on_cached=restored.append)

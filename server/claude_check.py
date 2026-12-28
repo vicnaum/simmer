@@ -70,7 +70,10 @@ def upload_review(version, executable):
                 reason = "could not find the switch that keeps project memory local"
     except (OSError, ValueError, TypeError):
         reason = "could not inspect the installed binary for settings and memory uploads"
-    return f"Claude B privacy review needed for Claude Code {version}: {reason}." if reason else None
+    if not reason:
+        return None
+    names = " and ".join(claude_profiles.label(p.id) for p in claude_profiles.configured()[1:])
+    return f"{names} privacy review needed for Claude Code {version}: {reason}."
 
 
 def check_uploads(state, version):

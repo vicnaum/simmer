@@ -1,5 +1,6 @@
-"""One-time sharing of local Claude work between the two Claude accounts: the second account's folder links its
-conversations, plans, tasks and history to the first one's. Stop B and pause history writes before --apply."""
+"""One-time sharing of local Claude work between Claude accounts: a further account's folder (B, or the one named with
+--account) links its conversations, plans, tasks and history to the first one's (A). Stop B and pause history writes
+before --apply."""
 import argparse
 import json
 import os
@@ -37,8 +38,33 @@ def history_lines(path, tests):
     return real, scratch
 
 
+def is_memory(name):
+    """A note of Claude's memory for a project: both accounts can have written one of the same name."""
+    parts = Path(name).parts
+    return len(parts) > 3 and parts[0] == "projects" and parts[2] == "memory"
+
+
+def second_name(name, account):
+    path = Path(name)
+    return str(path.with_name(f"{path.stem}-claude-{account}{path.suffix}"))
+
+
+def add_index(dest, own, renamed):
+    """Append B's lines to A's memory index. Notes that got another name are linked by that one."""
+    seen = dest.read_text()
+    lines = []
+    for line in own.read_text().splitlines():
+        for old, new in renamed.items():
+            line = line.replace(f"]({old})", f"]({new})")
+        if line.strip() and line not in seen.splitlines():
+            lines.append(line + "\n")
+    if lines:
+        with dest.open("a") as out:
+            out.write(("" if not seen or seen.endswith("\n") else "\n") + "".join(lines))
+
+
 def plan(a, b, tests=()):
-    """Read B only. The destination conflict check is a separate preflight."""
+    """Read only. The destination conflict check is a separate preflight."""
     if not b.is_dir() or b.resolve() != b or a == b or a in b.parents or b in a.parents:
         raise ValueError("Expected separate homes and a physical B directory")
     backup = b / BACKUP
@@ -73,24 +99,31 @@ def plan(a, b, tests=()):
                     if path.is_symlink() or not (path.is_dir() or path.is_file()):
                         raise ValueError(f"Review special file: {path}")
                     if path.is_file() and not (name == "file-history" and path.relative_to(item).parts[0] in tests):
-                        steps.append(("move", str(path.relative_to(b))))
-                # Only the empty directory skeleton and explicitly named test history remain.
+                        relative = str(path.relative_to(b))
+                        op = "move"
+                        if is_memory(relative) and (a / relative).is_file():
+                            # A has a note of this name. B's original stays in the backup in any case.
+                            op = ("same" if (a / relative).read_bytes() == path.read_bytes()
+                                  else "index" if path.name == "MEMORY.md" else "second")
+                        steps.append((op, relative))
+                # Only the empty directory skeleton, notes A has too and explicitly named test history remain.
                 steps.append(("backup", name))
         steps.append(("link", name))
     return steps
 
 
-def preview(a, b, tests=()):
-    return [f"{op} {b / name} -> {(b / BACKUP if op == 'backup' else a) / name}"
-            for op, name in plan(a, b, tests) if op != "merged"]
+def preview(a, b, tests=(), account="b"):
+    return [f"{op} {b / name} -> "
+            f"{(b / BACKUP if op == 'backup' else a) / (second_name(name, account) if op == 'second' else name)}"
+            for op, name in plan(a, b, tests) if op not in ("merged", "same")]
 
 
-def preflight(a, b, state, steps):
+def preflight(a, b, state, steps, account="b"):
     if a.resolve() != a or not a.is_dir():
         raise ValueError("Expected a physical A home")
     settings = json.loads((state / "settings.json").read_text())
-    if Path(settings.get("claude_profile_b", "")).expanduser() != b:
-        raise ValueError("Choose this Claude B folder in Simmer's settings first")
+    if Path(settings.get("claude_profile_" + account, "")).expanduser() != b:
+        raise ValueError("Choose this Claude folder in Simmer's settings first")
     config = ".config.json" if (b / ".config.json").exists() else ".claude.json"
     for name in (config, "settings.json"):
         path = b / name
@@ -101,16 +134,16 @@ def preflight(a, b, state, steps):
     if kept_days(own) < kept_days(first):
         raise ValueError("cleanupPeriodDays in B's settings.json is lower than in A's: B would delete A's conversations")
     if own.get("env", {}).get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") != "1":
-        raise ValueError("Start Simmer with the second account set up first (it mirrors the settings)")
+        raise ValueError("Start Simmer with this account set up first (it mirrors the settings)")
     conflicts, owners = [], set()
     for name in (*DIRECTORIES, HISTORY):
         target = a / name
         if target.is_symlink() or not (target.is_dir() if name in DIRECTORIES else target.is_file()):
             conflicts.append(f"Missing or unsafe A target: {target}")
     for op, name in steps:
-        if op != "move":
+        if op not in ("move", "second"):
             continue
-        dest = a / name
+        dest = a / (second_name(name, account) if op == "second" else name)
         if (os.path.lexists(dest) or dest.resolve() != dest or
                 any(parent.exists() and not parent.is_dir() for parent in dest.parents)):
             conflicts.append(f"Destination conflict: {dest}")
@@ -118,7 +151,7 @@ def preflight(a, b, state, steps):
         if (len(relative.parts) == 3 and relative.parts[0] == "projects"
                 and relative.suffix == ".jsonl" and SID.fullmatch(dest.stem)):
             owner = state / "claude-accounts" / dest.stem
-            if (owner.exists() and owner.read_text().strip() != "b") or any((a / "projects").glob("*/" + dest.name)):
+            if (owner.exists() and owner.read_text().strip() != account) or any((a / "projects").glob("*/" + dest.name)):
                 conflicts.append(f"Session already in A: {dest.stem}")
             owners.add(dest.stem)
     if conflicts:
@@ -126,31 +159,38 @@ def preflight(a, b, state, steps):
     return owners
 
 
-def publish_owner(directory, sid):
+def publish_owner(directory, sid, account="b"):
     """Expose a complete marker, never replacing an existing claim."""
     path = directory / sid
     with tempfile.NamedTemporaryFile(dir=directory) as out:
-        out.write(b"b")
+        out.write(account.encode())
         out.flush()
         os.fsync(out.fileno())
         try:
             os.link(out.name, path)
         except FileExistsError:
-            if path.is_symlink() or path.read_text().strip() != "b":
-                raise ValueError(f"Session no longer belongs to B: {sid}")
+            if path.is_symlink() or path.read_text().strip() != account:
+                raise ValueError(f"Session no longer belongs to this account: {sid}")
 
 
-def apply(a, b, state, tests):
+def apply(a, b, state, tests, account="b"):
     steps = plan(a, b, tests)
-    owners = preflight(a, b, state, steps)
+    owners = preflight(a, b, state, steps, account)
     (b / BACKUP).mkdir(mode=0o700, exist_ok=True)
     directory = state / "claude-accounts"
     directory.mkdir(exist_ok=True)
     for sid in owners:
-        publish_owner(directory, sid)
+        publish_owner(directory, sid, account)
     for op, name in steps:
         item, dest = b / name, a / name
-        if op == "move":
+        if op == "second":
+            with item.open("rb") as own, (a / second_name(name, account)).open("xb") as out:
+                out.write(own.read())
+        elif op == "index":
+            folder = str(Path(name).parent)
+            add_index(dest, item, {Path(other).name: Path(second_name(other, account)).name
+                                   for kind, other in steps if kind == "second" and str(Path(other).parent) == folder})
+        elif op == "move":
             dest.parent.mkdir(parents=True, exist_ok=True)
             # Same-volume link then unlink gives exclusive creation, even after preflight.
             os.link(item, dest)
@@ -182,17 +222,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--test-sid", action="append", default=[], help="archive this test's history without merging it")
+    parser.add_argument("--account", default="b", help="the account's letter in Simmer (default: b)")
     args = parser.parse_args()
     home = Path(os.environ.get("SESS_CLAUDE_HOME", "~/.claude")).expanduser().absolute()
     state = Path(os.environ.get("SESS_DIR") or home / "sess").expanduser()
     try:
-        # The second account's Claude folder, as chosen in Simmer's settings.
-        other = Path(json.loads((state / "settings.json").read_text())["claude_profile_b"]).expanduser()
-        for line in preview(home, other, args.test_sid):
+        # The account's Claude folder, as chosen in Simmer's settings.
+        other = Path(json.loads((state / "settings.json").read_text())["claude_profile_" + args.account]).expanduser()
+        for line in preview(home, other, args.test_sid, args.account):
             print(line)
         if args.apply:
-            apply(home, other, state, args.test_sid)
+            apply(home, other, state, args.test_sid, args.account)
         else:
-            preflight(home, other, state, plan(home, other, args.test_sid))
+            preflight(home, other, state, plan(home, other, args.test_sid), args.account)
     except (ValueError, OSError, KeyError) as exc:
         parser.error(str(exc))

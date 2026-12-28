@@ -33,11 +33,9 @@ export function Elapsed({ started, ended }: { started?: number; ended?: number }
   )
 }
 export function AccountPill({ s }: { s: Session }) {
-  if (s.account === 'a' && s.account_history?.length)
-    return <span className="tag tag-account" aria-label="Claude account A" data-tip="Claude account A">A</span>
-  return s.account === 'b' ? (
-    <span className="tag tag-account" aria-label="Claude account B" data-tip="Claude account B">B</span>
-  ) : null
+  if (!s.account || (s.account === 'a' && !s.account_history?.length)) return null
+  const letter = s.account.toUpperCase()
+  return <span className="tag tag-account" aria-label={'Claude account ' + letter} data-tip={'Claude account ' + letter}>{letter}</span>
 }
 export function AgentPill({ s }: { s: Session }) {
   if (s.agent)

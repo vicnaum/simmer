@@ -311,6 +311,52 @@ class ContinueAccountTests(unittest.TestCase):
             source = fork
         self.assertEqual([x["account"] for x in actions.launched()[source]["account_history"]], ["a", "b"])
 
+    def add_third(self):
+        c = self.a.with_name("c")
+        c.mkdir()
+        (c / "projects").symlink_to(self.a / "projects")
+        config = json.loads((self.b / ".claude.json").read_text())
+        self.owners["c"] = config["oauthAccount"] = dict(accountUuid=str(uuid.uuid4()), organizationUuid=str(uuid.uuid4()))
+        (c / ".claude.json").write_text(json.dumps(config))
+        settings = self.store.dir / "settings.json"
+        settings.write_text(json.dumps({"claude_profile_b": str(self.b), "claude_profile_c": str(c)}))
+
+    def test_three_accounts_in_every_direction_keep_one_row(self):
+        self.add_third()
+        self.own("a")
+        self.store.rename({self.sid: "Custom"}, "user")
+        self.store.set_kept(self.sid, True)
+        self.store.set_parent("worker", self.sid)
+        source, path = self.sid, ("a", "b", "c", "b", "a", "c", "a")
+        for i, (account, target) in enumerate(zip(path, path[1:])):
+            with self.subTest(account + target):
+                self.jobs.return_value, self.jobs.side_effect = {}, None
+                self.body.update(sid=source, account=account, target=target)
+                fork = server.api_continue_account(self.request("strip" if i % 2 else "asis"))["fork"]
+                self.assertNotIn(fork, (None, source))
+                self.assertEqual(self.owner_rows(fork)[1], [dict(type="session-owner", **self.owners[target], via="login",
+                                                                 sessionId=fork)])
+                self.assertEqual((profiles.saved(source), profiles.saved(fork)), (account, target))
+                branches = self.assert_branch(fork)
+                self.assertEqual((branches[self.sid]["name"], branches[self.sid]["kept"]), ("Custom", True))
+                self.assertEqual(branches["worker"]["parent"], self.sid)
+                self.assertEqual([k for k in branches if branches[k].get("forked_from")], [])
+                source = fork
+        history = actions.launched()[source]["account_history"]
+        self.assertEqual("".join(m["account"] for m in history) + history[-1]["target"], "".join(path))
+
+    def test_continue_needs_another_account_that_shares(self):
+        self.add_third()
+        for target in ("a", "d", None, "codex"):
+            with self.subTest(target), self.assertRaisesRegex(ValueError, "before switching accounts"):
+                server.continue_context(dict(self.body, target=target))
+        c = self.a.with_name("c")
+        (c / "projects").unlink()
+        (c / "projects").mkdir()
+        with self.assertRaisesRegex(ValueError, "Configure Claude C and share"):
+            server.continue_context(dict(self.body, target="c"))
+        self.assertEqual(server.continue_context(self.body)[0].id, "b")       # B still works beside a separate C
+
     def test_migrate_legacy_copy_but_leave_task_and_failed_copies_separate(self):
         self.store.set_kept(self.sid, True)
         self.store.rename({self.sid: "Custom"}, "user")

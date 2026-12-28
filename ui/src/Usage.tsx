@@ -1,6 +1,6 @@
 import { Fragment, useState, useEffect, useRef } from 'react'
 import { useStore } from './store'
-import { ago, now, apiNote, usd, planWeek } from './format'
+import { ago, now, apiNote, usd, planWeek, accountOf, providerName } from './format'
 import { Menu, Chev, href } from './common'
 import { get } from './stream'
 type Amount = { share: number; amount: number | null }
@@ -84,7 +84,7 @@ export function Weekly({ provider }: { provider: string }) {
           <a href={typeof back === 'string' && back.startsWith('#') ? back : '#'}>← Back</a>
         </nav>
         <h1 ref={heading} tabIndex={-1}>
-          {provider === 'claude-b' ? 'Claude B' : provider === 'claude' ? 'Claude' : 'Codex'} weekly usage
+          {providerName(provider)} weekly usage
         </h1>
         <div id="usage-content">
           {report && report.resets > now() ? (
@@ -117,7 +117,7 @@ export function Details({
   const ratio = r.used_pct / (100 * elapsed),
     isUsd = r.unit === 'usd',
     label = isUsd ? 'Cost' : 'Tokens'
-  const account = provider === 'claude-b' ? 'b' : 'a'
+  const account = accountOf(provider)
   const week = planWeek(account)
   const format = isUsd ? (n: number) => usd(n, account) : tokens
   const amount = (n: number | null) => (n == null ? '-' : format(n))

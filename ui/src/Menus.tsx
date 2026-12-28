@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { useStore, preferences, needs } from './store'
-import { now } from './format'
+import { accountsOf, now } from './format'
 import { failure, perform, notice, post } from './actions'
 import { configure } from './Settings'
 import { startEditing } from './EditMode'
@@ -142,21 +142,25 @@ export function Context() {
   const waiting = useStore((st) => !!s && !!st.data && needs(s, st.data))
   const pending = useStore((st) => !!s && !!(st.picker[s.sid] || st.busy['resume:' + s.sid] || st.busy['continue-account:' + s.key]))
   const account = s?.account || 'a'
-  const destination = account === 'a' ? 'B' : 'A'
+  const accounts = useStore((st) => accountsOf(st.data?.usage).join(''))
+  // Without a second account the line shows what to set up.
+  const others = (accounts.replace(account, '') || (account === 'a' ? 'b' : 'a')).split('')
   const checkSid = s?.cli === 'claude' ? s.sid : ''
-  const [check, setCheck] = useState<{ sid: string; account: string; reason?: string }>()
-  const restriction = s && (continueRestriction(s, waiting, !!busy || sending || pending)
-    || (check?.sid === s.sid && check.account === account ? check.reason : 'Checking Claude ' + destination + '…'))
+  const [checks, setChecks] = useState<Record<string, { reason?: string }>>({})
+  const restriction = (to: string) => s && (continueRestriction(s, waiting, !!busy || sending || pending)
+    || (checks[to + s.sid] ? checks[to + s.sid].reason : 'Checking Claude ' + to.toUpperCase() + '…'))
+  const targets = others.join('')
   useEffect(() => {
-    setCheck(undefined)
+    setChecks({})
     if (!checkSid) return
     let active = true
-    post<{ reason?: string }>('continue-status', { account, sid: checkSid }).then(
-      ({ reason }) => { if (active) setCheck({ sid: checkSid, account, reason }) },
-      (e) => { if (active) setCheck({ sid: checkSid, account, reason: failure(e) }) },
-    )
+    for (const target of targets) {
+      const answer = (reason?: string) => { if (active) setChecks((old) => ({ ...old, [target + checkSid]: { reason } })) }
+      post<{ reason?: string }>('continue-status', { account, target, sid: checkSid }).then(
+        ({ reason }) => answer(reason), (e) => answer(failure(e)))
+    }
     return () => { active = false }
-  }, [checkSid, account])
+  }, [checkSid, account, targets])
   const ref = useRef<HTMLDivElement>(null)
   const close = () => useStore.setState({ context: undefined })
   useLayoutEffect(() => {
@@ -279,10 +283,10 @@ export function Context() {
               useStore.setState({ slim: s.sid })
             }, '', false, 'Make a smaller fork and resume it in the background')}
           {s.cli === 'claude' &&
-            action('Continue on ' + destination + '…', () => {
+            others.map((to) => action('Continue on ' + to.toUpperCase() + '…', () => {
               open(s)
-              panel({ kind: 'continue-account', key: s.key, target: s.sid, account })
-            }, '', !!restriction, restriction || 'Choose how much conversation to carry over to Claude ' + destination)}
+              panel({ kind: 'continue-account', key: s.key, target: s.sid, account, destination: to })
+            }, '', !!restriction(to), restriction(to) || 'Choose how much conversation to carry over to Claude ' + to.toUpperCase()))}
           {s.cli === 'claude' &&
             action('Restart with…', () => panel({ kind: 'restart', key: s.key, target: s.sid }), '',
               !s.job || (s.running && s.kind !== 'bg') || !!busy || sending || (s.holders || 0) > 1,
@@ -320,7 +324,7 @@ export function Context() {
             : parent && action(s.role === 'worker' ? 'Show as its own session' : 'Show under "' + parent.title + '"',
                 () => relation(s), '', false, 'Change where this worker appears in the sidebar')}
           {copy('Copy session id', s.sid.replace(/^codex:/, ''))}
-          {s.account !== 'b' && !canOpenTerminal(s) &&
+          {(s.account || 'a') === 'a' && !canOpenTerminal(s) &&
             copy('Copy resume command', "cd '" + s.cwd.replaceAll("'", "'\\''") + "' && claude -r " + s.sid)}
           <div className="msep" />
           {action(s.state === 'done' ? 'Unarchive session' : 'Archive session', () => askArchive(s), '', busy,

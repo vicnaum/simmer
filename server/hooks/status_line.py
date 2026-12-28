@@ -1,7 +1,7 @@
 """Claude Code status line for sessions started by sess.
 
 Saves what Simmer shows (context, model, plan limits), then prints the user's own status line, if they have one.
-Sessions of the second Claude account run it with the argument "b": their snapshots are marked as that account's, and
+Sessions of a further Claude account run it with its letter ("b"): their snapshots are marked as that account's, and
 the user's own status line comes from that account's Claude folder."""
 import json
 import os
@@ -14,7 +14,7 @@ CLAUDE_HOME = os.path.expanduser(os.environ.get("SESS_CLAUDE_HOME", "~/.claude")
 SESS_DIR = os.path.expanduser(os.environ.get("SESS_DIR") or os.path.join(CLAUDE_HOME, "sess"))
 
 
-ACCOUNT = "b" if sys.argv[1:] == ["b"] else None
+ACCOUNT = sys.argv[1] if len(sys.argv) == 2 and re.fullmatch("[b-z]", sys.argv[1]) else None
 
 
 def save(data):

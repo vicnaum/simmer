@@ -3,6 +3,7 @@ import { useStore } from './store'
 import { Menu, useClock } from './common'
 import type { Meter } from './types'
 import { open } from './controls'
+import { accountsOf, providerOf } from './format'
 import { claudeModels } from './Settings'
 import { failure, post, report, notice, Rejection, type ResponseInfo } from './actions'
 const perms = {
@@ -31,22 +32,25 @@ type Started = ResponseInfo & { job?: string; first_turn?: { status: string }; c
 export function New({ folder }: { folder: string }) {
   const usage = useStore((st) => st.data?.usage)
   const now = useClock(30000)
-  const configured = !!usage && 'claude-b' in usage
-  const [account, choose] = useState<'a' | 'b'>('a')
+  const accounts = accountsOf(usage).join('')
+  const others = accounts.slice(1)
+  const [account, choose] = useState('a')
   const [permission, setPermission] = useState('')
   const [attempt, retry] = useState(0)
-  const [reason, disable] = useState<string | null>('Checking login…')
-  const unavailable = configured ? reason : "Not configured in Simmer's settings."
+  // Why a further account can't be used, null when it can.
+  const [reasons, disable] = useState<Record<string, string | null>>({})
+  const unavailable = (id: string) =>
+    id === 'a' ? null : !others.includes(id) ? "Not configured in Simmer's settings." : id in reasons ? reasons[id] : 'Checking login…'
   useEffect(() => {
-    if (!configured) return
     let active = true
-    disable('Checking login…')
-    post<{ reason: string | null }>('claude-b-status', {}).then(
-      (status) => { if (active) disable(status.reason) },
-      () => { if (active) disable('Could not check the Claude B login.') },
-    )
+    disable({})
+    for (const id of others) {
+      const answer = (reason: string | null) => { if (active) disable((old) => ({ ...old, [id]: reason })) }
+      post<{ reason: string | null }>('account-status', { account: id }).then(
+        (status) => answer(status.reason), () => answer('Could not check the Claude ' + id.toUpperCase() + ' login.'))
+    }
     return () => { active = false }
-  }, [configured, attempt])
+  }, [others, attempt])
   const folders = useStore((st) => st.data?.order)
   const models = useStore((st) => st.data?.codex_models)
   const usual = useStore((st) => st.data?.new_session_permission)
@@ -110,7 +114,7 @@ export function New({ folder }: { folder: string }) {
   useEffect(() => {
     if (found) open(found, true)
   }, [found])
-  const blocked = cli === 'claude' && account === 'b' && !!unavailable
+  const blocked = cli === 'claude' && !!unavailable(account)
   function resetOffer() {
     ask(undefined)
     offer(false)
@@ -155,7 +159,7 @@ export function New({ folder }: { folder: string }) {
       const missingFolder = e instanceof Rejection && e.body.code === 'folder_missing'
       if (e instanceof Rejection) {
         ask(e.body.trust)
-        if (cli === 'claude' && account === 'b' && !e.body.trust) retry((n) => n + 1)
+        if (cli === 'claude' && account !== 'a' && !e.body.trust) retry((n) => n + 1)
       }
       offer(missingFolder)
       failed(!missingFolder && !(e instanceof Rejection && e.body.trust))
@@ -205,21 +209,21 @@ export function New({ folder }: { folder: string }) {
             <br />
             <textarea id="new-prompt" name="prompt" rows={5} style={{ width: '100%' }} />
           </label>
-          {cli === 'claude' && configured && (
+          {cli === 'claude' && others && (
             <fieldset className="account-choice">
               <legend>Claude account</legend>
-              {(['a', 'b'] as const).map((id) => {
-                const why = id === 'b' && unavailable
+              {accounts.split('').map((id) => {
+                const why = unavailable(id)
                 return (
                   <label key={id}>
                     <input type="radio" name="account" value={id} checked={account === id}
                       disabled={!!why} onChange={() => { resetOffer(); choose(id) }} />
                     <strong>{id.toUpperCase()}</strong>
-                    <span>{why || allowance(usage?.[id === 'a' ? 'claude' : 'claude-b'], now)}</span>
+                    <span>{why || allowance(usage?.[providerOf(id)], now)}</span>
                   </label>
                 )
               })}
-              {configured && unavailable && unavailable !== 'Checking login…' && (
+              {others.split('').some((id) => reasons[id]) && (
                 <button type="button" onClick={() => retry((n) => n + 1)}>Check again</button>
               )}
             </fieldset>

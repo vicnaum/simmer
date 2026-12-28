@@ -392,15 +392,15 @@ class Ledger:
             return
         mixed = (len(profiles) > 1
                  or any(object_of(entry).get("account_history") for entry in launches.values())
-                 or self.conn.execute("SELECT 1 FROM meters WHERE provider='claude-b' LIMIT 1").fetchone() is not None
-                 or any(claude_profiles.saved(p.name, self.sess_dir) == "b"
+                 or self.conn.execute("SELECT 1 FROM meters WHERE provider LIKE 'claude-%' LIMIT 1").fetchone() is not None
+                 or any(claude_profiles.saved(p.name, self.sess_dir) not in (None, "a")
                         for p in (self.sess_dir / "claude-accounts").glob("*") if p.is_file()))
         self.conn.execute("""CREATE TABLE legacy_claude_meters AS SELECT * FROM meters
-                             WHERE provider IN ('claude','claude-b') AND ?""", (mixed,))
+                             WHERE provider LIKE 'claude%' AND ?""", (mixed,))
         if mixed:
-            self.conn.execute("DELETE FROM meters WHERE provider IN ('claude','claude-b')")
+            self.conn.execute("DELETE FROM meters WHERE provider LIKE 'claude%'")
             # Force each available transcript to repopulate its own meter events.
-            self.conn.execute("UPDATE files SET signature='[]' WHERE provider IN ('claude','claude-b')")
+            self.conn.execute("UPDATE files SET signature='[]' WHERE provider LIKE 'claude%'")
 
     def refresh(self):
         """Ingest file appends and current status snapshots in one transaction."""
@@ -416,20 +416,19 @@ class Ledger:
             known = {row[0]: row[1:] for row in self.conn.execute(
                 "SELECT path,id,signature,offset,head,anchor FROM files")}
             shared = claude_profiles.shared(profiles)
-            if shared:
-                profiles = profiles[:1]
-            roots = [("claude" if profile.id == "a" else "claude-b", profile.home / "projects")
-                     for profile in profiles]
+            roots = [(claude_profiles.provider(profile.id), profile.home / "projects")
+                     for profile in profiles if profile.id == "a" or not claude_profiles.shares(profile)]
             for provider, root in [*roots, ("codex", self.codex_home / "sessions")]:
+                further = provider.startswith("claude-")
                 for path in root.rglob("*.jsonl"):
-                    if not shared and provider == "claude-b" and not path.resolve().is_relative_to(root):
+                    if further and not path.resolve().is_relative_to(root):
                         continue
                     moves = []
                     if provider != "codex":
                         sid = _claude_location(path)[0]
                         moves = object_of(launches.get(sid)).get("account_history", [])
-                    if shared and provider != "codex":
-                        provider = "claude-b" if claude_profiles.saved(sid, self.sess_dir) == "b" else "claude"
+                    if shared and provider != "codex" and not further:
+                        provider = claude_profiles.provider(claude_profiles.saved(sid, self.sess_dir) or "a")
                         # Discovery can precede the first registry record for a new worker.
                         if str(path) in known:
                             self.conn.execute("UPDATE files SET provider=? WHERE path=? AND provider<>?",
@@ -458,7 +457,7 @@ class Ledger:
                     continue
                 ts = timestamp(snap.get("ts"))
                 account = claude_profiles.snapshot_account(path.stem, dict(snap, ts=ts), launches, self.sess_dir)
-                provider = "claude-b" if account == "b" else "claude"
+                provider = claude_profiles.provider(account)
                 self._record_meters(provider, ts, _limits(snap))
             self.conn.commit()
         except BaseException:
@@ -533,7 +532,7 @@ class Ledger:
                 billed = provider
                 if moves and ts is not None:
                     account = claude_profiles.account_at(moves, ts)
-                    billed = "claude-b" if account == "b" else "claude"
+                    billed = claude_profiles.provider(account)
                     if category == "request":
                         detail["provider"] = billed
                 if category == "meter":
@@ -575,7 +574,7 @@ class Ledger:
     def read_period(self, provider, *, now=None, rates=None):
         """Read the current provider week from a single, read-only snapshot."""
         now = time.time() if now is None else now
-        pool = {"claude": "account", "claude-b": "account", "codex": "codex"}[provider]
+        pool = "codex" if provider == "codex" else "account"
         with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
             conn.execute("BEGIN")
             meter = conn.execute("""SELECT ts,used,resets FROM meters
@@ -595,10 +594,10 @@ class Ledger:
     def read_finished_period(self, provider, *, now=None, rates=None):
         """Read the last provider week that is over: its final meter reading and the usage up to it."""
         now = time.time() if now is None else now
-        pool = {"claude": "account", "claude-b": "account", "codex": "codex"}[provider]
+        pool = "codex" if provider == "codex" else "account"
         with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
             conn.execute("BEGIN")
-            # An account's weeks don't overlap. A reading of the other account's meter can be filed here by mistake,
+            # An account's weeks don't overlap. A reading of another account's meter can be filed here by mistake,
             # so of overlapping weeks only the one with the most readings counts.
             weeks = conn.execute("""SELECT resets,count(*) FROM meters
                 WHERE provider=? AND window='weekly' AND pool=? AND resets IS NOT NULL
@@ -906,7 +905,7 @@ def _codex_file(path, events):
 
 
 def _request_namespace(provider):
-    return "claude" if provider == "claude-b" else provider
+    return provider if provider == "codex" else "claude"
 
 
 def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
@@ -914,8 +913,8 @@ def _read_dataset(conn, since, until, codex_synthetic, *, provider=None):
     params = (since, until, provider) if provider else (since, until)
     # A shared transcript can span both subscriptions. Filter its requests
     # after reconstructing the stream, not by the current owner of the file.
-    if provider in ("claude", "claude-b"):
-        scope, params = "WHERE f.provider IN ('claude','claude-b')", (since, until)
+    if provider and provider != "codex":
+        scope, params = "WHERE f.provider LIKE 'claude%'", (since, until)
     paths = conn.execute(f"""SELECT f.id, f.path, f.provider FROM files f JOIN
         (SELECT DISTINCT file_id FROM events WHERE ts>=? AND ts<?) recent ON f.id=recent.file_id
         {scope} ORDER BY f.id""", params).fetchall()
@@ -1002,7 +1001,7 @@ def api_cost(request, overrides=None):
 
 def _price_tokens(provider, model, tokens, overrides=None):
     rates = (overrides or {}).get(model)
-    if rates is None and provider in ("claude", "claude-b"):
+    if rates is None and provider != "codex":
         rates = _sess_claude_rates(model)
     if rates is None:
         return None
@@ -1283,8 +1282,7 @@ class SessionCostReader:
                     raise sqlite3.OperationalError("Usage ledger file changed during cost refresh")
                 path, provider, _, _, _, single_agent = version
                 rows = [(pos, ts, kind, fastjson.loads(data)) for pos, ts, kind, data in events if pos is not None]
-                candidates = (_claude_file(Path(path), rows, "claude-b") if provider == "claude-b"
-                              else _claude_file(Path(path), rows) if provider == "claude" else _codex_file(Path(path), rows))
+                candidates = _codex_file(Path(path), rows) if provider == "codex" else _claude_file(Path(path), rows, provider)
                 if provider != "codex":
                     _correct_claude(candidates, api, single_agent)
                 cache.executemany(f"INSERT INTO cost_candidates VALUES ({params})",

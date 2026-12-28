@@ -27,7 +27,7 @@ from claude_profiles import Profile, records       # beside this file in the ins
 CLAUDE_HOME = os.environ.get("SESS_CLAUDE_HOME", "~/.claude")
 SESS_DIR = os.path.expanduser(os.environ.get("SESS_DIR") or os.path.join(CLAUDE_HOME, "sess"))
 CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR")
-PROFILE = Profile("b" if CONFIG_DIR else "a", Path(CONFIG_DIR or CLAUDE_HOME).expanduser())
+PROFILE = Profile("a", Path(CONFIG_DIR or CLAUDE_HOME).expanduser())     # only its folder is used here
 CONF = os.path.join(SESS_DIR, "web.json")
 MAX_WAIT = 3500          # below the 3600 s hook timeout in hooks-settings.json
 ELICITATION_WAIT = 585   # leave time for the last poll and cleanup before the 600 s hook timeout

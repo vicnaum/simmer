@@ -85,7 +85,7 @@ export function Slim({
   item?: Item
   close: () => void
   blocked: boolean
-  destination?: 'a' | 'b'
+  destination?: string
 }) {
   const { sid } = s
   const account = s.account || 'a'

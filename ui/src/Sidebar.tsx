@@ -5,7 +5,7 @@ import { dragHandlers } from './drag'
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { preferences, useStore } from './store'
 import { working, sessionFoldNames, type Order } from './layout'
-import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace, planWeek, sessionTotal } from './format'
+import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace, planWeek, sessionTotal, accountOf, accountsOf, providerName, providerOf } from './format'
 import { Chev, drawer, resize, useClock } from './common'
 import { SearchResults } from './SearchResults'
 import { AskCount, QuietDot, SessionRow } from './Row'
@@ -55,11 +55,11 @@ function Usage() {
   return (
     <div className="usage" id="usage">
       {meters &&
-        ['claude', ...('claude-b' in meters ? ['claude-b'] : []), 'codex'].map((provider) => {
-          const name = provider === 'claude-b' ? 'Claude B' : provider === 'claude' ? 'Claude' : 'Codex'
+        [...accountsOf(meters).map(providerOf), 'codex'].map((provider) => {
+          const name = providerName(provider)
           const meter = meters[provider]
           const url = '#usage/' + provider
-          const five = provider === 'claude-b' && meter?.five_hour != null ? (
+          const five = provider.startsWith('claude-') && meter?.five_hour != null ? (
             <div className="usub">5-hour {Math.round(meter.five_hour)}%{meter.five_resets ? ' · resets in ' + dur(meter.five_resets - time) : ''}</div>
           ) : null
           const link = enabled
@@ -86,7 +86,7 @@ function Usage() {
             )
           const pct = Math.round(meter.week),
             resets = meter.resets
-          const week = provider === 'codex' ? null : planWeek(provider === 'claude-b' ? 'b' : 'a')
+          const week = provider === 'codex' ? null : planWeek(accountOf(provider))
           const pace = weeklyPace(meter.week, resets, time)
           const credits = meter.reset_credits || 0
           return (

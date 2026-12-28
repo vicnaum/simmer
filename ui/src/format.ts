@@ -6,15 +6,23 @@ export function syncTime(server: number) {
 export const now = () => Date.now() / 1000 + skew
 const k = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : Math.round((n || 0) / 1000) + 'k')
 type Account = NonNullable<Session['account']>
+/** The account behind a usage provider (claude, claude-b …). Codex counts at the first account's value. */
+export const accountOf = (provider: string) => (provider.startsWith('claude-') ? provider.slice(7) : 'a')
+export const providerOf = (account: Account) => (account === 'a' ? 'claude' : 'claude-' + account)
+/** All Claude accounts, the first one first. The server lists a meter for each. */
+export const accountsOf = (usage?: Record<string, unknown> | null) =>
+  Object.keys(usage ?? {}).filter((p) => p.startsWith('claude')).map(accountOf).sort()
+/** Usage names: Claude, Claude B, Claude C … */
+export const providerName = (provider: string) =>
+  provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude' : 'Claude ' + accountOf(provider).toUpperCase()
 type PlanValue = { ratio: number; week: number }
 // What usage really costs the user, for each Claude account: the price of its plan against the API price of one full
 // week, measured by the server (plan_value.py). Until a full week has been measured for an account its ratio is 1
 // and its prices are API prices. Codex is shown at the first account's value.
 // Prices sent back to the server (cold and slim quotes) stay in API dollars: convert only for display.
-const PLANS: Record<Account, PlanValue | null> = { a: null, b: null }
+let PLANS: Partial<Record<Account, PlanValue | null>> = {}
 export function setPlanValues(values?: Partial<Record<Account, PlanValue | null>> | null) {
-  PLANS.a = values?.a ?? null
-  PLANS.b = values?.b ?? null
+  PLANS = values ?? {}
 }
 const ratio = (account: Account) => PLANS[account]?.ratio ?? 1
 /** The plan's price for one week, or null while it is unknown. */
@@ -24,7 +32,7 @@ export const planWeek = (account: Account) => PLANS[account]?.week ?? null
 type Pricing = Account | PriceSplit
 function valueOf(api: number, pricing: Pricing) {
   if (typeof pricing === 'string') return api / ratio(pricing)
-  return ((pricing.claude || 0) + (pricing.codex || 0)) / ratio('a') + (pricing['claude-b'] || 0) / ratio('b')
+  return Object.entries(pricing).reduce((sum, [provider, api]) => sum + (api || 0) / ratio(accountOf(provider)), 0)
 }
 function usd(api: number, pricing: Pricing = 'a') {
   return displayValue(valueOf(api, pricing))
@@ -38,10 +46,10 @@ export function warmPerDay(s: Pick<Session, 'ctx' | 'cost'>) {
   return ((s.ctx || 0) * (s.cost?.cache_read_per_million || 0) * 32) / 1e6
 }
 function apiNote(api: number, pricing: Pricing = 'a') {
-  const account = typeof pricing === 'string' ? pricing
-    : !pricing['claude-b'] ? 'a' : pricing.claude || pricing.codex ? 'mixed' : 'b'
-  if (account === 'mixed') return PLANS.a || PLANS.b ? `At API prices: ${apiDollars.format(api)} (mixed)` : 'At API prices'
-  const plan = PLANS[account]
+  const payers = typeof pricing === 'string' ? [pricing]
+    : [...new Set(Object.keys(pricing).filter((provider) => pricing[provider]).map(accountOf))]
+  if (payers.length > 1) return payers.some((account) => PLANS[account]) ? `At API prices: ${apiDollars.format(api)} (mixed)` : 'At API prices'
+  const plan = PLANS[payers[0] ?? 'a']
   return plan ? `At API prices: ${apiDollars.format(api)} (${Math.round(plan.ratio)}× the subscription value)` : 'At API prices'
 }
 // The server words some cold-start questions itself, with an API price in them.
@@ -62,9 +70,8 @@ export function sessionTotal(rows: Pick<Session, 'api_cost' | 'account'>[]) {
     if (cost?.usd == null) continue
     priced++
     api += cost.usd
-    const parts: PriceSplit = cost.usd_by_provider ?? { [account === 'b' ? 'claude-b' : 'claude']: cost.usd }
-    for (const key of ['claude', 'claude-b', 'codex'] as const)
-      split[key] = (split[key] || 0) + (parts[key] || 0)
+    const parts: PriceSplit = cost.usd_by_provider ?? { [providerOf(account || 'a')]: cost.usd }
+    for (const [key, usd] of Object.entries(parts)) split[key] = (split[key] || 0) + (usd || 0)
   }
   return priced ? `Recorded branch costs · ${usd(api, split)}\n${apiNote(api, split)}` : undefined
 }

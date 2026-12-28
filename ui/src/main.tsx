@@ -89,7 +89,7 @@ function App() {
   const folder = useStore((st) => st.newFolder)
   const selected = useStore((s) => s.selected)
   const searchHit = useStore((s) => s.searchHit)
-  const provider = !searchHit && /^usage\/(claude|claude-b|codex)$/.test(selected) ? selected.slice(6) : ''
+  const provider = !searchHit && /^usage\/(claude(-[b-z])?|codex)$/.test(selected) ? selected.slice(6) : ''
   const original = !searchHit && selected.startsWith('distill:')
   const session = useStore((s) => resolve(s.data, selected))
   const ready = useStore((s) => !!s.data)

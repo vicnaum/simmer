@@ -152,34 +152,50 @@ def sync_skill_links(a, b):
 
 
 def keep_conversations(settings, first):
-    """These settings of a second account, changed so that it keeps the conversations at least as long as the first."""
+    """These settings of a further account, changed so that it keeps the conversations at least as long as the first."""
     if share_claude_work.kept_days(settings) >= share_claude_work.kept_days(first):
         return settings
     return {**settings, "cleanupPeriodDays": share_claude_work.kept_days(first)}
 
 
-def protect_conversations(first, home):
+def protect_conversations(first, home, account):
     """Before a folder is linked to the first account's conversations: its own settings must not delete them."""
-    with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:b"):
+    with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:" + account):
         settings = read_claude_settings(home / "settings.json")
         safe = keep_conversations(settings, read_claude_settings(first / "settings.json"))
         if safe != settings:
             atomic_json(home / "settings.json", safe, indent=2)
 
 
-def sync_b_settings(previous=None):
-    """Mirror A on startup and source changes. Serialize with temporary /model edits."""
-    profiles = claude_profiles.configured()
-    if len(profiles) < 2:
-        return None
-    a, b = profiles
+def settings_mirror(account):
+    """Which settings Simmer copied to this account. The name without a letter is from when there was only B."""
+    return Path(SESS) / ("claude-settings-mirror" + ("" if account == "b" else "-" + account) + ".json")
+
+
+def sync_settings(previous=None):
+    """Bring every further account's settings up to date, at the start and when the first one's change. One account
+    with a problem doesn't hold up the others."""
+    done, problems = {}, []
+    for profile in claude_profiles.configured()[1:]:
+        try:
+            done[profile.id] = _sync_account(profile, (previous or {}).get(profile.id))
+        except (OSError, ValueError) as error:
+            problems.append(f"{claude_profiles.label(profile.id)}: {error}")
+    if problems:
+        raise ValueError("; ".join(problems))
+    return done or None
+
+
+def _sync_account(b, previous):
+    """Mirror A. Serialize with temporary /model edits."""
+    a = claude_profiles.get("a")
     source, target = a.home / "settings.json", b.home / "settings.json"
     if not b.home.is_dir():
         return None
-    ensure_b_hooks(b)
-    if not claude_profiles.mirrors_settings():
-        return guard_b_settings(target, source)
-    with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:b"):
+    ensure_hooks(b)
+    if not claude_profiles.mirrors_settings(b.id):
+        return guard_settings(target, source, b.id)
+    with session_lock("claude-user-settings:a"), session_lock("claude-user-settings:" + b.id):
         raw = source.read_bytes() if source.exists() else b"{}"
         stamp = (target, hashlib.sha256(raw).digest())
         if previous == stamp and target.is_file():
@@ -193,11 +209,11 @@ def sync_b_settings(previous=None):
         incoming = json.loads(raw)
         if not isinstance(incoming, dict):
             raise ValueError("Claude A settings must be a JSON object")
-        if source.resolve() == target.resolve() or target.is_symlink() or claude_profiles.configured() != profiles:
-            raise ValueError("Claude B must have independent settings")
+        if source.resolve() == target.resolve() or target.is_symlink() or b not in claude_profiles.configured():
+            raise ValueError(f"{claude_profiles.label(b.id)} must have independent settings")
         local = read_claude_settings(target)
         # Remember only key names so that deletions in A propagate after a restart.
-        index = Path(SESS) / "claude-settings-mirror.json"
+        index = settings_mirror(b.id)
         prior = read_claude_settings(index)
         old = prior.get("keys", []) if prior.get("target") == str(target) else []
         merged = {key: value for key, value in local.items() if key not in old}
@@ -224,10 +240,10 @@ def sync_b_settings(previous=None):
         return stamp
 
 
-def guard_b_settings(target, source):
-    """A second account with settings of its own: keep them, and only make sure Remote Control, push notifications
+def guard_settings(target, source, account):
+    """A further account with settings of its own: keep them, and only make sure Remote Control, push notifications
     and Claude's non-essential traffic stay off for it, and that it doesn't delete conversations it shares."""
-    with session_lock("claude-user-settings:b"):
+    with session_lock("claude-user-settings:" + account):
         local = read_claude_settings(target) if target.exists() else {}
         env = local.get("env", {})
         if not isinstance(env, dict):
@@ -241,17 +257,17 @@ def guard_b_settings(target, source):
     return (target, b"own settings")
 
 
-def watch_b_settings(previous):
+def watch_settings(previous):
     said = None
     while True:
         time.sleep(3)
         try:
-            previous = sync_b_settings(previous)
+            previous = sync_settings(previous)
             said = None
         except (OSError, ValueError) as error:
             if str(error) != said:      # once per problem, not every 3 seconds
                 said = str(error)
-                print(f"Claude B settings sync failed: {error}", file=sys.stderr, flush=True)
+                print(f"Claude account settings sync failed: {error}", file=sys.stderr, flush=True)
 
 
 def _restore_key(target, before, key):
@@ -691,7 +707,7 @@ def jobs(fresh=False, *, profile=None):
                 owner = claude_profiles.saved(sid)
                 if not owner or not claude_profiles.shared(claude_profiles.configured()):
                     # Leave out only this session (it can't be routed safely), not every session's list.
-                    print(f"jobs: both Claude accounts list {sid[:8]} and its owner is unknown: left out", flush=True)
+                    print(f"jobs: several Claude accounts list {sid[:8]} and its owner is unknown: left out", flush=True)
                     unclear.add(sid)
                     result.pop(sid, None)
                     continue
@@ -798,10 +814,10 @@ def write_hooks_settings():
         settings["env"] = {"CLAUDE_CODE_PLUGIN_DIRS": mod_bridge.MOD}
     os.makedirs(SESS, exist_ok=True)
     atomic_json(HOOKS_SETTINGS, settings, indent=1)
-    if len(claude_profiles.configured()) > 1:
-        # The second account's sessions: the same hooks, and a status line that marks its snapshots as that account's.
-        atomic_json(hooks_settings(claude_profiles.get("b")), {
-            **settings, "statusLine": {"type": "command", "command": hook("status_line.py", "b")},
+    for profile in claude_profiles.configured()[1:]:
+        # A further account's sessions: the same hooks, and a status line that marks its snapshots as that account's.
+        atomic_json(hooks_settings(profile), {
+            **settings, "statusLine": {"type": "command", "command": hook("status_line.py", profile.id)},
         }, indent=1)
 
 
@@ -828,16 +844,16 @@ def chat_hooks():
             for event, matcher in matchers.items()}
 
 def hooks_settings(profile=None):
-    if profile and profile.id == "b":
-        return os.path.join(SESS, "hooks-settings-b.json")
+    if profile and profile.id != "a":
+        return os.path.join(SESS, f"hooks-settings-{profile.id}.json")
     return HOOKS_SETTINGS
 
 
-def ensure_b_hooks(profile):
-    if profile and profile.id == "b" and not os.path.isfile(hooks_settings(profile)):
+def ensure_hooks(profile):
+    if profile and profile.id != "a" and not os.path.isfile(hooks_settings(profile)):
         write_hooks_settings()
         if not os.path.isfile(hooks_settings(profile)):
-            raise ValueError("Claude B hooks are unavailable. Check the account configuration.")
+            raise ValueError(f"{claude_profiles.label(profile.id)} hooks are unavailable. Check the account configuration.")
 
 
 def pending_permission_key(home, job):
@@ -911,7 +927,7 @@ def prepare_permission(sid, job, profile=None):
 def _launch_flags(perm_mode, name, model, *, profile=None):
     import mod_bridge
 
-    ensure_b_hooks(profile)
+    ensure_hooks(profile)
     flags = ["--settings", hooks_settings(profile), *mod_bridge.flags()]
     if perm_mode == "bypassPermissions":
         flags.append("--dangerously-skip-permissions")
@@ -970,7 +986,7 @@ def known_workspace(cwd, identity, *, account="a"):
     try:
         with open(os.path.join(SESS, "created-workspaces.json")) as stream:
             created = json.load(stream)
-            bucket = created if account == "a" else created.get("claude-b", {})
+            bucket = created if account == "a" else created.get(claude_profiles.provider(account), {})
             if bucket.get(cwd) == identity:
                 return True
     except (OSError, ValueError, AttributeError):
@@ -1035,15 +1051,11 @@ def new_session_folder(cwd, create_folder, *, account="a"):
         if not stat.S_ISDIR(folder.st_mode) or os.path.realpath(cwd) != cwd:
             raise ValueError("The new folder changed before launch.")
         with edit_json(os.path.join(SESS, "created-workspaces.json"), {}) as created:
-            bucket = created if account == "a" else created.setdefault("claude-b", {})
+            bucket = created if account == "a" else created.setdefault(claude_profiles.provider(account), {})
             bucket[cwd] = _folder_id(folder)
         yield cwd, folder
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, driver.DriverError) as e:
         raise ValueError(f"Created folder {cwd}. Couldn't start the session: {e}") from e
-
-
-def b_unavailable(profile):
-    return account_unavailable(profile)
 
 
 def account_unavailable(profile):
@@ -1075,7 +1087,7 @@ def new_session(cwd, prompt="", perm_mode="default", name=None, model=None, *, c
     """Start a brand-new background session (with sess hooks) in cwd, optionally with a first prompt."""
     profile = claude_profiles.get(account)
     driver.validate_profile_input(profile, prompt)
-    if account == "b" and (reason := b_unavailable(profile)):
+    if account != "a" and (reason := account_unavailable(profile)):
         raise ValueError(reason)
     env = profile.env()
     cmd = ["claude", "--bg"] + _launch_flags(perm_mode, name, model, profile=profile)
@@ -1194,10 +1206,10 @@ def launch_distiller(sid, cwd, perm_mode, name, model, prompt, *, fresh=False, r
     return {"job": job, "sid": actual}
 
 
-def verify_b_job(existing, profile, *, sid=None):
-    job = existing.get("id") or ""
+def verify_job(existing, profile, *, sid=None):
+    job, name = existing.get("id") or "", claude_profiles.label(profile.id)
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", job):
-        raise ValueError("couldn't identify the saved Claude B job")
+        raise ValueError(f"couldn't identify the saved {name} job")
     try:
         saved = json.loads((profile.home / "jobs" / job / "state.json").read_text())
         flags = saved["respawnFlags"]
@@ -1205,10 +1217,10 @@ def verify_b_job(existing, profile, *, sid=None):
                 or not all(isinstance(flag, str) for flag in flags)):
             raise ValueError("unexpected background job options")
     except (OSError, KeyError, TypeError, ValueError) as error:
-        raise ValueError("couldn't verify the saved Claude B job options") from error
+        raise ValueError(f"couldn't verify the saved {name} job options") from error
     if any(flag.split("=", 1)[0] in ("--remote-control", "--rc", "--remote-control-session-name-prefix",
                                      "--cloud", "--teleport", "--environment", "--allow-account-switch") for flag in flags):
-        raise ValueError("The saved Claude B job has options for Remote Control or an account switch.")
+        raise ValueError(f"The saved {name} job has options for Remote Control or an account switch.")
 
 
 def _own_command(command):
@@ -1227,7 +1239,7 @@ def _own_command(command):
     form = os.path.basename(script), args
     if ours and form == ("sess_hook.py", []):
         return hook_command("sess_hook.py")
-    if ours and form in (("status_line.py", []), ("status_line.py", ["b"])):
+    if ours and form[0] == "status_line.py" and (not args or len(args) == 1 and claude_profiles.valid(args[0])):
         return hook_command("status_line.py", *args)
     if not ours and form == ("claude_status.py", [SESS]):
         return hook_command("status_line.py", "b")
@@ -1235,7 +1247,7 @@ def _own_command(command):
 
 
 def refresh_hooks(options):
-    """Workers of the second account are started with the hook settings written out in full. Older ones
+    """Workers of a further account are started with the hook settings written out in full. Older ones
     name the place Simmer ran from at that time: point them to the installed copy. Everything else stays."""
     options = list(options)
     for i, option in enumerate(options[1:], 1):
@@ -1307,9 +1319,9 @@ def _prepare_resume(sid, cwd, perm_mode, name, model, same_session, profile, req
         raise ValueError("the background job is already running or starting")
     # Any option, even a repeated -n, makes Claude start a copy next to an existing job. So a job is always continued
     # as it was saved, also when its name in Claude's own list is an older one.
-    if existing and profile.id == "b":
-        ensure_b_hooks(profile)
-        verify_b_job(existing, profile)
+    if existing and profile.id != "a":
+        ensure_hooks(profile)
+        verify_job(existing, profile)
     if existing:
         _wait_for_end(existing.get("id"), profile=profile)
         if not required_job:  # Restart with has already installed the requested flags.
@@ -1589,6 +1601,6 @@ def restart_state(profile, job, sid):
     if not isinstance(saved, dict) or saved.get("sessionId") != sid:
         raise ValueError("The saved job no longer matches this session")
     permission_flags(saved.get("respawnFlags"))
-    if profile.id == "b":
-        verify_b_job({"id": job}, profile, sid=sid)
+    if profile.id != "a":
+        verify_job({"id": job}, profile, sid=sid)
     return path, saved

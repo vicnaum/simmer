@@ -10,7 +10,9 @@ export type Panel = {
   kind: 'move-project' | 'archive' | 'hold' | 'stick' | 'move' | 'stop' | 'notes' | 'fork' | 'restart' | 'continue-account'
   key: string
   target?: string
-  account?: 'a' | 'b'
+  account?: string
+  /** Continue on …: the other account */
+  destination?: string
   detach?: boolean
   risk?: string
 }
@@ -268,7 +270,7 @@ export function parkNotes(s: Session) {
 }
 export const canOpenTerminal = (s: Session) => s.cli === 'codex' || Boolean(s.job)
 export const command = (s: Session) =>
-  s.cli === 'codex' ? 'codex resume ' + s.sid.slice(6) : s.account !== 'b' && s.job ? 'claude attach ' + s.job : ''
+  s.cli === 'codex' ? 'codex resume ' + s.sid.slice(6) : (s.account || 'a') === 'a' && s.job ? 'claude attach ' + s.job : ''
 export const hasMove = (s: Session) => s.running && (s.cli === 'codex' ? s.codex_terminal : s.kind !== 'bg')
 export const canHold = (s: Session) => s.cli === 'claude' && s.running && !s.stripped && s.warm_until > now()
 export function terminal(s: Session) {

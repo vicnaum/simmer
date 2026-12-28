@@ -1,4 +1,5 @@
-export type PriceSplit = Partial<Record<'claude' | 'claude-b' | 'codex', number>>
+/** API dollars per payer: claude, claude-b, claude-c … and codex. */
+export type PriceSplit = Partial<Record<string, number>>
 export type SummaryCost = { usd_by_provider?: PriceSplit | null; unpriced_requests?: number } & (
   { usd: number } | { usd: null; tokens: { total: number } }
 )
@@ -12,8 +13,9 @@ export type Cost = {
 }
 export type BranchCost = Cost & { members: { sid: string; cost: Cost | null }[] }
 export type Session = {
-  account?: 'a' | 'b'
-  account_history?: { sid: string; title: string; account: 'a' | 'b'; target: 'a' | 'b'; at: number }[]
+  /** the letter of its Claude account: a is the first one */
+  account?: string
+  account_history?: { sid: string; title: string; account: string; target: string; at: number }[]
   key: string
   sid: string
   cwd: string
@@ -126,7 +128,7 @@ export type Snapshot = {
   /** agent sessions get a slim queued at 90% of their window (server setting) */
   auto_slim?: boolean
   codex_models: Model[]
-  plan_value?: { a?: { ratio: number; week: number } | null; b?: { ratio: number; week: number } | null } | null
+  plan_value?: Record<string, { ratio: number; week: number } | null> | null
   new_session_permission?: string
   setup_done?: boolean
   totals: { running: number }
