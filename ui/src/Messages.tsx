@@ -75,14 +75,25 @@ function editable(query: string) {
   const sid = q.get('sid')
   return sid && !sid.startsWith('codex:') && !q.get('agent') ? sid : undefined
 }
-function SentFiles({ input, query }: { input: string; query: string }) {
+/** A picture an agent sends. It can be sent in the same step that still draws it: then it isn't there yet. */
+function SentPicture({ src, name, path, sent }: { src: string; name: string; path: string; sent: boolean }) {
+  const [missing, miss] = useState(false)
+  if (missing)
+    return sent ? (
+      <a href="#" className="attachment-file fpath" data-path={path}>{name}</a>
+    ) : (
+      <div className="small" role="status">{name} is on its way…</div>
+    )
+  return <img src={src + (sent ? '&sent=1' : '')} alt={name} data-act="zoom" loading="lazy" onError={() => miss(true)} />
+}
+function SentFiles({ input, query, sent }: { input: string; query: string; sent: boolean }) {
   const token = useStore((s) => s.token)
   let files: string[] = [],
     caption = ''
   try {
-    const sent = JSON.parse(input)
-    files = sentPaths(sent.files)
-    if (typeof sent.caption === 'string') caption = sent.caption
+    const call = JSON.parse(input)
+    files = sentPaths(call.files)
+    if (typeof call.caption === 'string') caption = call.caption
   } catch {
     return null
   }
@@ -93,13 +104,9 @@ function SentFiles({ input, query }: { input: string; query: string }) {
       {files.map((path, i) => {
         const name = path.split('/').pop()
         return /\.(png|jpe?g|gif|webp)$/i.test(path) ? (
-          <img
-            key={i}
-            src={'/api/file-view?' + new URLSearchParams({ sid, path, token })}
-            alt={name}
-            data-act="zoom"
-            loading="lazy"
-          />
+          // The key starts it anew once it has been sent: an earlier try may have found nothing.
+          <SentPicture key={i + (sent ? 's' : '')} src={'/api/file-view?' + new URLSearchParams({ sid, path, token })}
+            name={name || path} path={path} sent={sent} />
         ) : (
           <a key={i} href="#" className="attachment-file fpath" data-path={path}>
             {name}
@@ -140,26 +147,24 @@ const Message = memo(function Message({ controls, item, r, id, query, final, new
       if (r.name === 'SendUserFile')
         return (
           <div {...attr} className="msg sent-card">
-            <SentFiles query={query} input={r.input || ''} />
+            <SentFiles query={query} input={r.input || ''} sent={!!result} />
           </div>
         )
-      const images = result?.image_refs || [],
-        files = false
+      const images = result?.image_refs || []
       return (
         <>
           <div {...disclosure(result?.error ? 'tool err' : 'tool')}>
             ⏺ <span className="n">{r.name}</span> <span className="s">{r.summary}</span>
             {!result && <span style={{ color: 'var(--faint)' }}> …</span>}
           </div>
-          {(images.length > 0 || files) && (
+          {images.length > 0 && (
             <div className="tool-imgs">
               {images.map((im, i) => image(query, im, i))}
-              {files && <SentFiles query={query} input={r.input || ''} />}
             </div>
           )}
           <div className="tool-detail" data-scroll-row={id + ':detail'}>
             <pre>{r.input}</pre>
-            {result && (result.text || (!images.length && !files)) && (
+            {result && (result.text || !images.length) && (
               <pre>{result.text || (result.images ? '[' + result.images + ' image(s)]' : '(no output)')}</pre>
             )}
           </div>

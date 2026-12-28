@@ -26,3 +26,11 @@ test('final answers show their time, the newest text also how long ago', () => {
   expect(html.match(/answer-when/g)).toHaveLength(2)
   expect(html.match(/12m ago<\/time>/g)).toHaveLength(1)
 })
+test('a sent picture is fetched anew once the call has its result', () => {
+  const call: Row = { k: 'tool', pos: 1, ts: '2026-12-28T21:57:04Z', text: '', id: 't1', name: 'SendUserFile', input: '{"files":["/w/sign.png"]}' }
+  const html = (rows: Row[]) => renderToStaticMarkup(
+    <Messages rows={rows} inserts={[]} matched={new Map()} pending={false} blocked={false} busy={false} query="sid=a" />)
+  expect(html([call])).toMatch(/sign\.png/)
+  expect(html([call])).not.toMatch(/sent=1/)
+  expect(html([call, { k: 'result', pos: 2, ts: '2026-12-28T21:57:40Z', text: 'delivered', id: 't1' }])).toMatch(/sent=1/)
+})
