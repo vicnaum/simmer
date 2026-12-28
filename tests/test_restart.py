@@ -137,6 +137,37 @@ class RestartTests(unittest.TestCase):
             self.resume.side_effect = move
             self.assertEqual(server.api_move(self.body)["sid"], self.sid)
 
+    def test_terminal_conversion_waits_for_exit_even_if_registry_disappears(self):
+        self.rec.update(kind="interactive")
+        self.kill.side_effect = None
+        with (patch.object(server, "transcript_of", return_value=str(self.file)),
+              patch.object(server, "session_profile", return_value=claude_profiles.get("b")),
+              patch.object(server, "scan", return_value={"pending": []}),
+              patch.object(server.skills_api, "require"), patch.object(server.time, "sleep"),
+              patch.object(actions, "jobs", return_value={}),
+              self.assertRaisesRegex(ValueError, "has not exited")):
+            server.api_move(self.body)
+        self.resume.assert_not_called()
+
+    def test_repair_does_not_replace_external_settings(self):
+        self.install()
+        self.saved["respawnFlags"] += ["--settings=custom.json"]
+        self.file.write_text(json.dumps(self.saved))
+        with self.assertRaisesRegex(ValueError, "custom settings"):
+            server.api_restart(self.body)
+        self.stop.assert_not_called()
+
+    def test_repair_explains_recovery_if_job_changes_after_stop(self):
+        self.install()
+        request = dict(self.body, ticket=server.api_restart(self.body)["ticket"], mode="plan")
+        def stop(job, profile):
+            self.stopped(job, profile)
+            self.file.write_text(json.dumps({**self.saved, "respawnFlags": []}))
+        self.stop.side_effect = stop
+        with self.assertRaisesRegex(ValueError, "resume the session"):
+            server.api_restart(request)
+        self.resume.assert_not_called()
+
     def test_live_mode_and_exact_job(self):
         preview = server.api_restart(self.body)
         self.assertEqual(preview["current"], "plan")

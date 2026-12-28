@@ -862,7 +862,9 @@ def with_session_hooks(flags, profile):
         return ["--settings", path, *flags]
     i = positions[0]
     end = i + (2 if options[i] == "--settings" else 1)
-    value = options[end - 1].partition("=")[2] if end == i + 1 else next(iter(options[i+1:]), "")
+    if end > len(options):
+        raise ValueError("Missing Claude settings")
+    value = options[i].partition("=")[2] if end == i + 1 else options[i + 1]
     if len(positions) == 1 and value == path:
         return flags
     if len(positions) != 1 or not value.lstrip().startswith("{"):

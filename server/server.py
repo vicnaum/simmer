@@ -6322,15 +6322,13 @@ def api_restart(body):
         raise ValueError("The session folder is unavailable.")
     repair = body.get("repair") is True
     preview = restart_preview(sid, profile, job, flags, rec, repair)
-    if repair:
-        flags = actions.with_session_hooks(flags, profile)
+    launch_flags = actions.with_session_hooks(flags, profile) if repair else flags
     if "mode" not in body:
         return {**preview, "current": current_permission(sid, job, rec, flags)}
     mode = body["mode"]
     if mode not in actions.RESTART_MODES:
         raise ValueError("Choose a supported permission mode")
-    _, updated = actions.permission_flags(flags, mode)
-    flags = saved["respawnFlags"]
+    _, updated = actions.permission_flags(launch_flags, mode)
     if body.get("ticket") != preview["ticket"] or (preview["risks"] and body.get("confirm") is not True):
         raise ValueError("The session changed or needs confirmation. Reopen Restart with… to review it.")
     if outbox.for_session(sid):
@@ -6342,12 +6340,17 @@ def api_restart(body):
         if not latest or restart_preview(sid, profile, job, flags, latest, repair)["ticket"] != preview["ticket"]:
             raise ValueError("The session changed. Reopen Restart with… to review it.")
         stop_for_restart(profile, job, rec["pid"])
-    if live_rec(sid) or session_profile(sid) != profile:
-        raise ValueError("The session changed during restart. No permissions changed.")
-    path, stopped = actions.restart_state(profile, job, sid)
-    if stopped["respawnFlags"] != flags or stopped.get("state") in ("starting", "working", "queued"):
-        raise ValueError("The saved job changed during restart. No permissions changed.")
-    actions.atomic_json(path, {**stopped, "respawnFlags": updated})
+    try:
+        if live_rec(sid) or session_profile(sid) != profile:
+            raise ValueError("The session changed during restart. No permissions changed.")
+        path, stopped = actions.restart_state(profile, job, sid)
+        if stopped["respawnFlags"] != flags or stopped.get("state") in ("starting", "working", "queued"):
+            raise ValueError("The saved job changed during restart. No permissions changed.")
+        actions.atomic_json(path, {**stopped, "respawnFlags": updated})
+    except (ValueError, OSError) as error:
+        if not rec:
+            raise
+        raise ValueError(f"Restart interrupted. Refresh and resume the session from Simmer if stopped. {error}") from error
     expected = None
     try:
         result = actions.resume(sid, cwd, same_session=True, profile=profile, required_job=job)
