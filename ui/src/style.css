@@ -91,6 +91,8 @@ aside { position: relative; background: var(--side); border-right: 1px solid var
 .proj.subproj { margin: 10px 0 4px 12px; padding-left: 6px; border-left: 1px solid var(--line); }
 .proj.subproj > .ph { font-size: 12px; }
 .proj.collapsed .items { display: none; }
+/* Folded projects in a row read as a list of names. */
+.proj.collapsed + .proj.collapsed { margin-top: 2px; }
 .ph input.rename, .ti input.rename { font: inherit; width: 100%; padding: 1px 6px; border-radius: 5px; }
 .item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; padding: 6px 8px;
   border-radius: 8px; cursor: pointer; }

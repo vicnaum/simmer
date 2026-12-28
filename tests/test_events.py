@@ -136,6 +136,30 @@ class StreamTest(unittest.TestCase):
         self.data["auto_slim"] = False
         self.assertEqual(events.changes(before, events.normalize(self.data)), {"auto_slim": False})
 
+    def test_a_new_page_shows_the_last_list_while_the_next_one_is_still_being_built(self):
+        first = self.stream()
+        building, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        def slow(*_args, **_kw):
+            building.set()
+            go_on.wait(10)
+            self.row["title"] = "renamed"
+            return self.data
+        self.snapshot.side_effect = slow
+        self.hub.changed()
+        self.assertTrue(building.wait(5))
+        start = time.monotonic()
+        second = self.stream()              # gets its list although the next one is stuck
+        self.assertLess(time.monotonic() - start, 2)
+        go_on.set()
+        for page in (first, second):
+            self.assertEqual(receive(page, "patch")["sessions"], {"branch": {"title": "renamed"}})
+
+    def test_a_list_from_long_ago_is_not_shown(self):
+        self.hub.latest = {30: (time.time() - events.LATEST_FOR - 1, {"order": ["/old"]})}
+        self.stream()                       # checks that the order is the present one
+
     def test_idle_and_removal(self):
         self.data["usage"] = {"claude": {"week": 10, "pace": 1}}
         before = events.normalize(self.data)

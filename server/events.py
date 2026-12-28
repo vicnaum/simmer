@@ -115,6 +115,9 @@ def changes(old, new):
     return diff
 
 
+LATEST_FOR = 120     # seconds the last finished list is good enough to start a page with
+
+
 class Page:
     def __init__(self, days, sid, cursor):
         self.days = days
@@ -136,6 +139,7 @@ class Hub:
         self.watcher = None
         self.generation = 0
         self.rev = 0
+        self.latest = {}     # days -> (when, the last finished list), for a page that has just opened
 
     def changed(self):
         with self.condition:
@@ -170,6 +174,7 @@ class Hub:
                     if d not in lists:
                         data = self.snapshot(d, force=force)
                         lists[d] = normalize(data)
+                        self.latest[d] = time.time(), lists[d]
                         # The legacy route may reuse a snapshot for 1.5 s
                         # after a change. Retry until the revision catches up.
                         if data.get("rev", current) != current:
@@ -246,6 +251,10 @@ class Hub:
             with self.condition:
                 self.pages.add(page)
                 rev = self.rev
+                # The next list can take a minute on a busy Mac. Until then the page shows the last one, not nothing.
+                at, known = self.latest.get(days, (0, None))
+                if known and time.time() - at < LATEST_FOR:
+                    page.pending = rev, {**known, "now": time.time()}
                 if self.worker is None:
                     self.worker = threading.Thread(target=self._run, args=(self.generation,),
                                                    daemon=True, name="sess-events")
