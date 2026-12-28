@@ -766,6 +766,11 @@ button.archgroup { border-top: 1px solid var(--line); }
 .setup-tool > div { min-width: 0; }
 .setup-second { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .setup-second input { flex: 1; min-width: 220px; }
+.account-plan { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.account-plan form { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.account-plan input { width: 80px; }
+.account-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.account-actions:empty { display: none; }
 .setup-command { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .setup-command code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
 .setup-check { display: flex; align-items: center; gap: 12px; margin-top: 14px; }

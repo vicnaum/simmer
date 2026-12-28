@@ -3,7 +3,7 @@ import { useStore } from './store'
 import { Menu } from './common'
 import { get } from './stream'
 import { failure, post } from './actions'
-import { shellPath } from './format'
+import { Accounts, Command, Login } from './Accounts'
 
 type Tool = { found: boolean; version?: string; logged_in?: boolean }
 type Status = {
@@ -32,150 +32,6 @@ const tools = [
     help: 'https://developers.openai.com/codex/cli',
   },
 ] as const
-
-function Command({ text }: { text: string }) {
-  const [copied, set] = useState(false)
-  useEffect(() => {
-    if (!copied) return
-    const id = setTimeout(() => set(false), 1500)
-    return () => clearTimeout(id)
-  }, [copied])
-  return (
-    <span className="setup-command">
-      <code>{text}</code>
-      <button
-        type="button"
-        data-tip="Copy this command, then run it in Terminal"
-        onClick={() => void navigator.clipboard.writeText(text).then(() => set(true))}
-      >
-        {copied ? 'Copied' : 'Copy'}
-      </button>
-    </span>
-  )
-}
-
-type SecondStatus = {
-  folder: string | null
-  home?: string
-  shared?: boolean
-  logged_in?: boolean
-  problem?: string | null
-  error?: string
-  own_settings?: boolean
-}
-
-/** An optional second Claude login (for example work and personal), in a Claude folder of its own. */
-export function SecondAccount() {
-  const [status, set] = useState<SecondStatus>()
-  const [folder, type] = useState('')
-  const [busy, work] = useState(false)
-  const [error, fail] = useState('')
-  const load = useCallback(async (retry = false) => {
-    work(true)
-    fail('')
-    try {
-      // Check again also retries what an open session of the account held up (turning Remote Control off).
-      const next = retry
-        ? await post<SecondStatus>('second-account', { check: true })
-        : await get<SecondStatus>('/api/second-account')
-      set(next)
-      type((old) => old || next.folder || '')
-    } catch (e) {
-      fail(failure(e))
-    } finally {
-      work(false)
-    }
-  }, [])
-  useEffect(() => void load(), [load])
-  async function use(value: string) {
-    work(true)
-    fail('')
-    try {
-      const next = await post<SecondStatus>('second-account', { folder: value })
-      set(next)
-      type(next.folder || '')
-      useStore.setState({})
-    } catch (e) {
-      fail(failure(e))
-    } finally {
-      work(false)
-    }
-  }
-  const home = status?.home || status?.folder || folder || '<folder>'
-  const changed = folder.trim() !== (status?.folder || '')
-  return (
-    <>
-      <h3>Second Claude account</h3>
-      <p className="small">
-        Optional: a second Claude subscription next to your usual one, for example for work. It keeps its login in a
-        folder of its own. New sessions then let you choose the account, the sidebar shows both accounts’ plan usage,
-        and a session can continue on the other account. A new, empty folder shares your conversations with the first
-        account; a folder that already has its own sessions is used as it is. A folder without its own settings.json
-        follows your first account’s settings; one with its own keeps them. Either way Simmer turns Remote Control and
-        Claude’s non-essential network traffic off for this account.
-      </p>
-      <div className="setup-second">
-        <input
-          type="text"
-          value={folder}
-          placeholder="~/.claude-work"
-          aria-label="Folder for the second Claude account"
-          onChange={(e) => type(e.target.value)}
-        />
-        <button
-          type="button"
-          disabled={busy || !folder.trim() || !changed}
-          data-tip="Use this folder for the second Claude account (made if it doesn’t exist)"
-          onClick={() => void use(folder)}
-        >
-          {busy && changed ? 'Saving…' : 'Use this folder'}
-        </button>
-        {status?.folder && (
-          <button
-            type="button"
-            disabled={busy}
-            data-tip="Stop using a second account. Its folder and login stay where they are."
-            onClick={() => void use('')}
-          >
-            Remove
-          </button>
-        )}
-      </div>
-      {status?.folder && (
-        <div className="setup-tool">
-          <span className={'setup-mark' + (status.logged_in && !status.problem ? ' ok' : '')} aria-hidden="true">
-            {busy ? '…' : status.logged_in && !status.problem ? '✓' : '–'}
-          </span>
-          <div>
-            <b>Claude B</b>{' '}
-            <span className="small">
-              {busy
-                ? 'Checking…'
-                : status.error || (status.logged_in ? status.problem || 'ready' : 'not logged in')}
-              {!busy && !status.error && (status.shared ? ' · shares conversations with your first account'
-                : ' · keeps its own conversations')}
-              {!busy && !status.error && (status.own_settings ? ' · keeps its own settings' : ' · settings follow your first account')}
-            </span>
-            {!busy && !status.error && !status.logged_in && (
-              <div className="setup-fix">
-                <span className="small">Log in with the second account: run in Terminal, then Check again:</span>
-                <Command text={'CLAUDE_CONFIG_DIR=' + shellPath(home) + ' claude auth login'} />
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-      {status?.folder && (
-        <div className="setup-check">
-          <button type="button" disabled={busy} data-tip="Check the second account’s login again" onClick={() => void load(true)}>
-            {busy ? 'Checking…' : 'Check again'}
-          </button>
-        </div>
-      )}
-      {error && <div className="new-error">{error}</div>}
-    </>
-  )
-}
 
 /** Live switch: agent sessions slim themselves when their context is nearly full. */
 export function SlimSetting() {
@@ -288,7 +144,8 @@ export function Setup() {
               <span className="small">
                 {!tool ? 'Checking…' : ok ? 'ready · ' + tool.version : tool.found ? 'not logged in' : 'not installed'}
               </span>
-              {tool && !ok && (
+              {tool?.found && !ok && key === 'claude' && <Login account="a" command={login} done={load} />}
+              {tool && !ok && !(tool.found && key === 'claude') && (
                 <div className="setup-fix">
                   <span className="small">
                     Run in Terminal, or{' '}
@@ -382,7 +239,7 @@ export function Setup() {
         {error && <span className="new-error">{error}</span>}
       </div>
       {!first && <SlimSetting />}
-      {!first && <SecondAccount />}
+      {!first && <Accounts />}
     </div>
   )
 }
