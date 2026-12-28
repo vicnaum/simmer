@@ -5,6 +5,7 @@ import type { Snapshot, Session, Project } from './types'
 export const groupFields = [
   'key',
   'cwd',
+  'title',
   'sid',
   'running',
   'agent_only',
@@ -24,7 +25,7 @@ export const groupFields = [
   'pending',
   'failed', 'downgraded',
 ] as const
-export const searchFields = ['title', 'name', 'agent', 'agent_was', 'last_prompt', 'claude_name'] as const
+export const searchFields = ['name', 'agent', 'agent_was', 'last_prompt', 'claude_name'] as const
 export type LayoutSession = Pick<Session, (typeof groupFields)[number]> &
   Partial<Pick<Session, (typeof searchFields)[number]>>
 type LayoutProject = Omit<Project, 'api_cost'>
@@ -66,6 +67,9 @@ export type Group = {
   selected: boolean
   last: number
 }
+
+/** By name as a person reads it: no case, "2" before "10". */
+const { compare: byName } = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
 function activity(s: LayoutSession) {
   return s.last_activity || s.last || s.updated || s.req_sent || s.started_at || 0
@@ -176,18 +180,17 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
   }
 
   const kids = new Map<string, LayoutSession[]>()
+  // What is open stays where it is, by name: a start, a wake or an answer must not move it. Closed ones go by recency.
   function rowSort(a: LayoutSession, b: LayoutSession) {
+    const live = familyLive(a)
     const before = order?.rows.get(a.key) ?? Infinity
     const after = order?.rows.get(b.key) ?? Infinity
     return (before === after ? 0 : before - after) ||
-      Number(b.running) - Number(a.running) ||
+      Number(familyLive(b)) - Number(live) ||
       Number(starred(b)) - Number(starred(a)) ||
-      (a.running && b.running
-        ? (b.started_at || b.req_sent || 0) - (a.started_at || a.req_sent || 0)
-        : activity(b) - activity(a)) ||
+      (live ? byName(a.title || '', b.title || '') : activity(b) - activity(a)) ||
       a.key.localeCompare(b.key)
   }
-  needsRows.sort(rowSort)
   for (const key of included) {
     const parent = familyParent.get(key)
     if (!parent) continue
@@ -195,7 +198,6 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
     siblings.push(data.sessions[key])
     kids.set(parent.key, siblings)
   }
-  for (const siblings of kids.values()) siblings.sort(rowSort)
   const liveFamily = new Map<string, boolean>()
   const frontFamily = new Map<string, boolean>()
   function familyFront(s: LayoutSession): boolean {
@@ -214,6 +216,8 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
     liveFamily.set(s.key, live)
     return live
   }
+  needsRows.sort(rowSort)
+  for (const siblings of kids.values()) siblings.sort(rowSort)
   const selectedFamily = new Set<string>()
   for (let key = selected; key && included.has(key) && !selectedFamily.has(key); key = familyParent.get(key)?.key)
     selectedFamily.add(key)
@@ -246,7 +250,7 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
   let restCount = 0
   for (const [path, p] of groups) {
     const parent = groups.get(parents.get(path) || '')
-    p.top.sort(order ? rowSort : (a, b) => Number(familyLive(b)) - Number(familyLive(a)) || rowSort(a, b))
+    p.top.sort(rowSort)
     p.folds.recent.sort(rowSort)
     p.folds.older.sort(rowSort)
     p.folds.archived.sort(rowSort)
@@ -261,7 +265,8 @@ export function organize(data: LayoutInput, onlyWorking: boolean, query: string,
   const projectSort = (a: Group, b: Group) => {
     const x = order?.projects.get(a.project.cwd) ?? Infinity
     const y = order?.projects.get(b.project.cwd) ?? Infinity
-    return (x === y ? 0 : x - y) || b.last - a.last || a.project.cwd.localeCompare(b.project.cwd)
+    return (x === y ? 0 : x - y) || Number(b.live) - Number(a.live) ||
+      (a.live ? byName(a.project.name || '', b.project.name || '') : b.last - a.last) || a.project.cwd.localeCompare(b.project.cwd)
   }
   // With search and the working toggle, all selected rows belong to the same list.
   if (searching || filtering) open.push(...recentProjects.splice(0))
@@ -276,7 +281,7 @@ export function rank(row: LayoutSession, searching: boolean) {
   return JSON.stringify([
     row.cwd, row.sid, row.original_cwd, row.running, row.agent_only, row.status,
     working(row), row.failed, !!row.downgraded, row.kept, row.role, row.parent, row.state,
-    row.running ? row.started_at || row.req_sent : activity(row),
+    row.title, row.running ? 0 : activity(row),
     row.running ? 0 : row.last_prompt_at,
     searching && searchFields.map((field) => row[field]),
   ])

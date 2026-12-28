@@ -51,9 +51,12 @@ test('patch preserves pending overlay and skips layout work for text changes', (
   receive('snapshot', snapshot())
   const previous = useStore.getState()
   useStore.setState({ optimistic: { sessions: { parent: { title: 'pending' } } } })
+  receive('patch', { sessions: { parent: { last_prompt: 'p' } } })
+  expect(useStore.getState().layoutRevision).toBe(previous.layoutRevision)
+  // A new title can move the row: open sessions are listed by name.
   receive('patch', { sessions: { parent: { title: 'old', last_prompt: 'p' } } })
   const next = useStore.getState()
-  expect(next.layoutRevision).toBe(previous.layoutRevision)
+  expect(next.layoutRevision).not.toBe(previous.layoutRevision)
   expect(next.data?.sessions.parent.title).toBe('pending')
   expect(next.server?.sessions.parent.title).toBe('old')
   useStore.setState({ optimistic: {} })
@@ -132,10 +135,10 @@ test('folded workers keep counts without row entries', () => {
   expect(merged.roots).toBe(open.roots)
   expect(merged.badges).toEqual(next.badges)
 })
-test('running rank uses start time and stopped rank tracks recent activity', () => {
-  const r = row('a', { started_at: 1, last_activity: 120 })
+test('activity re-sorts stopped rows, never running ones', () => {
+  const r = row('a', { running: true, started_at: 1, last_activity: 120 })
   const compare = (s: Session) => rank(s, false)
-  expect(compare({ ...r, req_sent: 80, last_activity: 181 })).toBe(compare(r))
+  expect(compare({ ...r, started_at: 70, req_sent: 80, last_activity: 181 })).toBe(compare(r))
   r.running = false
   expect(compare({ ...r, last_activity: 180 })).not.toBe(compare(r))
 })
@@ -384,4 +387,39 @@ test('opening a session unfolds its project and those around it, and no other', 
   expect(useStore.getState().prefs.projectClosed).toEqual({
     '/project': false, '/project/tree': false, '/projects': true, '/other': true,
   })
+})
+
+test('open sessions and projects are listed by name and keep their place, closed ones by recency', () => {
+  const data = snapshot()
+  const rows = (names: [string, Partial<Session>][]) =>
+    Object.fromEntries(names.map(([title, fields]) => [title, row(title, { title, state: 'active', ...fields })]))
+  data.sessions = rows([
+    ['beta', { running: true, started_at: 9, last_activity: 1 }],
+    ['Alpha 10', { running: true, started_at: 1, last_activity: 99 }],
+    ['alpha 2', { running: true, started_at: 5, last_activity: 5 }],
+    ['starred', { running: true, kept: true }],
+    ['z closed', { running: false, kept: true, last_activity: 50 }],
+    ['a closed', { running: false, kept: true, last_activity: 40 }],
+  ])
+  const names = () => {
+    const group = organize(data, false, '').open[0]
+    return [group.top.map((s) => s.title), group.folds.recent.map((s) => s.title)]
+  }
+  const before = names()
+  expect(before).toEqual([['starred', 'alpha 2', 'Alpha 10', 'beta'], ['z closed', 'a closed']])
+  Object.assign(data.sessions.beta, { started_at: 999, last_activity: 999, status: 'busy' })
+  expect(names()).toEqual(before)
+
+  data.projects = Object.fromEntries(['/w/one', '/w/two', '/w/three', '/w/four'].map((cwd, i) =>
+    [cwd, { ...data.projects['/project'], cwd, short: cwd, name: cwd.slice(3), last: i, sessions: [] }]))
+  data.order = Object.keys(data.projects)
+  data.sessions = {
+    two: row('two', { cwd: '/w/two', running: true, last_activity: 900 }),
+    one: row('one', { cwd: '/w/one', running: true, last_activity: 1 }),
+    three: row('three', { cwd: '/w/three', running: false, kept: true, last_activity: 10 }),
+    four: row('four', { cwd: '/w/four', running: false, kept: true, last_activity: 20 }),
+  }
+  const view = organize(data, false, '')
+  expect(view.open.map((g) => g.project.name)).toEqual(['one', 'two'])
+  expect(view.recent.map((g) => g.project.name)).toEqual(['four', 'three'])
 })

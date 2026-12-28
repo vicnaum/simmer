@@ -39,7 +39,7 @@ function regroup(data: Work) {
       p.starred,
       p.archived,
       searching && p.folder,
-      searching && p.name,
+      p.name,
       p.last,
       p.sessions,
     ])
