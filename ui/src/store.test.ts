@@ -450,3 +450,25 @@ test('the filter finds closed projects by name, also older and nested ones, and 
   expect(view('website')).toMatchObject({ recent: ['/w/bike'], bike: [false, ['/w/bike/site']] })
   expect(view('nothing')).toMatchObject({ open: ['/w/open'], recent: [], rest: [] })
 })
+
+test('folding the recent projects leaves the open ones alone, also when their parent folder is a recent project', () => {
+  const data = snapshot()
+  const base = data.projects['/project']
+  data.projects = Object.fromEntries((['/', '/open', '/bike', '/bike/site'] as const).map((cwd, i) =>
+    [cwd, { ...base, cwd, short: cwd, folder: cwd, name: cwd, last: 9 - i, sessions: [], starred: false }]))
+  data.order = Object.keys(data.projects)
+  const now = Date.now() / 1000
+  data.sessions = {
+    home: row('home', { cwd: '/', running: false, kept: true, last_activity: now }),
+    open: row('open', { cwd: '/open', running: true }),
+    bike: row('bike', { cwd: '/bike', running: false, kept: true, last_activity: now }),
+    site: row('site', { cwd: '/bike/site', running: false, kept: true, last_activity: now }),
+  }
+  const { roots } = plan(data, {
+    query: '', prefs: { ...useStore.getState().prefs, allProjects: false, projectClosed: { '/bike': true } },
+    expansion: { workers: {}, stopped: {} }, projectFilter: '',
+  } as Settings)
+  expect(roots!.open).toEqual(['/open'])
+  expect(roots!.recent).toContain('/')
+  expect([...roots!.recentPaths].sort()).toEqual(['/', '/bike', '/bike/site'])
+})
