@@ -834,6 +834,27 @@ class ColdSlimSendTest(unittest.TestCase):
             self.assertEqual(server.restart_slim(self.source, "strip", 3, stop_work=True)["sid"], self.fork)
         self.stop.assert_called_once_with("original")
 
+    def test_a_slim_that_fails_after_the_stop_starts_the_same_session_again(self):
+        server._send_progress[(self.source, self.message)] = "slimming"
+        self.addCleanup(server._send_progress.clear)
+        timeout = subprocess.TimeoutExpired("stripper", 300)
+        with (patch.object(server, "slim_into_fork", side_effect=RuntimeError(f"stripper failed: {timeout}")),
+              patch.object(server, "resume_claude", return_value={"sid": self.source, "job": "original"}) as resumed):
+            with self.assertRaisesRegex(ValueError, "runs again as before, but slimming failed"):
+                server.restart_slim(self.source, "strip", 3)
+            self.stop.assert_called_once_with("original")
+            resumed.assert_called_once()
+            self.assertEqual(resumed.call_args.args[0], self.source)
+            self.assertTrue(resumed.call_args.kwargs["same_session"])
+
+    def test_a_failed_slim_says_so_when_the_session_cannot_start_again(self):
+        server._send_progress[(self.source, self.message)] = "slimming"
+        self.addCleanup(server._send_progress.clear)
+        with (patch.object(server, "slim_into_fork", side_effect=RuntimeError("boom")),
+              patch.object(server, "resume_claude", side_effect=ValueError("no room"))):
+            with self.assertRaisesRegex(ValueError, "Stopped the source.*boom.*no room.*Resume the original"):
+                server.restart_slim(self.source, "strip", 3)
+
     def test_busy_slim_request_neither_stops_nor_queues(self):
         self.source_job["status"] = "busy"
         with patch.object(server, "queue_message") as queue:

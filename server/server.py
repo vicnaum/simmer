@@ -4109,7 +4109,18 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
         if fork:
             raise SlimRestartFailed(fork, e) from e
         if stopped:
-            raise ValueError(f"Stopped the source, but slimming failed: {e}. Resume the original from Simmer.") from e
+            # Never leave it lying there stopped: on 28 Dec 2026 a slim hit a time limit and an agent was simply gone.
+            failed = f"slimming failed: {str(e)[:300]}"
+            if rec.get("kind") != "bg":
+                raise ValueError(f"Stopped the source, but {failed}. Resume the original from Simmer.") from e
+            if phase:
+                phase("waking the original")
+            try:
+                resume_claude(sid, path, {**f, "model": wake_model(h, f, path)}, cwd=cwd, same_session=True)
+            except (OSError, RuntimeError, ValueError, driver.DriverError, subprocess.SubprocessError) as again:
+                raise ValueError(f"Stopped the source, but {failed}. It could not be started again either: "
+                                 f"{again}. Resume the original from Simmer.") from e
+            raise ValueError(f"The session runs again as before, but {failed}") from e
         raise
     finally:
         _live_cache["at"] = 0
