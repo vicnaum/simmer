@@ -73,6 +73,9 @@ def proposal(folder=None):
     return letter
 
 
+_refused = {}        # account -> why Claude refused the last question, although the login is valid (a plan that ended)
+
+
 def card(profile):
     """What the settings page shows of one account. Asks Claude about the login, so this takes a moment."""
     account = profile.id
@@ -83,7 +86,8 @@ def card(profile):
            "expired": bool(expires and expires < time.time()), "email": status.get("email"),
            "plan": {"name": plan[0], "price": plan[1]} if plan else None, "price": price,
            "same_as": claude_profiles.same_login(profile) if account != "a" else None,
-           "problem": actions.account_unavailable(profile, status) if account != "a" or not status else None,
+           "problem": (actions.account_unavailable(profile, status) if account != "a" or not status else None)
+           or _refused.get(account),
            # Changes with every login, so the page sees when one that was started is done.
            "stamp": hashlib.sha256(repr((status.get("loggedIn"), status.get("loginExpiresAt"),
                                          claude_profiles.identity(profile))).encode()).hexdigest()[:16]}
@@ -104,9 +108,16 @@ def overview():
 
 
 def recheck(account):
-    """Check again: first what an open session of the account held up, turning Remote Control off."""
+    """Check again: first what an open session of the account held up, turning Remote Control off. Then a real question:
+    a login stays valid when its plan has ended, and only an answer shows that."""
     problem = status(account, retry=True).get("problem") if account != "a" else None
-    now = card(claude_profiles.get(account))
+    profile = claude_profiles.get(account)
+    if not problem:
+        try:
+            read_usage(profile)
+        except ValueError as error:
+            problem = str(error)
+    now = card(profile)
     return {**now, "problem": problem or now["problem"]}
 
 
@@ -132,12 +143,14 @@ def read_usage(profile):
                                     text=True, timeout=90, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as error:
             raise ValueError(f"Claude didn't answer: {type(error).__name__}") from error
-    now, windows = time.time(), {}
+    now, windows, refused = time.time(), {}, None
     for line in result.stdout.splitlines():
         try:
             row = json.loads(line)
         except ValueError:
             continue
+        if isinstance(row, dict) and row.get("type") == "result" and row.get("is_error"):
+            refused = " ".join(str(row.get("result") or "").split())[:300]
         if isinstance(row, dict) and row.get("type") == "rate_limit_event":
             limits = usage_ledger.limits_of(row)
             # The event itself is about one limit; all of them are inside (seen with 2.1.356).
@@ -145,6 +158,12 @@ def read_usage(profile):
             for _, window, _, _, used, resets in usage_ledger.meter_rows("claude", now, limits):
                 windows[{"5-hour": "five_hour", "weekly": "seven_day"}[window]] = {
                     "used_percentage": round(used, 2), "resets_at": resets}
+    # A used-up limit is an error too, but it comes with the usage and passes by itself.
+    if refused and not windows:
+        _refused[profile.id] = refused
+        actions.DIALOGS.bump()
+        raise ValueError(refused)
+    _refused.pop(profile.id, None)
     if not windows:
         raise ValueError("Claude's answer had no usage in it.")
     name = f"usage-{profile.id}"

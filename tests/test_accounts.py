@@ -422,6 +422,18 @@ class SecondAccountTest(unittest.TestCase):
             events[1:] = []
             with self.assertRaisesRegex(ValueError, "no usage"):
                 accounts.read_usage(claude_profiles.get("b"))
+            # The login is valid, but Claude refuses to answer (HTTP 403, seen when a payment had failed).
+            answer = events[1:]
+            events[1:] = [{"type": "result", "is_error": True, "result": "Claude Code can't use your Claude "
+                           "subscription, usually because your plan has ended or a payment is past due"}]
+            self.assertIn("payment is past due", accounts.recheck("b")["problem"])
+            card = accounts.card(claude_profiles.get("b"))
+            self.assertTrue(card["logged_in"])
+            self.assertIn("payment is past due", card["problem"])       # also when the page is opened again
+            events[1:] = [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+                "seven_day": {"utilization": 0.1, "resetsAt": soon}}}}, *answer]
+            self.assertIsNone(accounts.recheck("b")["problem"])
+            self.assertIsNone(accounts.card(claude_profiles.get("b"))["problem"])
 
     def test_remove_keeps_the_folder(self):
         b = self.root / "work"

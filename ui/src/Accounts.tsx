@@ -192,7 +192,7 @@ export function AccountCard({ card, busy, act }: {
           )}
           {further && (
             <button type="button" disabled={busy} onClick={() => act({ action: 'check' }, card.account)}
-              data-tip="Check this account’s login again">
+              data-tip="Checks the login and asks Claude one very short question. It uses a little of this account’s limit.">
               {busy ? 'Checking…' : 'Check again'}
             </button>
           )}
