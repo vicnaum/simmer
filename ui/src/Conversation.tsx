@@ -130,6 +130,39 @@ function ChatFrame({
   )
 }
 type Page = 'initial' | 'before' | 'after'
+/** Sits at the end of what is loaded and fetches the next part before the reader gets there.
+ *  After an error it waits for a click, so a failing server isn't asked again and again. */
+function More({ page, loading, error, load }: { page: 'before' | 'after'; loading: boolean; error?: string; load: () => void }) {
+  const mark = useRef<HTMLDivElement>(null)
+  const run = useRef(load)
+  useLayoutEffect(() => {
+    run.current = load
+  })
+  // Observing anew after every load also continues when the new part didn't fill the screen.
+  useEffect(() => {
+    if (loading || error) return
+    const observer = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && run.current(), {
+      root: mark.current!.closest('.conv'),
+      rootMargin: '900px 0px',
+    })
+    observer.observe(mark.current!)
+    return () => observer.disconnect()
+  }, [loading, error])
+  return (
+    <div className={'more ' + page} ref={mark} role="status">
+      {error ? (
+        <>
+          <button data-tip="Try loading these messages again" onClick={load}>Retry</button>{' '}
+          <span className="control-error">{error}</span>
+        </>
+      ) : (
+        <>
+          <span className="control-spinner" aria-hidden="true" /> {page === 'before' ? 'Loading earlier messages…' : 'Loading later messages…'}
+        </>
+      )}
+    </div>
+  )
+}
 const noMatchedItems = new Map<number, Item>()
 const noInserts: [] = []
 function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
@@ -139,6 +172,16 @@ function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
   const [error, setError] = useState<{ page: Page; message: string }>()
   const current = useRef<AbortController | null>(null)
   const scroll = useRef<'center' | { top: number; height: number } | undefined>(undefined)
+  const centered = useRef<number | undefined>(undefined)
+  function center(pane: HTMLElement) {
+    const row = pane.querySelector<HTMLElement>('[data-message-hit]')
+    if (!row) return
+    const { top, height } = row.getBoundingClientRect()
+    const offset = (Math.min(height, pane.clientHeight) - pane.clientHeight) / 2
+    pane.scrollTop += top - pane.getBoundingClientRect().top + offset
+    centered.current = pane.scrollTop
+    return row
+  }
   async function loadPage(page: Page) {
     if (current.current) return
     const controller = new AbortController()
@@ -175,26 +218,28 @@ function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
     const action = scroll.current
     scroll.current = undefined
     if (!pane || !action) return
-    if (action === 'center') {
-      const row = pane.querySelector<HTMLElement>('[data-message-hit]')
-      if (row) {
-        const { top, height } = row.getBoundingClientRect()
-        const offset = (Math.min(height, pane.clientHeight) - pane.clientHeight) / 2
-        pane.scrollTop += top - pane.getBoundingClientRect().top + offset
-        row.focus({ preventScroll: true })
-      }
-    } else pane.scrollTop = action.top + pane.scrollHeight - action.height
+    if (action === 'center') center(pane)?.focus({ preventScroll: true })
+    else pane.scrollTop = action.top + pane.scrollHeight - action.height
   }, [view])
+  // The cards beside the chat can open after the message was found and make the
+  // column narrower: keep it in the middle until the reader scrolls.
+  useEffect(() => {
+    const pane = box.current!
+    const column = pane.querySelector<HTMLElement>('.conv-in')!
+    let width = column.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (column.clientWidth === width) return
+      width = column.clientWidth
+      if (centered.current !== undefined && Math.abs(pane.scrollTop - centered.current) <= 1) center(pane)
+    })
+    observer.observe(column)
+    return () => observer.disconnect()
+  }, [])
   const older = view && (!view.at_latest || (!!s && s.sid !== hit.sid))
   const found = view?.rows.some((r) => r.pos === hit.pos && r.k === (hit.who === 'user' ? 'prompt' : 'text'))
   const more = (page: 'before' | 'after') => (
-    <div className={'more ' + page}>
-      <button disabled={!!loading} aria-busy={loading === page}
-        data-tip={page === 'before' ? 'Read messages before this window' : 'Read messages after this window'}
-        onClick={() => loadPage(page)}>
-        {loading === page ? 'Loading…' : page === 'before' ? 'Load earlier' : 'Load later'}
-      </button>
-    </div>
+    <More page={page} loading={!!loading} error={error?.page === page ? error.message : undefined}
+      load={() => void loadPage(page)} />
   )
   return (
     <>
@@ -216,7 +261,7 @@ function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
             query={new URLSearchParams({ sid: hit.sid }).toString()} hit={hit} />
         )}
         {view && !view.at_latest && more('after')}
-        {error && <div className="err-row" role="status">
+        {error?.page === 'initial' && <div className="err-row" role="status">
           {error.message}{' '}
           <button data-tip="Try loading this part of the conversation again" onClick={() => loadPage(error.page)}>
             Retry
@@ -260,7 +305,7 @@ function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (
       })
     return () => controller.abort()
   }, [child, key, params, parentActivity, reload])
-  const { box, latest } = useScroll(c?.end)
+  const { box, latest } = useScroll(c?.end, c?.start)
   const local = useStore((state) => (child ? undefined : state.local[sid]))
   const records = useStore((state) => (child ? undefined : state.outbox[sid]))
   const pos = useStore((state) => (child ? undefined : state.cuts[sid]?.pos))
@@ -361,24 +406,7 @@ function TranscriptView({ sid, s, child, open, retry }: { child?: Child; open: (
         </div>
       )}
       {!!c?.start && (
-        <div className="more">
-          <button data-tip="Load the messages before this part of the conversation" disabled={c.earlier} aria-busy={!!c.earlier} onClick={() => earlier(key, params)}>
-            {c.earlier ? (
-              <>
-                <span className="control-spinner" aria-hidden="true" /> Loading earlier…
-              </>
-            ) : c.earlierError ? (
-              'Retry loading earlier'
-            ) : (
-              'Load earlier'
-            )}
-          </button>
-          {c.earlierError && (
-            <span className="control-error" role="alert">
-              {c.earlierError}
-            </span>
-          )}
-        </div>
+        <More page="before" loading={!!c.earlier} error={c.earlierError} load={() => void earlier(key, params)} />
       )}
       {c && (
         <Messages

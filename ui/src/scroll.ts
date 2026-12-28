@@ -2,11 +2,12 @@ import { useLayoutEffect, useRef } from 'react'
 
 // Keep the row at the lower edge in place when earlier messages or late images
 // change the height above it. A reader at the end follows incoming messages.
-export function useScroll(end?: string | number | null) {
+export function useScroll(end?: string | number | null, start?: string | number | null) {
   const box = useRef<HTMLDivElement>(null),
     latest = useRef<HTMLButtonElement>(null)
   const pinned = useRef(true)
   const last = useRef(end)
+  const settle = useRef<() => void>(undefined)
   useLayoutEffect(() => {
     const el = box.current!,
       column = el.querySelector<HTMLElement>('.conv-in')!,
@@ -61,6 +62,17 @@ export function useScroll(end?: string | number | null) {
               el.getBoundingClientRect().bottom
           }
         }
+      } else if (resized && w === width && row && !pinned.current) {
+        // The reader scrolled in the same frame as rows were added above: keep
+        // their own movement and take back only what the new rows shifted.
+        if (!row.isConnected)
+          row =
+            column.querySelector<HTMLElement>(
+              '[data-scroll-row="' + CSS.escape(row.dataset.scrollRow!) + '"]',
+            ) || undefined
+        if (row)
+          el.scrollTop +=
+            row.getBoundingClientRect().top + offset - el.getBoundingClientRect().bottom + (el.scrollTop - top)
       }
       width = w
       height = h
@@ -69,6 +81,7 @@ export function useScroll(end?: string | number | null) {
     }
     el.scrollTop = content - height
     remember()
+    settle.current = sync
     const observer = new ResizeObserver(sync)
     observer.observe(el)
     observer.observe(column)
@@ -78,6 +91,9 @@ export function useScroll(end?: string | number | null) {
       el.removeEventListener('scroll', sync)
     }
   }, [])
+  // Earlier messages load while the reader scrolls: hold the place in the same
+  // step that adds them. The observer alone can be a frame late, a visible jump.
+  useLayoutEffect(() => settle.current?.(), [start])
   useLayoutEffect(() => {
     if (!pinned.current && end !== last.current) latest.current!.hidden = false
     last.current = end
