@@ -131,13 +131,24 @@ class StoreTest(unittest.TestCase):
         with (patch.object(actions, "SESS", str(self.root)),
               patch.object(bridge, "conn") as conn, patch.object(bridge, "models", return_value=[])):
             rpc = conn.return_value.request
-            rpc.return_value = {"thread": {"id": tid}}
+            rpc.return_value = {"thread": {"id": tid, "cwd": str(self.root)}, "config": {}}
             bridge.reopen(tid)
+            self.assertEqual(rpc.call_count, 1)
             self.assertNotIn("developerInstructions", rpc.call_args.args[1])
             bridge.start(str(self.root))
             self.assertEqual(rpc.call_args.args[1]["developerInstructions"], ASK_RULE)
+            rpc.return_value["config"]["developer_instructions"] = "Project instructions"
+            bridge.start(str(self.root))
+            self.assertEqual(rpc.call_args_list[-2].args, ("config/read", {"cwd": str(self.root), "includeLayers": False}))
+            self.assertEqual(rpc.call_args.args[1]["developerInstructions"], "Project instructions\n\n" + ASK_RULE)
+            rpc.return_value["config"]["developer_instructions"] = "Updated"
+            bridge.threads.clear()
             bridge.reopen(tid)
-            self.assertEqual(rpc.call_args.args[1]["developerInstructions"], ASK_RULE)
+            self.assertEqual(rpc.call_args_list[-3].args[0], "thread/read")
+            self.assertEqual(rpc.call_args.args[1]["developerInstructions"], "Updated\n\n" + ASK_RULE)
+            rpc.side_effect = [RuntimeError("unavailable"), rpc.return_value]
+            bridge.start(str(self.root))
+            self.assertNotIn("developerInstructions", rpc.call_args.args[1])
 
     @unittest.skipIf(transcript.zstd is None, "requires stdlib zstd")
     def test_codex_compressed_rollout(self):
