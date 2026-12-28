@@ -63,6 +63,7 @@ import first_start
 import outbox
 import plan_value
 import search_index
+import security_program
 import skills_api
 import slim
 import agent_slim
@@ -563,6 +564,9 @@ def api_accounts(body):
         price = body.get("price")
         plan_value.choose_price(account, price)
         plan_value_of(account).reprice()
+    elif action == "security":
+        security_program.choose(profile, body.get("member"))
+        actions.DIALOGS.bump()
     elif action == "usage":
         accounts.read_usage(profile)
     elif action == "check":
@@ -1709,6 +1713,8 @@ def make_row(bid, lid, cur, scope, sl, state, heads, paths, hist, live_by_sid, n
     if state != "done" and (rec or {}).get("status") != "busy" and now - heads[cur]["mtime"] < transcript.FAILED_WITHIN:
         failed = transcript.stopped_by_error(paths[cur], stat_key(paths[cur])) if paths[cur] else None
     downgraded = transcript.model_fallback(paths[cur]) if rec and paths[cur] else None
+    if downgraded and downgraded.get("category") == "cyber" and (better := security_program.better_account(account)):
+        downgraded = {**downgraded, "account": better}
     if not failed and rec and rec.get("status") != "busy" and paths[cur]:
         if RETURNER.held(cur, paths[cur]):
             failed = "flagged", ("Claude's safeguards flagged it several times. Simmer stopped it and left it on the "

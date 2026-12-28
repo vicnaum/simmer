@@ -1,6 +1,6 @@
 import { droppedPaths } from './text'
 import { DockPanel } from './Panels'
-import { resume, focusComposer, leaveSearchHistory, leftoverWork, closeSession } from './controls'
+import { panel, resume, focusComposer, leaveSearchHistory, leftoverWork, closeSession } from './controls'
 import { useLayoutEffect, useEffect, useRef, useState, memo } from 'react'
 import { useStore, needs } from './store'
 import { draft, addFiles, persist, refresh, restore, release, lease } from './drafts'
@@ -367,6 +367,16 @@ export function Composer({ s }: { s: Session }) {
                   ? 'Switches to ' + modelLabel(s.downgraded.from) + ' when this turn ends'
                   : 'Switching to ' + modelLabel(s.downgraded.from) + '…'}
             </button>
+            {s.downgraded.account && (
+              <button
+                data-tip="That account is in Anthropic’s security program, so legitimate security work should not be flagged there"
+                onClick={() =>
+                  panel({ kind: 'continue-account', key: s.key, target: s.sid, account: s.account || 'a', destination: s.downgraded!.account! })
+                }
+              >
+                Continue on {s.downgraded.account.toUpperCase()}…
+              </button>
+            )}
           </div>
         </div>
       )}

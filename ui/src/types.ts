@@ -74,7 +74,8 @@ export type Session = {
   failed?: 'context' | 'limit' | 'login' | 'flagged' | 'error' | null
   failed_text?: string | null
   /** Claude's safeguards moved it to another model, and it is still there */
-  downgraded?: { from: string; to: string; category?: string; at?: string } | null
+  /** account: another Claude account that is in Anthropic's security program, when this one is not */
+  downgraded?: { from: string; to: string; category?: string; at?: string; account?: string } | null
   card?: boolean
   stripped?: boolean
   codex_terminal?: boolean

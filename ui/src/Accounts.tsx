@@ -14,6 +14,8 @@ export type Account = {
   /** what Claude reports, and the monthly price the user entered instead */
   plan: Plan | null
   price: number | null
+  /** Anthropic's security program: what counts, and what Claude's own model list shows */
+  security?: { member: boolean; detected: boolean }
   same_as: string | null
   problem: string | null
   shared?: boolean
@@ -183,6 +185,17 @@ export function AccountCard({ card, busy, act }: {
             done={() => act({ action: 'usage' }, card.account)} />
         )}
         {card.logged_in && <PlanChoice card={card} choose={(price) => act({ action: 'plan', price }, card.account)} />}
+        {card.logged_in && card.security && (
+          <label className="small account-security"
+            data-tip="Anthropic’s Cyber Verification Program. Approval counts for one account only: elsewhere Claude can flag legitimate security work and move the session to a weaker model.">
+            <input type="checkbox" checked={card.security.member} disabled={busy}
+              onChange={(e) => act({ action: 'security', member: e.target.checked }, card.account)} />{' '}
+            In Anthropic’s security program
+            {card.security.member === card.security.detected
+              ? card.security.detected ? ' (detected)' : ''
+              : card.security.detected ? ' (detected, but you turned it off)' : ' (set by you)'}
+          </label>
+        )}
         <div className="account-actions">
           {ok && meter?.week == null && (
             <button type="button" disabled={busy} onClick={() => act({ action: 'usage' }, card.account)}

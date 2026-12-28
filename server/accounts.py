@@ -32,6 +32,7 @@ import unicodedata
 import actions
 import claude_profiles
 import plan_value
+import security_program
 import share_claude_work
 import usage_ledger
 
@@ -85,6 +86,7 @@ def card(profile):
     out = {"account": account, "home": str(profile.home), "logged_in": bool(status.get("loggedIn")),
            "expired": bool(expires and expires < time.time()), "email": status.get("email"),
            "plan": {"name": plan[0], "price": plan[1]} if plan else None, "price": price,
+           "security": {"member": security_program.member(profile), "detected": security_program.detected(profile)},
            "same_as": claude_profiles.same_login(profile) if account != "a" else None,
            "problem": (actions.account_unavailable(profile, status) if account != "a" or not status else None)
            or _refused.get(account),

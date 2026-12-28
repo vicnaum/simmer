@@ -141,6 +141,7 @@ export function Context() {
     st.busy['archive:' + s.key] || st.busy['archive-check:' + s.key] : false)
   const waiting = useStore((st) => !!s && !!st.data && needs(s, st.data))
   const pending = useStore((st) => !!s && !!(st.picker[s.sid] || st.busy['resume:' + s.sid] || st.busy['continue-account:' + s.key]))
+  const models = useStore((st) => st.data?.codex_models)
   const account = s?.account || 'a'
   const accounts = useStore((st) => accountsOf(st.data?.usage).join(''))
   // Without a second account the line shows what to set up.
@@ -308,6 +309,10 @@ export function Context() {
               () => configure(s, 'daybreak', !s.daybreak_enabled), '', !!configuring || sending, 'Change whether this thread uses Daybreak on future turns')}
           {s.cli === 'codex' && s.daybreak_availability === 'enrollmentRequired' &&
             action('Daybreak', () => {}, 'enrollment required', true, 'Enroll in Daybreak before enabling it')}
+          {s.cli === 'codex' && !['available', 'enrollmentRequired'].includes(s.daybreak_availability || '') &&
+            action('Daybreak', () => {}, 'not for this model', true,
+              'OpenAI does not offer Daybreak for this model. Choose another one in the model menu, for example ' +
+                (models?.filter((m) => m.daybreakAvailability === 'available').slice(0, 2).map((m) => m.displayName).join(' or ') || 'an older one'))}
           <div className="msep" />
           {action('Rename…', () => useStore.setState({ rename: (ctx.dock ? 'dock:' : 'row:') + s.key }), '', false, 'Choose the title shown for this conversation')}
           {s.named_by && action('Reset name', () => rename(s, ''), s.orig_title?.slice(0, 30), false, 'Restore the original conversation title')}
