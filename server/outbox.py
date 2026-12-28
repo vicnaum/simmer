@@ -51,8 +51,14 @@ def load():
         return {}
 
 
+def old_notice(item):
+    """Simmer's own note after a slim that didn't get through. The session went on without it, so it is no message
+    that still has to be dealt with: it must not hold up the next slim or a change of account."""
+    return item["state"] == "failed" and (item.get("text") or "").startswith("[sess slim] You were slimmed by ")
+
+
 def for_session(sid):
-    return [i for i in load().get(sid, []) if i["state"] not in SETTLED]
+    return [i for i in load().get(sid, []) if i["state"] not in SETTLED and not old_notice(i)]
 
 
 def visible_items(sid, data=None):
@@ -111,7 +117,7 @@ def carry(sid, target):
     if sid == target:
         return 0
     with actions.edit_json(OUTBOX, {}) as d:
-        moving = [i for i in d.get(sid, []) if i["state"] not in SETTLED and i["state"] != "sending"]
+        moving = [i for i in d.get(sid, []) if i["state"] not in SETTLED and i["state"] != "sending" and not old_notice(i)]
         for item in moving:
             item.setdefault("origin", sid)
             d[sid].remove(item)

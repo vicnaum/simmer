@@ -26,6 +26,16 @@ class CarryTests(unittest.TestCase):
         self.assertEqual([i["id"] for i in outbox.load().get(old, [])], ["c"])
         self.assertEqual(outbox.carry(new, new), 0)
 
+    def test_an_undelivered_slim_notice_holds_nothing_up(self):
+        import agent_slim
+        notice = agent_slim.message("lead", 900_000, 400_000, "source")
+        outbox.add("s", notice, client_id="old", state="failed", error="the session is busy")
+        self.assertEqual(outbox.for_session("s"), [])
+        self.assertEqual(outbox.carry("s", "copy"), 0)
+        outbox.add("s", notice, client_id="waiting", state="queued")        # this one is still on its way
+        outbox.add("s", "[sess slim] is what I typed", client_id="mine", state="failed", error="x")
+        self.assertEqual([i["id"] for i in outbox.for_session("s")], ["waiting", "mine"])
+
     def test_blank_text_from_claudes_box_is_never_kept_or_shown(self):
         outbox.set_aside("s", " \n\n ")
         self.assertEqual(outbox.box_saved(), {})
