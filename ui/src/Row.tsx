@@ -6,7 +6,7 @@ import { startDrag } from './drag'
 import { Price } from './Price'
 import { memo, useState, useLayoutEffect, useRef } from 'react'
 import { useStore } from './store'
-import { ago, namedBy, now, k, lvl, usd, warmPerDay } from './format'
+import { ago, fullTime, namedBy, now, k, lvl, usd, warmPerDay } from './format'
 import { StatusDot, AccountPill, AgentPill, Countdown, Chev, drawer, href } from './common'
 import { stuck, working } from './layout'
 import { modelLabel } from './Settings'
@@ -79,7 +79,7 @@ function Cache({ s }: { s: Session }) {
   return s.last_activity ? (
     <span
       className="seen"
-      data-tip={'Cache cold · last active ' + new Date(s.last_activity * 1000).toLocaleString()}
+      data-tip={'Cache cold · last active ' + fullTime(s.last_activity * 1000)}
     >
       {ago(s.last_activity)} ago
     </span>

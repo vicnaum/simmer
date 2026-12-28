@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { shortTime } from './format'
+import { fmtTime, fullTime, shortTime } from './format'
 import { Messages } from './Messages'
 import type { Row } from './types'
 
@@ -11,6 +11,9 @@ test('the date shows only when it is not today, the year only when it is another
   expect(shortTime(new Date(2026, 11, 27, 9, 5).getTime(), today)).not.toMatch(/2026/)
   expect(shortTime(new Date(2025, 11, 27, 9, 5).getTime(), today)).toMatch(/2025/)
   expect(shortTime('')).toBe('')
+  const evening = new Date(2026, 11, 28, 16, 5).getTime()
+  for (const text of [shortTime(evening, today), fmtTime(evening), fullTime(evening)]) expect(text).toMatch(/16:05/)
+  expect(shortTime(new Date(2026, 11, 28, 0, 5).getTime(), today)).toBe('00:05')
 })
 test('final answers show their time, the newest text also how long ago', () => {
   const at = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString()

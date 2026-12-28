@@ -128,19 +128,23 @@ const dur = (sec: number) => {
     m = Math.floor((sec % 3600) / 60)
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`
 }
+// Every time in the page is on the 24-hour clock, whatever the browser's language.
+const clock = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const
+/** Date and time in full, for hover texts. ts in milliseconds or ISO. */
+const fullTime = (ts: string | number) => new Date(ts).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', ...clock, second: '2-digit' })
 const fmtTime = (ts: string | number) => {
   if (!ts) return ''
   const d = new Date(ts)
-  return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return d.toLocaleString([], { month: 'short', day: 'numeric', ...clock })
 }
 /** The time alone today, with the date before that and the year when it isn't this one. */
 const shortTime = (ts: string | number, today = new Date()) => {
   if (!ts) return ''
   const d = new Date(ts), sameYear = d.getFullYear() === today.getFullYear()
-  return d.toLocaleString([], { hour: '2-digit', minute: '2-digit',
+  return d.toLocaleString([], { ...clock,
     ...(d.toDateString() === today.toDateString() ? {} : { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) }) })
 }
-export { shortTime, k, usd, apiNote, subPrices, mmss, lvl, dur, ago, apiCostLabel, apiCostLine, apiCostTip, branchCostTip, fmtTime }
+export { fullTime, shortTime, k, usd, apiNote, subPrices, mmss, lvl, dur, ago, apiCostLabel, apiCostLine, apiCostTip, branchCostTip, fmtTime }
 
 // Match server.py _pace before assigning a threshold color.
 export function weeklyPace(used: number, resets: number, time: number) {

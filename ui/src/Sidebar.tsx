@@ -5,7 +5,7 @@ import { dragHandlers } from './drag'
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { preferences, useStore } from './store'
 import { working, sessionFoldNames, type Order } from './layout'
-import { ago, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace, planWeek, sessionTotal, accountOf, accountsOf, providerName, providerOf } from './format'
+import { ago, fullTime, apiCostLabel, apiCostLine, apiNote, now, lvl, dur, mmss, weeklyPace, planWeek, sessionTotal, accountOf, accountsOf, providerName, providerOf } from './format'
 import { Chev, drawer, resize, useClock } from './common'
 import { SearchResults } from './SearchResults'
 import { AskCount, QuietDot, SessionRow } from './Row'
@@ -256,7 +256,7 @@ const Header = memo(function Header({
             {apiCostLabel(p.api_cost, true)}
           </span>
         )}
-        <span className="pc" data-tip={last ? 'Last activity: ' + new Date(last * 1000).toLocaleString() : 'No activity yet'}>{ago(last)}</span>
+        <span className="pc" data-tip={last ? 'Last activity: ' + fullTime(last * 1000) : 'No activity yet'}>{ago(last)}</span>
       </span>
     </div>
   )

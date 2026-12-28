@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ago, now, mmss, dur, shortTime } from './format'
+import { ago, now, mmss, dur, fullTime, shortTime } from './format'
 import { load, save, useStore } from './store'
 import type { Session } from './types'
 
@@ -17,7 +17,7 @@ export function When({ ts, since, className = 'label' }: { ts: string | number; 
   if (!ts) return null
   const past = ago(new Date(ts).getTime() / 1000) + ' ago'
   return (
-    <time className={className} data-tip={new Date(ts).toLocaleString() + (since ? '' : ' · ' + past)}>
+    <time className={className} data-tip={fullTime(ts) + (since ? '' : ' · ' + past)}>
       {shortTime(ts)}{since && ' · ' + past}
     </time>
   )
