@@ -22,7 +22,7 @@ const server = await createServer({
 await server.listen()
 const browser = await playwright[process.env.BROWSER || 'webkit'].launch()
 try {
-  for (const kind of ['interactive', 'bg', 'bg-safe', 'move-failed', 'bg-failed', 'busy', 'waiting', 'dismiss', 'codex']) {
+  for (const kind of ['interactive', 'bg', 'bg-safe', 'move-failed', 'bg-failed', 'dismissed-failed', 'busy', 'waiting', 'dismiss', 'codex']) {
     const page = await browser.newPage()
     page.setDefaultTimeout(15000)
     const calls = [], errors = []
@@ -68,6 +68,10 @@ try {
         return h('div', null, h(SessionOffer, { s, terminal: s.running && !kind.startsWith('bg') }),
           h(DockPanel, { s }), h(Modal))
       }
+      if (kind === 'dismissed-failed') {
+        localStorage.setItem('sess.session-offer:demo', 'true')
+        useStore.setState({ panel: { kind: 'move', key: 'demo' } })
+      }
       root.render(h(Session))
       window.stopSession = () => useStore.setState({ data: { sessions: { demo: { ...s, running: false } }, dialogs: [] } })
       window.examples = () => {
@@ -91,12 +95,17 @@ try {
       assert.equal(await button('Confirm move').count(), 0)
       assert.deepEqual(calls, [['move', { sid: 'demo' }]])
     } else if (kind.endsWith('-failed')) {
-      const action = button(kind === 'move-failed' ? 'Continue it here' : 'Restart with Simmer’s features')
-      await action.click()
-      await page.locator('.session-offer [role=status]').waitFor()
-      assert(await action.isDisabled())
-      await page.evaluate(() => window.stopSession())
-      await page.locator('.session-offer [role=status]').waitFor()
+      if (kind === 'dismissed-failed') {
+        await button('Confirm move').click()
+        await page.evaluate(() => window.stopSession())
+      } else {
+        const action = button(kind === 'move-failed' ? 'Continue it here' : 'Restart with Simmer’s features')
+        await action.click()
+        await page.locator('.session-offer [role=status]').waitFor()
+        assert(await action.isDisabled())
+        await page.evaluate(() => window.stopSession())
+        await page.locator('.session-offer [role=status]').waitFor()
+      }
       fail()
       await page.getByRole('alert').waitFor()
       assert.match(await page.getByRole('alert').innerText(), /Claude could not start/)

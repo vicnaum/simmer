@@ -280,7 +280,7 @@ export function SessionOffer({ s, terminal }: { s: Session; terminal: boolean })
   const moving = useStore((st) => st.panel?.kind === 'move' && st.panel.key === s.key)
   const conversion = useStore((st) => st.conversions[s.sid])
   const recover = !s.running && !!conversion?.error
-  if (hidden || moving || (!conversion?.progress && !recover && (!s.running || (!terminal && s.sess_hooks)))) return null
+  if (!recover && (hidden || moving || (!conversion?.progress && (!s.running || (!terminal && s.sess_hooks))))) return null
   const reason = conversion?.progress || (busy ? 'Working…' : recover ? ''
     : waiting ? 'Answer the waiting dialog first.'
     : s.status !== 'idle' ? 'Available when Claude is idle.'
@@ -300,7 +300,7 @@ export function SessionOffer({ s, terminal }: { s: Session; terminal: boolean })
         terminal || recover ? continueSession(s, recover) : repairSession(s)}>
         {recover ? 'Start again' : terminal ? 'Continue it here' : 'Restart with Simmer’s features'}
       </button>
-      <button disabled={!!conversion?.progress} onClick={() => { save(storage, true); hide(true) }}>Not now</button>
+      {!recover && <button disabled={!!conversion?.progress} onClick={() => { save(storage, true); hide(true) }}>Not now</button>}
     </section>
   )
 }
