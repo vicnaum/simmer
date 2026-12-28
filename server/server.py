@@ -4249,8 +4249,11 @@ def agent_slim_ready(entry):
         return "its turn is still running"
     if rec and entry.get("self") and not main_turn_ended(path):
         return "its turn is still running"
-    if any(i["state"] in ("queued", "sending") for i in outbox.for_session(sid)):
+    waiting = {i["state"] for i in outbox.for_session(sid)}
+    if waiting & {"queued", "sending"}:
         return "messages are queued for it: they go first"
+    if "editing" in waiting:
+        return "the user is editing a message to it"
     return ""
 
 
@@ -7205,6 +7208,12 @@ class Handler(BaseHTTPRequestHandler):
                 outbox.drop_box_saved(body.get("sid", ""), body.get("at"))
                 _live_cache["at"] = 0
                 return self.send(200, {"ok": True})
+            if u.path in ("/api/outbox/hold", "/api/outbox/release"):
+                # Without the session's lock: another message on its way there can hold that for a minute.
+                move = outbox.hold if u.path.endswith("hold") else outbox.release
+                item = move(body.get("sid", ""), body.get("id", ""))
+                actions.DIALOGS.bump()
+                return self.send(200, {"ok": True, "item": item})
             if u.path.startswith("/api/outbox/"):
                 return self.send(200, api_outbox(body, action=u.path.rsplit("/", 1)[1]))
             if u.path == "/api/key" and body.get("sid", "").startswith("codex:"):

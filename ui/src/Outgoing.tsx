@@ -35,6 +35,7 @@ const labels = {
   waiting: 'Queued',
   sending: 'Sending…',
   queued: 'Queued',
+  editing: 'Out of the queue while you edit it',
   handed: 'In Claude’s queue · editing is closed',
   confirm: 'Awaiting confirmation',
   unconfirmed: 'Checking…',
@@ -61,9 +62,19 @@ export function Bubble({ s, item }: { s: Session; item: Item }) {
         edit(undefined)
       } else if (action === 'start' || action === 'noedit') {
         const start = action === 'start'
-        if (!item.source) update(s.sid, id, { editing: start })
         edit(start ? item.text : undefined)
-        if (!start) void drain(s)
+        if (!item.source) {
+          update(s.sid, id, { editing: start })
+          if (!start) void drain(s)
+          return
+        }
+        // Simmer sends it as soon as the turn ends, so it has to be out of the queue there while it is edited.
+        try {
+          await change(s, item, start ? 'hold' : 'release')
+        } catch (e) {
+          edit(undefined)
+          throw e
+        }
       } else {
         await navigator.clipboard.writeText(promptText(item))
         copied(true)
@@ -72,7 +83,7 @@ export function Bubble({ s, item }: { s: Session; item: Item }) {
     })
   const tips = {
     edit: 'Save the edit to this queued message',
-    noedit: 'Keep the original queued message',
+    noedit: 'Put the original message back into the queue',
     retry: 'Try sending this message again',
     replace: 'Set aside the existing input and retry sending this message',
     now: 'Send this message ahead of the other queued messages',
@@ -91,7 +102,7 @@ export function Bubble({ s, item }: { s: Session; item: Item }) {
     </button>
   )
   const editable =
-    ['failed', 'queued'].includes(state) ||
+    ['failed', 'queued', 'editing'].includes(state) ||
     (!item.locked && !item.source && ['waiting', 'confirm'].includes(state))
   return (
     <div
@@ -108,7 +119,6 @@ export function Bubble({ s, item }: { s: Session; item: Item }) {
             aria-label="Edit pending message"
             rows={2}
             autoFocus
-            disabled={busy}
             value={editing}
             onChange={(e) => edit(e.target.value)}
           />
@@ -164,7 +174,8 @@ export function Bubble({ s, item }: { s: Session; item: Item }) {
                 </>
               )}
               {state === 'queued' && btn('now', 'Send now')}
-              {btn('start', 'Edit')}
+              {btn('start', state === 'editing' ? 'Go on editing' : 'Edit')}
+              {state === 'editing' && btn('noedit', 'Send as it was')}
               {state === 'failed' && btn('copy', copy ? 'Copied' : 'Copy')}
               {btn('cancel', 'Cancel')}
             </>

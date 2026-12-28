@@ -214,6 +214,9 @@ class RunnerTest(Sandboxed):
         server.run_agent_slims()
         self.restart.assert_not_called()
         self.assertIn("messages are queued", agent_slim.get(self.entry["id"])["reason"])
+        self.queued[:] = [{"id": "m", "state": "editing"}]
+        server.run_agent_slims()
+        self.assertEqual(agent_slim.get(self.entry["id"])["reason"], "the user is editing a message to it")
 
     def test_waits_on_refusals_that_clear_and_fails_on_the_rest(self):
         self.restart.side_effect = server.SlimWait("Wait until the session is idle and its background work finishes.")

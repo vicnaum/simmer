@@ -180,10 +180,30 @@ def allow_replace(sid, iid):
         i["replace"] = True
 
 
+def hold(sid, iid):
+    """The user edits it: out of the queue at once, so the unedited text can't go out meanwhile. It stays out until
+    they save it, send it as it was or cancel it, however long that takes and also when the page is closed."""
+    with actions.edit_json(OUTBOX, {}) as d:
+        i = _find(d, sid, iid)
+        if i["state"] == "queued":
+            i["state"] = "editing"
+        elif i["state"] not in ("editing", "failed"):       # a failed one isn't sent by itself anyway
+            raise ValueError("Too late to edit: this message is already being delivered.")
+        return dict(i)
+
+
+def release(sid, iid):
+    with actions.edit_json(OUTBOX, {}) as d:
+        i = _find(d, sid, iid)
+        if i["state"] == "editing":
+            i["state"] = "queued"
+        return dict(i)
+
+
 def edit(sid, iid, text):
     with actions.edit_json(OUTBOX, {}) as d:
         i = _find(d, sid, iid)
-        if i["state"] not in ("queued", "failed"):
+        if i["state"] not in ("queued", "failed", "editing"):
             raise ValueError("this message is already being delivered or has been handed over")
         if not (text.strip() or i.get("images") or i.get("files")):
             raise ValueError("enter a message or attach a file")
@@ -191,7 +211,7 @@ def edit(sid, iid, text):
             # Keep matching the attempted text while showing the edited text for a manual retry.
             i["receipt"].setdefault("attempted_text", i["text"])
         i["text"] = text
-        if not i.get("optimistic"):
+        if not i.get("optimistic") or i["state"] == "editing":
             i.update(state="queued", error=None)
         return dict(i)
 
@@ -201,7 +221,7 @@ def cancel(sid, iid):
         i = _find(d, sid, iid)
         if i["state"] == "cancelled":
             return
-        if i["state"] not in ("queued", "failed"):
+        if i["state"] not in ("queued", "failed", "editing"):
             raise ValueError("this message is already being delivered or has been handed over")
         d[sid].remove(i)
         if i.get("optimistic"):
