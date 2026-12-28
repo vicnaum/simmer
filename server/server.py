@@ -5553,6 +5553,11 @@ def _is_mac_package(path):
         cf.CFRelease(url)
 
 
+# Types whose app only shows them. Anything else (scripts, .command, .webloc...) goes to the text editor, so it never runs.
+VIEWABLE = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".avif", ".pdf",
+            ".md", ".markdown", ".txt", ".csv", ".tsv")
+
+
 def api_reveal(body):
     """Open ordinary folders in Finder and select files/packages without launching their apps."""
     raw = body.get("path") if isinstance(body, dict) else None
@@ -5571,11 +5576,15 @@ def api_reveal(body):
             raise ValueError("That path doesn't exist any more.")
         note = f"Not found. Showing {probe}"
         p = probe
-    # Web pages may be opened (in the default browser); everything else is only shown, never launched.
+    # Web pages may be opened (in the default browser) and files viewed on request; nothing is ever launched.
     page = body.get("browser") is True
+    view = body.get("open") is True
+    if view and (page or note or not stat.S_ISREG(mode)):
+        raise ValueError("Only existing files can be opened.")
     if page and (note or not stat.S_ISREG(mode) or not p.lower().endswith((".html", ".htm"))):
         raise ValueError("Only existing HTML files can be opened in the browser.")
-    cmd = ["/usr/bin/open", *([] if page or stat.S_ISDIR(mode) and not _is_mac_package(p) else ["-R"]), p]
+    cmd = ["/usr/bin/open", *([] if p.lower().endswith(VIEWABLE) else ["-t"]), p] if view else [
+        "/usr/bin/open", *([] if page or stat.S_ISDIR(mode) and not _is_mac_package(p) else ["-R"]), p]
     try:
         process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     except PermissionError as error:

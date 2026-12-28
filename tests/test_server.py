@@ -1418,6 +1418,24 @@ class FilePathTest(unittest.TestCase):
                     server.api_reveal({"path": str(path), "browser": True})
             start.assert_not_called()
 
+    def test_open_shows_documents_in_their_app_and_never_runs_a_script(self):
+        folder = self.docs / "Fixture.app"
+        folder.mkdir()
+        with patch.object(server.subprocess, "Popen") as start:
+            start.return_value.communicate.return_value = (None, "")
+            start.return_value.returncode = 0
+            for name, opts in (("a.PNG", []), ("b.pdf", []), ("c.md", []), ("d.command", ["-t"]), ("e.py", ["-t"]),
+                               ("f.webloc", ["-t"]), ("png", ["-t"])):
+                (self.docs / name).touch()
+                with self.subTest(name=name):
+                    server.api_reveal({"path": str(self.docs / name), "open": True})
+                    self.assertEqual(start.call_args.args[0], ["/usr/bin/open", *opts, str(self.docs / name)])
+            start.reset_mock()
+            for path in (folder, self.docs / "gone.png"):
+                with self.assertRaisesRegex(ValueError, "Only existing files"):
+                    server.api_reveal({"path": str(path), "open": True})
+            start.assert_not_called()
+
     def test_reveal_timeout_returns_pending_and_document_denials_explain_permission(self):
         with (patch.object(server.subprocess, "Popen") as start,
               patch.object(server.threading, "Thread") as thread):

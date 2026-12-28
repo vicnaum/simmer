@@ -192,6 +192,9 @@ export function Links({ sid }: { sid: string }) {
       } else if (action === 'browser') {
         await post('reveal', { path: preview.path, browser: true })
         set('Opened in browser')
+      } else if (action === 'open') {
+        await post('reveal', { path: preview.path, open: true })
+        set('Opened')
       } else {
         await post('reveal', { path: preview.path })
         set('Revealed')
@@ -231,6 +234,10 @@ export function Links({ sid }: { sid: string }) {
                 {busy === 'browser' ? 'Opening…' : 'Open in browser'}
               </button>
             )}
+            <button data-tip="Open it in its usual app, for example to zoom in. Code and scripts open in the text editor"
+              disabled={!!busy} onClick={() => perform('open')}>
+              {busy === 'open' ? 'Opening…' : 'Open'}
+            </button>
             <button data-tip="Copy the full file path to the clipboard" disabled={!!busy} onClick={() => perform('copy')}>
               {busy === 'copy' ? 'Copying…' : 'Copy path'}
             </button>
