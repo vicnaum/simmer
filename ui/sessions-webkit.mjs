@@ -22,7 +22,7 @@ const server = await createServer({
 await server.listen()
 const browser = await playwright[process.env.BROWSER || 'webkit'].launch()
 try {
-  for (const kind of ['interactive', 'bg', 'bg-safe', 'move-failed', 'bg-failed', 'dismissed-failed', 'busy', 'waiting', 'dismiss', 'codex']) {
+  for (const kind of ['interactive', 'bg', 'bg-shell', 'bg-safe', 'move-failed', 'bg-failed', 'dismissed-failed', 'busy', 'waiting', 'dismiss', 'codex']) {
     const page = await browser.newPage()
     page.setDefaultTimeout(15000)
     const calls = [], errors = []
@@ -60,7 +60,7 @@ try {
         return
       }
       const s = { sid: 'demo', key: 'demo', kind, cli: 'claude', running: true, job: 'j', account: 'b',
-        status: ['busy', 'waiting'].includes(kind) ? kind : 'idle' }
+        status: kind === 'bg-shell' ? 'shell' : ['busy', 'waiting'].includes(kind) ? kind : 'idle' }
       useStore.setState({ data: { sessions: { demo: s }, dialogs: [] }, selected: 'demo' })
       const root = createRoot(document.querySelector('main'))
       function Session() {
@@ -117,7 +117,7 @@ try {
       await page.getByRole('status').waitFor({ state: 'hidden' })
       assert.equal(await page.locator('dialog').count(), 0)
       assert.deepEqual(calls, [['restart', { sid: 'demo', job: 'j', account: 'b', repair: true, start: true }]])
-    } else if (kind === 'bg') {
+    } else if (kind === 'bg' || kind === 'bg-shell') {
       await button('Restart with Simmer’s features').click()
       await page.getByText(/Build docs/).waitFor()
       assert(await page.locator('#restart-mode').isDisabled())

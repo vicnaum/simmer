@@ -6288,14 +6288,18 @@ def restart_preview(sid, profile, job, flags, rec, repair=False):
     facts = scan(transcript_of(sid), rec["_proc_start"]) if rec else {}
     dialogs = [d for d in actions.DIALOGS.pending() if d["sid"] == sid]
     risks = []
-    if rec and (rec.get("status") in ("busy", "shell", "working") or request_running(rec, facts)):
+    # "shell": the turn is over, only commands in the background still run. They are named and need a yes.
+    background = repair and rec and rec.get("status") == "shell" and not request_running(rec, facts)
+    if rec and not background and (rec.get("status") in ("busy", "shell", "working") or request_running(rec, facts)):
         risks.append("the current turn")
     if dialogs or rec and rec.get("status") == "waiting":
         risks.append("the waiting dialog")
-    if repair and (not rec or rec.get("status") != "idle" or risks):
+    if repair and (not rec or rec.get("status") != "idle" and not background or risks):
         raise ValueError("Wait until Claude is idle and answer any waiting dialogs first.")
     if facts.get("pending"):
         risks.extend(facts["pending"] if repair else ["background work"])
+    elif background:
+        risks.append("a command in the background")
     binding = ["restart", sid, profile.id, str(profile.home), job, flags, repair, risks,
                [(rec or {}).get(k) for k in ("pid", "_proc_start", "status", "statusUpdatedAt", "cwd")],
                [d["id"] for d in dialogs], sorted(facts.get("pending_tasks", {}))]

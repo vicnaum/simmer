@@ -283,7 +283,7 @@ export function SessionOffer({ s, terminal }: { s: Session; terminal: boolean })
   if (!recover && (hidden || moving || (!conversion?.progress && (!s.running || (!terminal && s.sess_hooks))))) return null
   const reason = conversion?.progress || (busy ? 'Working…' : recover ? ''
     : waiting ? 'Answer the waiting dialog first.'
-    : s.status !== 'idle' ? 'Available when Claude is idle.'
+    : s.status !== 'idle' && (terminal || !leftoverWork(s)) ? 'Available when Claude is idle.'
     : terminal && s.pending?.length ? 'Waiting for ' + s.pending.join(', ')
     : !terminal && !s.job ? 'Waiting for the background job.' : '')
   return (

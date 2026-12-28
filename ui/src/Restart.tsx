@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { failure, notice, perform, post, report } from './actions'
-import { panel } from './controls'
+import { leftoverWork, panel } from './controls'
 import { resolve, useStore } from './store'
 import type { Session } from './types'
 
@@ -128,7 +128,7 @@ export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair
       )}
       <div className="row">
         <button disabled={busy} onClick={() => panel()}>Cancel</button>
-        <button className="primary" disabled={busy || (!!repair && (!s.running || s.status !== 'idle')) || !!error || !mode || (!!risk && !confirmed)} onClick={restart}>
+        <button className="primary" disabled={busy || (!!repair && (!s.running || (s.status !== 'idle' && !leftoverWork(s)))) || !!error || !mode || (!!risk && !confirmed)} onClick={restart}>
           {busy ? 'Restarting…' : 'Restart'}
         </button>
       </div>

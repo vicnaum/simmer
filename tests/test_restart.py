@@ -122,10 +122,33 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(merged["hooks"]["SessionStart"][0], own)
         self.assertEqual(len(merged["hooks"]["SessionStart"]), 2)
 
+    def test_repair_names_what_only_runs_in_the_background_and_needs_a_yes(self):
+        self.install()
+        self.rec.update(status="shell")         # the turn is over, a background command still runs
+        for pending, named in ([], ["a command in the background"]), (["Bash \"Long calculation\""], ["Bash \"Long calculation\""]):
+            with patch.object(server, "scan", return_value={"pending": pending, "in_flight": False}):
+                preview = server.api_restart(dict(self.body, start=True))
+                self.assertEqual(preview["risks"], named)
+                self.stop.assert_not_called()
+        request = dict(self.body, ticket=preview["ticket"], mode="plan")
+        with patch.object(server, "scan", return_value={"pending": pending, "in_flight": False}):
+            with self.assertRaisesRegex(ValueError, "confirmation"):
+                server.api_restart(request)
+            self.stop.assert_not_called()
+            self.assertEqual(server.api_restart(dict(request, confirm=True))["mode"], "plan")
+        self.stop.assert_called_once()
+
+    def test_a_running_turn_is_never_background_work(self):
+        self.install()
+        self.rec.update(status="shell")
+        with patch.object(server, "request_running", return_value=True), self.assertRaisesRegex(ValueError, "idle"):
+            server.api_restart(dict(self.body, start=True))
+        self.stop.assert_not_called()
+
     def test_repair_rechecks_idle_and_live_permissions(self):
         self.install()
         request = dict(self.body, ticket=server.api_restart(self.body)["ticket"], mode="plan", confirm=True)
-        for status in ("busy", "waiting", "shell"):
+        for status in ("busy", "waiting"):
             self.rec.update(status=status)
             with self.assertRaisesRegex(ValueError, "idle"):
                 server.api_restart(request)
