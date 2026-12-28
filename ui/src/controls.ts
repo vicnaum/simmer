@@ -13,7 +13,7 @@ export type Panel = {
   account?: string
   /** Continue on …: the other account */
   destination?: string
-  repair?: boolean
+  repair?: import('./Restart').Preview
   detach?: boolean
   risk?: string
 }

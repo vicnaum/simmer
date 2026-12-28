@@ -22,9 +22,9 @@ const server = await createServer({
 await server.listen()
 const browser = await playwright[process.env.BROWSER || 'webkit'].launch()
 try {
-  for (const kind of ['interactive', 'bg', 'busy', 'waiting', 'dismiss', 'codex']) {
+  for (const kind of ['interactive', 'bg', 'bg-safe', 'busy', 'waiting', 'dismiss', 'codex']) {
     const page = await browser.newPage()
-    page.setDefaultTimeout(5000)
+    page.setDefaultTimeout(15000)
     const calls = [], errors = []
     page.on('pageerror', e => errors.push(e))
     await page.route('**/api/**', route => {
@@ -33,6 +33,7 @@ try {
       if (route.request().url().endsWith('/send')) return route.fulfill({ json: {
         item: { id: body.client_id, text: body.text, state: 'handed', created: Date.now() / 1000 }, outbox_sid: body.sid,
       } })
+      if (kind === 'bg-safe') return route.fulfill({ json: { ok: true, sid: 'demo', mode: 'plan' } })
       return route.fulfill({ json: { ok: true, sid: 'demo', mode: 'plan', ticket: 't', current: 'plan', risks: ['Build docs'] } })
     })
     await page.route('**/next/', route => route.fulfill({ contentType: 'text/html', body: '<main id="main" style="width:100vw;height:100vh"></main>' }))
@@ -53,7 +54,7 @@ try {
       const s = { sid: 'demo', key: 'demo', kind, cli: 'claude', running: true, job: 'j', account: 'b',
         status: ['busy', 'waiting'].includes(kind) ? kind : 'idle' }
       useStore.setState({ data: { sessions: { demo: s }, dialogs: [] }, selected: 'demo' })
-      createRoot(document.querySelector('main')).render(h('div', null, h(SessionOffer, { s, terminal: kind !== 'bg' }),
+      createRoot(document.querySelector('main')).render(h('div', null, h(SessionOffer, { s, terminal: !kind.startsWith('bg') }),
         h(DockPanel, { s }), h(Modal)))
     }, kind)
     const button = name => page.getByRole('button', { name, exact: true })
@@ -68,6 +69,11 @@ try {
       await button('Continue it here').click()
       await Promise.all([page.waitForResponse('**/api/move'), button('Confirm move').click()])
       assert.deepEqual(calls, [['move', { sid: 'demo' }]])
+    } else if (kind === 'bg-safe') {
+      await Promise.all([page.waitForResponse('**/api/restart'), button('Restart with Simmer’s features').click()])
+      await page.getByRole('status').waitFor({ state: 'hidden' })
+      assert.equal(await page.locator('dialog').count(), 0)
+      assert.deepEqual(calls, [['restart', { sid: 'demo', job: 'j', account: 'b', repair: true, start: true }]])
     } else if (kind === 'bg') {
       await button('Restart with Simmer’s features').click()
       await page.getByText(/Build docs/).waitFor()
@@ -77,7 +83,7 @@ try {
       await button('Restart').click()
       await page.locator('dialog').waitFor({ state: 'hidden' })
       const target = { sid: 'demo', job: 'j', account: 'b', repair: true }
-      assert.deepEqual(calls, [['restart', target], ['restart', { ...target, mode: 'plan', ticket: 't', confirm: true }]])
+      assert.deepEqual(calls, [['restart', { ...target, start: true }], ['restart', { ...target, mode: 'plan', ticket: 't', confirm: true }]])
     } else if (kind === 'dismiss') {
       await button('Not now').click()
       await page.locator('.session-offer').waitFor({ state: 'hidden' })

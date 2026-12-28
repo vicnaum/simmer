@@ -867,8 +867,10 @@ def with_session_hooks(flags, profile):
     value = options[i].partition("=")[2] if end == i + 1 else options[i + 1]
     if len(positions) == 1 and value == path:
         return flags
-    if len(positions) != 1 or not value.lstrip().startswith("{"):
-        raise ValueError("This job has custom settings files. Simmer cannot safely replace them.")
+    if not value.lstrip().startswith("{"):
+        raise ValueError(f"Simmer cannot safely replace the custom settings file {value}.")
+    if len(positions) != 1:
+        raise ValueError("Simmer cannot safely combine multiple --settings options.")
     settings = json.loads(value)
     ours = json.loads(Path(path).read_text())
     if settings.get("disableAllHooks") or not isinstance(settings.setdefault("hooks", {}), dict):

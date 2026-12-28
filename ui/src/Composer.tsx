@@ -1,4 +1,5 @@
 import { droppedPaths } from './text'
+import { repairSession } from './Restart'
 import { DockPanel } from './Panels'
 import { panel, resume, focusComposer, leaveSearchHistory, leftoverWork, closeSession } from './controls'
 import { useLayoutEffect, useEffect, useRef, useState, memo } from 'react'
@@ -288,9 +289,8 @@ export function SessionOffer({ s, terminal }: { s: Session; terminal: boolean })
         <div>{terminal ? 'Write here, get' : 'Get'} question cards and answer dialogs in Simmer.</div>
         {reason && <div role="status">{reason}</div>}
       </div>
-      <button className="primary" disabled={!!reason} onClick={() => panel(terminal
-        ? { kind: 'move', key: s.key }
-        : { kind: 'restart', key: s.key, target: s.sid, repair: true })}>
+      <button className="primary" disabled={!!reason} onClick={() =>
+        terminal ? panel({ kind: 'move', key: s.key }) : repairSession(s)}>
         {terminal ? 'Continue it here' : 'Restart with Simmer’s features'}
       </button>
       <button onClick={() => { save(storage, true); hide(true) }}>Not now</button>

@@ -79,7 +79,7 @@ class RestartTests(unittest.TestCase):
         self.saved["respawnFlags"] += ["--settings", '{"env":{"EXAMPLE":"1"}}']
         self.file.write_text(json.dumps(self.saved))
         with patch.object(server, "scan", return_value={"pending": ["Build docs"], "in_flight": False}):
-            preview = server.api_restart(self.body)
+            preview = server.api_restart(dict(self.body, start=True, confirm=True))
             self.assertEqual(preview["risks"], ["Build docs"])
             request = dict(self.body, ticket=preview["ticket"], mode="plan")
             with self.assertRaisesRegex(ValueError, "confirmation"):
@@ -92,6 +92,33 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(flags[flags.index("--model") + 1], "haiku")
         self.assertEqual(json.loads(flags[flags.index("--settings") + 1])["env"]["EXAMPLE"], "1")
         self.fake_resume(flags)
+
+    def test_repair_direct_uses_only_the_live_mode(self):
+        self.install()
+        result = server.api_restart(dict(self.body, start=True, mode="bypassPermissions"))
+        self.assertEqual(result["mode"], "plan")
+        self.stop.assert_called_once()
+        self.fake_resume(json.loads(self.file.read_text())["respawnFlags"])
+
+    def test_repair_direct_refuses_unknown_or_changing_permissions(self):
+        self.install()
+        self.mode.side_effect = [None, "plan", "default"]
+        for reason in ("Cannot verify", "permissions changed"):
+            with self.assertRaisesRegex(ValueError, reason):
+                server.api_restart(dict(self.body, start=True))
+        self.stop.assert_not_called()
+
+    def test_repair_keeps_custom_hooks_and_settings_without_duplicates(self):
+        self.install()
+        profile = claude_profiles.get("b")
+        own = {"hooks": [{"type": "command", "command": "echo example"}]}
+        settings = {"statusLine": own["hooks"][0], "hooks": {"SessionStart": [own]}}
+        first = actions.with_session_hooks(["--settings=" + json.dumps(settings)], profile)
+        self.assertEqual(actions.with_session_hooks(first, profile), first)
+        merged = json.loads(first[1])
+        self.assertEqual(merged["statusLine"], settings["statusLine"])
+        self.assertEqual(merged["hooks"]["SessionStart"][0], own)
+        self.assertEqual(len(merged["hooks"]["SessionStart"]), 2)
 
     def test_repair_rechecks_idle_and_live_permissions(self):
         self.install()
@@ -153,7 +180,7 @@ class RestartTests(unittest.TestCase):
         self.install()
         self.saved["respawnFlags"] += ["--settings=custom.json"]
         self.file.write_text(json.dumps(self.saved))
-        with self.assertRaisesRegex(ValueError, "custom settings"):
+        with self.assertRaisesRegex(ValueError, "custom settings file custom.json"):
             server.api_restart(self.body)
         self.stop.assert_not_called()
 

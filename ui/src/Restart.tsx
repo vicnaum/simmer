@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { failure, notice, perform, post } from './actions'
 import { panel } from './controls'
-import { useStore } from './store'
+import { resolve, useStore } from './store'
 import type { Session } from './types'
 
 const modes = [
@@ -12,20 +12,39 @@ const modes = [
   ['default', 'Ask'],
 ]
 
-type Preview = { current: string | null; ticket: string; risks: string[] }
+export type Preview = { current: string | null; ticket: string; risks: string[] }
 
 export function restartTarget(s: Session) {
   return { sid: s.sid, job: s.job, account: s.account || 'a' }
 }
 
-export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair?: boolean }) {
-  const [target] = useState(() => ({ ...restartTarget(s), repair }))
-  const [preview, show] = useState<Preview>()
-  const [mode, choose] = useState('')
+export function repairSession(s: Session) {
+  return perform(s.sid, 'restart:' + s.key, async () => {
+    const result = await post<Preview | { sid: string; mode: string }>('restart', {
+      ...restartTarget(s), repair: true, start: true,
+    })
+    if ('risks' in result) {
+      const state = useStore.getState()
+      const current = resolve(state.data, state.selected)
+      if (!state.panel && current?.sid === s.sid && current.key === s.key && current.job === s.job)
+        panel({ kind: 'restart', key: s.key, target: s.sid, repair: result })
+      else notice(s.sid, 'Restart paused. Review the background work by clicking Restart again.')
+      return
+    }
+    if (result.sid !== s.sid || !result.mode) throw Error('Could not verify the restart.')
+    notice(s.sid, 'Restarted with Simmer’s features.')
+  })
+}
+
+export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair?: Preview }) {
+  const [target] = useState(() => ({ ...restartTarget(s), repair: repair ? true : undefined }))
+  const [preview, show] = useState<Preview | undefined>(repair)
+  const [mode, choose] = useState(repair?.current || '')
   const [confirmed, confirm] = useState(false)
   const [error, fail] = useState('')
   const risk = preview?.risks.length
   useEffect(() => {
+    if (repair) return
     let active = true
     notice(target.sid, '')
     post<Preview>('restart', target).then(
@@ -37,7 +56,7 @@ export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair
       (e) => { if (active) fail(failure(e)) },
     )
     return () => { active = false }
-  }, [target])
+  }, [target, repair])
   function restart() {
     const current = useStore.getState().data?.sessions[s.key]
     if (!current || current.sid !== target.sid || current.job !== target.job ||
@@ -63,7 +82,7 @@ export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair
         <>
           <label>
             Permissions{' '}
-            <select id="restart-mode" value={mode} disabled={busy || repair} onChange={(e) => choose(e.target.value)}>
+            <select id="restart-mode" value={mode} disabled={busy || !!repair} onChange={(e) => choose(e.target.value)}>
               {!mode && <option value="" disabled>Choose a mode</option>}
               {modes.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
@@ -81,7 +100,7 @@ export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair
       )}
       <div className="row">
         <button disabled={busy} onClick={() => panel()}>Cancel</button>
-        <button className="primary" disabled={busy || (repair && (!s.running || s.status !== 'idle')) || !!error || !mode || (!!risk && !confirmed)} onClick={restart}>
+        <button className="primary" disabled={busy || (!!repair && (!s.running || s.status !== 'idle')) || !!error || !mode || (!!risk && !confirmed)} onClick={restart}>
           {busy ? 'Restarting…' : 'Restart'}
         </button>
       </div>

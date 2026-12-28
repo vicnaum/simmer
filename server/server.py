@@ -6323,13 +6323,19 @@ def api_restart(body):
     repair = body.get("repair") is True
     preview = restart_preview(sid, profile, job, flags, rec, repair)
     launch_flags = actions.with_session_hooks(flags, profile) if repair else flags
-    if "mode" not in body:
-        return {**preview, "current": current_permission(sid, job, rec, flags)}
-    mode = body["mode"]
+    direct = repair and body.get("start") is True
+    if direct or "mode" not in body:
+        mode = current_permission(sid, job, rec, flags)
+        if repair and mode not in actions.RESTART_MODES:
+            raise ValueError("Cannot verify Claude’s permissions. Wait for the prompt and try again.")
+        if not direct or preview["risks"]:
+            return {**preview, "current": mode}
+    else:
+        mode = body["mode"]
     if mode not in actions.RESTART_MODES:
         raise ValueError("Choose a supported permission mode")
     _, updated = actions.permission_flags(launch_flags, mode)
-    if body.get("ticket") != preview["ticket"] or (preview["risks"] and body.get("confirm") is not True):
+    if not direct and (body.get("ticket") != preview["ticket"] or (preview["risks"] and body.get("confirm") is not True)):
         raise ValueError("The session changed or needs confirmation. Reopen Restart with… to review it.")
     if outbox.for_session(sid):
         raise ValueError("Resolve this session's queued messages before restarting.")
