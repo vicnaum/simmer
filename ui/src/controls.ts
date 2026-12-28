@@ -279,6 +279,21 @@ export function terminal(s: Session) {
     notice(s.sid, 'Terminal opened')
   })
 }
+/** "Run in terminal" next to a command in Claude's answer or on a card: exactly the text shown there. */
+export function runCommand(e: MouseEvent) {
+  const button = (e.target as Element).closest?.<HTMLElement>('.run-command')
+  const s = useStore.getState().data?.sessions[useStore.getState().selected]
+  if (!button || !s || !button.closest('.ask, .msg.md')) return
+  e.preventDefault()
+  const command = button.dataset.run!
+  void perform(s.sid, 'run-command:' + command, async () => {
+    const { typed } = await post<{ typed?: boolean }>(
+      'run-in-terminal?days=' + (useStore.getState().data?.days ?? 3650), { sid: s.sid, command })
+    notice(s.sid, typed
+      ? 'The command is in a new terminal window. Check it, then press Enter there to run it'
+      : 'Running in a new terminal window')
+  })
+}
 export function stick(s: Session, mode: boolean | 'when_warm' = !(s.stuck_warm || s.stick_waiting)) {
   const key = 'stick:' + s.key
   return perform(s.sid, key, async () => {

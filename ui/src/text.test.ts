@@ -127,3 +127,12 @@ test('report replies keep their title separate from a decision with the same id'
     { id: 'build', kind: 'report', question: 'Ready. Tested.' },
   ])).toContain('<span>Ready. Tested.</span><b>Reply: &lt;ship&gt;</b>')
 })
+
+test('a command for the user gets a run button with exactly the text shown', () => {
+  const html = md('Type here: `! ssh host cat "/etc/a b" | pbcopy`. It shows nothing')
+  expect(html).toContain('<code>! ssh host cat &quot;/etc/a b&quot; | pbcopy</code>')
+  expect(html).toContain('data-run="ssh host cat &quot;/etc/a b&quot; | pbcopy"')
+  for (const plain of ['`TOKEN`', '`!important`', '`!= null`', '`!`', 'Stop! now', '```\n! ls\n```'])
+    expect(md(plain)).not.toContain('data-run')
+  expect(md('`! echo "><img src=x onerror=alert(1)>`')).not.toContain('<img')
+})

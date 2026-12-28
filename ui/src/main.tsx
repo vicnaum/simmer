@@ -3,7 +3,7 @@ import { ImageMenu } from './ImageMenu'
 import { Weekly } from './Usage'
 import { New } from './New'
 import { Setup, useNeedsSetup } from './Setup'
-import { startNew } from './controls'
+import { startNew, runCommand } from './controls'
 import { Tooltip } from './Tooltip'
 import { Context } from './Menus'
 import { Modal } from './Panels'
@@ -141,9 +141,11 @@ function App() {
     }
     window.addEventListener('hashchange', navigate)
     window.addEventListener('keydown', escape)
+    document.addEventListener('click', runCommand)
     return () => {
       window.removeEventListener('hashchange', navigate)
       window.removeEventListener('keydown', escape)
+      document.removeEventListener('click', runCommand)
     }
   }, [])
   return (

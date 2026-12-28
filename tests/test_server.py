@@ -1762,6 +1762,40 @@ class OpenTerminalEndpointTest(unittest.TestCase):
         self.collect.assert_not_called()
         self.osascript.assert_not_called()
 
+    def test_runs_exactly_the_shown_command_in_the_session_folder(self):
+        with patch.object(server, 'open_terminal', return_value={'ok': True}) as terminal:
+            run = lambda command, sid=None: server.api_run_in_terminal({'sid': sid or self.claude, 'command': command}, 7)
+            run(' ssh host cat /etc/key | pbcopy ')
+            folder = shlex.quote(self.row['cwd'])
+            terminal.assert_called_once_with(f'cd -- {folder} && ssh host cat /etc/key | pbcopy')
+            run('echo "wow!x"')
+            self.assertEqual(terminal.call_args.args[0], f"cd -- {folder} && zsh -c 'echo \"wow!x\"'")
+            for command in ('rm -rf /tmp/x', 'ssh host sudo ls', 'find . -name a -delete', 'git push --force', 'echo a > b',
+                            'cat list | xargs rm', '/bin/rm x', 'git reset --hard'):
+                with self.subTest(command=command):
+                    self.assertTrue(run(command)['typed'])
+                    self.assertEqual(terminal.call_args.args[0], f"cd -- {folder} && print -rz -- {shlex.quote(command)}")
+            for command in ('ssh host cat /etc/key | pbcopy', 'python3 x.py --confirm', 'npm run form', 'ls 2>&1', 'cat rm-list.txt'):
+                with self.subTest(command=command):
+                    self.assertFalse(run(command)['typed'])
+            terminal.reset_mock()
+            for command in (None, '', '  ', 'ls\nrm x', 'ls\r', 'ls \u202e x', 'ls\u200b', 'x' * 2001, ['ls']):
+                with self.subTest(command=command), self.assertRaises(ValueError):
+                    run(command)
+            with self.assertRaisesRegex(ValueError, 'not found'):
+                run('ls', '12345678-1234-1234-1234-123456789abc')
+            terminal.assert_not_called()
+
+    def test_run_in_terminal_needs_the_page_token(self):
+        origin = f'http://127.0.0.1:{self.httpd.server_port}'
+        request = Request(origin + '/api/run-in-terminal', data=json.dumps({'sid': self.claude, 'command': 'ls'}).encode(),
+                          headers={'Content-Type': 'application/json', 'Origin': origin, 'X-Sess-Token': 'wrong'})
+        with self.assertRaises(HTTPError) as refused:
+            urlopen(request, timeout=5)
+        self.assertEqual(refused.exception.code, 403)
+        refused.exception.close()
+        self.osascript.assert_not_called()
+
     def test_rejects_malformed_and_unknown_ids_and_invalid_jobs(self):
         for sid in (None, [], 'x; open', self.codex + '\n', '12345678-1234-1234-1234-123456789abc'):
             with self.subTest(sid=sid):

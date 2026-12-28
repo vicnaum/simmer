@@ -112,6 +112,12 @@ function inline(s: string, base = '') {
   const snippets: string[] = []
   const keep = (html: string) => `\u0000${snippets.push(html) - 1}\u0000`
   const text = s.replace(/`([^`]+)`/g, (m, c) => {
+    // "! command": something for the user to run. Links.tsx runs it; the style shows the button only in answers and cards.
+    const command = c.match(/^!\s+([^\s!=].*)$/)?.[1]
+    if (command)
+      return keep(
+        `<code>${c}</code><button type="button" class="run-command" data-run="${command}" data-tip="Run it in a new terminal window, in this session's folder. If it deletes something, it waits there for your Enter">Run in terminal</button>`,
+      )
     const url = /\s/.test(c) ? null : webUrl(c)
     // A whole code span that starts with / or ~/ is one path even with spaces ("~/Library/Application Support/…"),
     // unless it looks like a command (flags, pipes, variables).

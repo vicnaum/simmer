@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -4812,6 +4813,35 @@ def api_open_terminal(body, days):
         return open_session_terminal(sid, days)
 
 
+# Programs that delete, overwrite or act as root, anywhere in the line (also behind sudo, ssh or a pipe).
+_TYPED_ONLY = re.compile(r"(?<![\w.-])(?:rm|rmdir|unlink|shred|srm|mv|dd|truncate|mkfs\w*|diskutil|tmutil|sudo|kill|killall|pkill)"
+                         r"(?![\w-])|-delete\b|--force\b|--hard\b|(?<!>)>(?![>&])")
+
+
+def api_run_in_terminal(body, days):
+    """The user clicked Run next to a command an agent wrote for them ("! command"): run it in their terminal,
+    in the session's folder. It must be exactly what the page showed, so nothing invisible is accepted."""
+    sid, line = body.get("sid"), body.get("command")
+    if not isinstance(line, str) or not line.strip() or len(line) > 2000:
+        raise ValueError("Invalid command")
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp") for c in line):
+        raise ValueError("This command contains invisible characters or line breaks. Copy it and check it first.")
+    row = next((r for p in session_snapshot(days)["projects"] for r in p["sessions"] if r["sid"] == sid), None)
+    if not row:
+        raise ValueError("The session was not found. Refresh the session list and try again.")
+    cwd = row.get("cwd")
+    if (not isinstance(cwd, str) or not os.path.isabs(cwd)
+            or re.search(r"[\x00-\x1f\x7f-\x9f]", cwd) or not os.path.isdir(cwd)):
+        raise ValueError("The session’s working directory is unavailable.")
+    line = line.strip()
+    if "!" in line:   # an interactive shell would replace it with something from its history
+        line = "zsh -c " + shlex.quote(line)
+    typed = bool(_TYPED_ONLY.search(line))
+    if typed:   # zsh puts it on the next prompt; another shell doesn't know print -z and runs nothing
+        line = "print -rz -- " + shlex.quote(line)
+    return {**open_terminal(f"cd -- {shlex.quote(cwd)} && {line}"), "typed": typed}
+
+
 def open_session_terminal(sid, days):
     projects = session_snapshot(days)["projects"]
     row = next((r for p in projects for r in p["sessions"] if r["sid"] == sid), None)
@@ -7195,6 +7225,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/open-terminal":
                 days = float(parse_qs(u.query).get("days", [self.days])[0])
                 return self.send(200, api_open_terminal(body, days))
+            if u.path == "/api/run-in-terminal":
+                days = float(parse_qs(u.query).get("days", [self.days])[0])
+                return self.send(200, api_run_in_terminal(body, days))
             if u.path == "/api/reveal":       # a local path in a conversation: show it in Finder (never runs it)
                 return self.send(200, api_reveal(body))
             if u.path == "/api/resolve-path":

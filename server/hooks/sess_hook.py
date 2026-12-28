@@ -66,6 +66,7 @@ The one thing to do, and what you do meanwhile.
 - The exact steps
 </todo>
 
+- A command they should run goes in backticks after `! `, complete and on one line: `! command`. It gets a button that runs it in a new terminal window in this session's folder. You don't see its output.
 - Do everything yourself that you can. When you see it is done, write <todo id="short-kebab-id" done/>.
 - Never a question in a decision or a todo.
 
