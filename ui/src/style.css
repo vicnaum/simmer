@@ -1030,3 +1030,7 @@ label.strip-option, .fork-kinds label.strip-option { display: flex; align-items:
 .run-command { display: none; margin: 1px 4px; padding: 1px 8px; font-size: 11.5px; font-weight: 600; line-height: 1.5; white-space: nowrap; user-select: none; -webkit-user-select: none; }
 :is(.msg.md, .ask) .run-command { display: inline-block; }
 .ask.settled .run-command { display: none; }
+
+.card.step { border-color: var(--accent); }
+.card.step h3 { display: flex; align-items: center; gap: 8px; }
+.step-time { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--mute); }

@@ -384,7 +384,10 @@ async function slimNow(s: Session, mode: string, keep: number, c: Choice, leftov
     cold_quote: { ctx: c.ctx, cost: c.cost },
   })
   report(s.sid, r)
-  if (r.fork) follow(s, r.fork, selected)
+  if (r.fork) {
+    follow(s, r.fork, selected)
+    notice(r.fork, 'Slimmed. The session runs again, you can go on.')
+  }
 }
 
 const nudgeKey = (s: Session) => 'sess.slim-nudge.' + (s.lineage || s.key)

@@ -66,6 +66,7 @@ import search_index
 import security_program
 import skills_api
 import slim
+import steps
 import agent_slim
 import transcript
 from usage_ledger import combine_costs, Ledger, SessionCostReader
@@ -1807,6 +1808,7 @@ def resume_title(sid, path, rec=None):
 
 def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False):
     """Continue the selected transcript, then follow the daemon's verified job and SID."""
+    steps.phase("Starting it")
     head = head_facts(path)
     title = None if same_session else name or resume_title(sid, path)
     cwd = cwd or head.get("cwd")
@@ -4003,6 +4005,7 @@ def slim_options(mode):
 @actions.changing_over
 def slim_into_fork(sid, mode, keep, *, untouched=True):
     """closed session -> slimmed new fork (the original transcript is never modified); returns the fork id"""
+    steps.phase("Making the smaller copy")
     path = transcript_of(sid)
     if not path:
         raise ValueError("no Claude transcript for that session")
@@ -4091,6 +4094,7 @@ def restart_slim(sid, mode, keep, *, phase=None, expected=None, sending_id=None,
                 raise SlimWait("The source session changed. Wait until it is idle, then retry.")
             if phase:
                 phase("slimming")
+            steps.phase("Stopping it")
             if latest.get("kind") == "bg" and latest.get("jobId"):
                 stop_claude(sid, latest["jobId"])
             elif latest.get("kind") in (None, "interactive"):
@@ -6935,6 +6939,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
 
     def send(self, code, body, ctype="application/json", *, cache="no-store"):
+        steps.finish(code, body)        # before the answer: the page may no longer be there to get it
         data = body if isinstance(body, bytes) else body.encode() if isinstance(body, str) else fastjson.dumps(body)
         self.send_response(code)
         self.common_headers(ctype, cache)
@@ -7160,6 +7165,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_screen_question(sid))
             if u.path == "/api/send-progress":
                 return self.send(200, {"phase": _send_progress.get((sid, q.get("client_id")))})
+            if u.path == "/api/step":      # a step still at work on this session, for a page that was just opened
+                return self.send(200, {"step": steps.running(q.get("sid"))})
             if u.path == "/api/state":     # cheap poll: has anything changed?
                 return self.send(200, {"rev": revision()})
             return self.send(404, {"error": "not found"})
@@ -7174,6 +7181,9 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return
         try:
+            steps.begin(None if hook else body.pop("step", None), u.path.removeprefix("/api/"), body)
+            if u.path == "/api/step":
+                return self.send(200, steps.ask(body.get("id")))
             if u.path == "/hook/event":
                 if body.get("hook_event_name") in ("PermissionRequest", "Elicitation"):
                     return self.send(200, {"id": actions.DIALOGS.add(body, body.get("request_id"))})

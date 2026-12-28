@@ -18,7 +18,7 @@ test('resume always targets the requested row and rechecks its sid', async () =>
   await resume({ ...row, sid: 'old-id' })
   expect(fetch).not.toHaveBeenCalled()
   await resume(row)
-  expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ sid: 'other-id' })
+  expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ sid: 'other-id', step: expect.any(String) })
   row.ctx = 60000
   await resume(row)
   expect(fetch).toHaveBeenCalledTimes(1)
@@ -68,7 +68,7 @@ test('idle close and undo address the same transcript without sending a message'
   expect(undo.message).toBe('Closed')
   await undo.run()
   expect(fetch.mock.calls[2][0]).toBe('/api/resume')
-  expect(JSON.parse(String(fetch.mock.calls[2][1].body))).toEqual({ sid: s.sid })
+  expect(JSON.parse(String(fetch.mock.calls[2][1].body))).toEqual({ sid: s.sid, step: expect.any(String) })
   expect(useStore.getState().slim).toBe('')
 })
 test('an idle row with a running subagent requires confirmation before close', async () => {
@@ -114,7 +114,7 @@ test('dropping an archived session on Recent unarchives it before starring', asy
   vi.stubGlobal('fetch', fetch)
   await starInProject(s)
   expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(String(init.body))])).toEqual([
-    ['/api/archive', { sid: s.sid, key: s.key, archive: false, stop: false }],
+    ['/api/archive', { sid: s.sid, key: s.key, archive: false, stop: false, step: expect.any(String) }],
     ['/api/keep', { key: s.key, kept: true }],
   ])
 })

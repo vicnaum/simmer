@@ -1,3 +1,4 @@
+import { StepCard } from './Step'
 import { droppedPaths } from './text'
 import { DockPanel } from './Panels'
 import { panel, resume, focusComposer, leaveSearchHistory, leftoverWork, closeSession } from './controls'
@@ -280,6 +281,7 @@ export function Composer({ s }: { s: Session }) {
   const status = useStore((st) => st.notices[sid])
   const trust = useStore((st) => st.trust[sid])
   const disabled = useStore((st) => !!(st.busy['resume:' + sid] || st.busy['edit:' + sid]))
+  const step = useStore((st) => !!st.steps[sid])
   const slim = useStore((st) => st.slim === sid)
   const show = (v: boolean) => useStore.setState({ slim: v ? sid : '' })
   const [dismissed, dismiss] = useState<number>()
@@ -408,8 +410,9 @@ export function Composer({ s }: { s: Session }) {
         </button>
       )}
       <RewindCard s={s} blocked={blocked} />
-      {!confirmation && !slim && !terminal && <SlimNudge s={s} blocked={blocked} />}
-      {(confirmation || slim) && (
+      <StepCard s={s} />
+      {!step && !confirmation && !slim && !terminal && <SlimNudge s={s} blocked={blocked} />}
+      {!step && (confirmation || slim) && (
         <Slim
           key={confirmation?.id || sid}
           s={s}
@@ -427,8 +430,8 @@ export function Composer({ s }: { s: Session }) {
         <Editor
           s={s}
           placeholder={placeholder}
-          disabled={disabled}
-          label={cold ? 'Wake & send' : working || blocked ? 'Queue' : 'Send'}
+          disabled={disabled || step}
+          label={step ? 'Wait…' : cold ? 'Wake & send' : working || blocked ? 'Queue' : 'Send'}
         />
       )}
       <div className="status">
