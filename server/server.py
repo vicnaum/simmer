@@ -1811,8 +1811,26 @@ def resume_title(sid, path, rec=None):
                                               sid, branch, rec)[0]
 
 
+# Claude may remove the session record before its process exits. Keep the PID
+# across a failed stop so Start again cannot race the old transcript writer.
+_stopping = {}
+
+
+def check_stopped(sid):
+    pid = _stopping.get(sid)
+    if pid is None:
+        return
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        _stopping.pop(sid, None)
+        return
+    raise ValueError("The previous process has not exited. Wait for it to finish.")
+
+
 def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False, convert=False):
     """Continue the selected transcript, then follow the daemon's verified job and SID."""
+    check_stopped(sid)
     steps.phase("Starting it")
     head = head_facts(path)
     title = None if same_session else name or resume_title(sid, path)
@@ -4553,6 +4571,8 @@ def api_resume(body):
     facts = scan(path, 0)
     if forked:      # the copy may no longer have the record of the switch to a weaker model
         facts = {**facts, "model": wake_model({}, facts, transcript_of(source))}
+    if body.get("recover") is True and mode is None:
+        return resume_claude(sid, path, facts, same_session=True, convert=True)
     r = (resume_fork if forked else resume_claude)(sid, path, facts, name=body.get("name"))
     if mode is not None:
         acknowledge_resume(source, r, choice, facts)
@@ -4760,6 +4780,7 @@ def api_move(body):
     if existing:
         _, saved = actions.restart_state(profile, existing["id"], sid)
         actions.with_session_hooks(saved["respawnFlags"], profile)
+    _stopping[sid] = lr["pid"]
     msg = skills_api.require().stop_process(lr)  # checks the holder is still idle
     _live_cache["at"] = 0
     try:
@@ -6333,13 +6354,18 @@ def api_restart(body):
         latest = restart_holder(sid, profile, job)
         if not latest or restart_preview(sid, profile, job, flags, latest, repair)["ticket"] != preview["ticket"]:
             raise ValueError("The session changed. Reopen Restart with… to review it.")
+        _stopping[sid] = rec["pid"]
         stop_for_restart(profile, job, rec["pid"])
+        _stopping.pop(sid, None)
     try:
         if live_rec(sid) or session_profile(sid) != profile:
             raise ValueError("The session changed during restart. No permissions changed.")
         path, stopped = actions.restart_state(profile, job, sid)
         if stopped["respawnFlags"] != flags or stopped.get("state") in ("starting", "working", "queued"):
             raise ValueError("The saved job changed during restart. No permissions changed.")
+        if repair:
+            # A recovery wake must use the live choice even if the old flags were stale.
+            actions.remember_permission(sid, mode)
         actions.atomic_json(path, {**stopped, "respawnFlags": updated})
     except (ValueError, OSError) as error:
         if not rec:
@@ -6353,7 +6379,7 @@ def api_restart(body):
             raise ValueError("Claude did not restart the same job.")
         expected = (new["pid"], new["_proc_start"])
         if repair and not actions.job_hooks(profile.id, job, new["pid"]):
-            raise ValueError("Claude did not load Simmer’s hook settings.")
+            raise ValueError("Claude did not load Simmer’s settings.")
         actual = driver.permission_mode(sid, job, new["pid"])
         latest = restart_holder(sid, profile, job)
         if actual != mode or not latest or (latest["pid"], latest["_proc_start"]) != expected:
@@ -6366,7 +6392,9 @@ def api_restart(body):
         # Never stop a different process to compensate for a failed verification.
         holder = restart_holder(sid, profile, job)
         if holder and expected == (holder["pid"], holder["_proc_start"]):
+            _stopping[sid] = holder["pid"]
             stop_for_restart(profile, job, holder["pid"])
+            _stopping.pop(sid, None)
         if not live_rec(sid):
             _, failed = actions.restart_state(profile, job, sid)
             # Claude can move --model to the end of the saved options on wake.

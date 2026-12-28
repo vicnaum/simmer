@@ -32,6 +32,7 @@ class RestartTests(unittest.TestCase):
         self.enterContext(patch.object(actions, "SESS", str(state)))
         self.enterContext(patch.object(server, "TOKEN", "test"))
         self.enterContext(patch.object(server, "_restart_modes", {}))
+        self.enterContext(patch.object(server, "_stopping", {}))
         self.enterContext(patch.object(server, "distill_guard"))
         self.enterContext(patch.object(server, "transcript_of", return_value=None))
         self.enterContext(patch.object(server.outbox, "for_session", return_value=[]))
@@ -139,6 +140,15 @@ class RestartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Resume the session"):
             server.api_restart(dict(self.body, ticket=server.api_restart(self.body)["ticket"], mode="plan"))
         self.assertEqual(json.loads(self.file.read_text()), self.saved)
+        self.assertEqual(actions.session_permission(self.sid), "plan")
+
+    def test_recovery_wakes_by_id_and_restores_features(self):
+        with (patch.object(server, "transcript_of", return_value=str(self.file)),
+              patch.object(server, "scan", return_value={}),
+              patch.object(server.skills_api, "require"),
+              patch.object(server, "resume_claude") as resume):
+            server.api_resume(dict(sid=self.sid, recover=True))
+            resume.assert_called_once_with(self.sid, str(self.file), {}, same_session=True, convert=True)
 
     def test_terminal_conversion_resumes_by_id_and_runs_session_start(self):
         self.install()
@@ -174,6 +184,11 @@ class RestartTests(unittest.TestCase):
               patch.object(actions, "jobs", return_value={}),
               self.assertRaisesRegex(ValueError, "has not exited")):
             server.api_move(self.body)
+        with (patch.object(server, "transcript_of", return_value=str(self.file)),
+              patch.object(server, "scan", return_value={}),
+              patch.object(server.skills_api, "require"),
+              self.assertRaisesRegex(ValueError, "has not exited")):
+            server.api_resume(dict(sid=self.sid, recover=True))
         self.resume.assert_not_called()
 
     def test_repair_does_not_replace_external_settings(self):

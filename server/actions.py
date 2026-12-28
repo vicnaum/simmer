@@ -874,11 +874,11 @@ def with_session_hooks(flags, profile):
     settings = json.loads(value)
     ours = json.loads(Path(path).read_text())
     if settings.get("disableAllHooks") or not isinstance(settings.setdefault("hooks", {}), dict):
-        raise ValueError("This job disables or overrides hooks.")
+        raise ValueError("This job disables Simmer’s features.")
     for event, groups in ours["hooks"].items():
         existing = settings["hooks"].setdefault(event, [])
         if not isinstance(existing, list):
-            raise ValueError("Invalid saved Claude hooks")
+            raise ValueError("Invalid saved Claude settings")
         existing.extend(group for group in groups if group not in existing)
     settings.setdefault("statusLine", ours["statusLine"])
     return [*flags[:i], "--settings", json.dumps(settings, separators=(",", ":")), *flags[end:]]
@@ -888,7 +888,7 @@ def ensure_hooks(profile):
     if profile and profile.id != "a" and not os.path.isfile(hooks_settings(profile)):
         write_hooks_settings()
         if not os.path.isfile(hooks_settings(profile)):
-            raise ValueError(f"{claude_profiles.label(profile.id)} hooks are unavailable. Check the account configuration.")
+            raise ValueError(f"{claude_profiles.label(profile.id)} settings are unavailable. Check the account configuration.")
 
 
 def pending_permission_key(home, job):
