@@ -17,6 +17,8 @@ import uuid
 
 import actions
 import codexws
+import ask_blocks
+from hooks.sess_hook import ASK_RULE
 
 APPROVALS = {"item/commandExecution/requestApproval": "command", "item/fileChange/requestApproval": "patch",
              "execCommandApproval": "command", "applyPatchApproval": "patch",
@@ -107,6 +109,38 @@ def shared_terminals(ids):
 def _cut(s, n):
     s = s or ""
     return s if len(s) <= n else s[:n] + f"\n… [{len(s) - n:,} more characters]"
+
+
+def card_marker(tid):
+    return os.path.join(actions.SESS, "codex-cards", str(uuid.UUID(tid)))
+
+
+def card_instructions(client, cwd, timeout=5):
+    # developerInstructions replaces the configured value. If we cannot read it,
+    # leave the override out so Codex keeps the user's instructions.
+    if not cwd:
+        return {}
+    try:
+        config = client.request("config/read", {"cwd": cwd, "includeLayers": False}, timeout=timeout)["config"]
+        own = config.get("developer_instructions")
+    except (OSError, RuntimeError, KeyError, TypeError, AttributeError):
+        return {}
+    if own is not None and not isinstance(own, str):
+        return {}
+    return {"developerInstructions": own + "\n\n" + ASK_RULE if own else ASK_RULE}
+
+
+def resume_params(client, tid, thread, timeout=5):
+    params = {"threadId": tid, "excludeTurns": True}
+    # Subscribing to an unrelated terminal thread also uses thread/resume.
+    try:
+        if os.path.isfile(card_marker(tid)):
+            if not (thread or {}).get("cwd"):
+                thread = client.request("thread/read", {"threadId": tid, "includeTurns": False}, timeout=timeout)["thread"]
+            params.update(card_instructions(client, thread.get("cwd"), timeout))
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, AttributeError):
+        pass
+    return params
 
 
 class Bridge:
@@ -484,7 +518,7 @@ class Bridge:
                         r = c.request("thread/read", {"threadId": tid, "includeTurns": False},
                                       timeout=min(3, remaining))
                     else:
-                        r = c.request("thread/resume", {"threadId": tid, "excludeTurns": True},
+                        r = c.request("thread/resume", resume_params(c, tid, threads.get(tid), min(3, remaining)),
                                       timeout=min(3, remaining))
                 except (RuntimeError, OSError):
                     continue
@@ -508,7 +542,7 @@ class Bridge:
             with self.lock:
                 subscribed = tid in self.subscribed
             if not subscribed:
-                c.request("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=5)
+                c.request("thread/resume", resume_params(c, tid, self.threads.get(tid)), timeout=5)
                 with self.lock:
                     if self.client is not c:
                         raise ValueError("Lost the Codex daemon connection before detaching")
@@ -732,7 +766,7 @@ class Bridge:
             raise ValueError("Codex is working on a turn: wait for it to finish, or stop the turn")
         self.released.discard(tid)               # writing to it wakes it again
         if tid not in self.subscribed:
-            c.request("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=30)
+            c.request("thread/resume", resume_params(c, tid, self.threads.get(tid)), timeout=30)
             self.subscribed.add(tid)
         inp = []
         if text.strip():
@@ -782,7 +816,7 @@ class Bridge:
         """Load a closed thread again without starting a turn (the undo of close)."""
         with self.subscription_lock:
             c = self.conn()
-            c.request("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=30)
+            c.request("thread/resume", resume_params(c, tid, self.threads.get(tid)), timeout=30)
             with self.lock:
                 if self.client is c:
                     self.subscribed.add(tid)
@@ -838,12 +872,19 @@ class Bridge:
             raise ValueError("choose a model from the current Codex model list")
         if daybreak and (not info or info["daybreakAvailability"] != "available"):
             raise ValueError("Daybreak is unavailable for the selected Codex model")
-        params = {"cwd": cwd, "approvalPolicy": approval, "sandbox": sandbox, "serviceName": "sess"}
+        params = {"cwd": cwd, "approvalPolicy": approval, "sandbox": sandbox, "serviceName": "sess",
+                  **card_instructions(c, cwd)}
         if model:
             params["model"] = model
         params["daybreakEnabled"] = bool(daybreak)
         th = c.request("thread/start", params, timeout=60)["thread"]
         tid = th["id"]
+        try:
+            marker = card_marker(tid)
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            actions.atomic_json(marker, True)
+        except (OSError, ValueError) as error:
+            print(f"Could not remember Codex card instructions: {error}", file=sys.stderr)
         with self.lock:
             if self.client is c:
                 self.subscribed.add(tid)
@@ -897,6 +938,8 @@ def rows_from_thread(th):
                              "source": "codex"})
             elif t == "agentMessage" and (it.get("text") or "").strip():
                 rows.append({**base, "k": "text", "text": _cut(it["text"], MAX_TEXT)})
+                if parts := ask_blocks.parts(it["text"]):
+                    rows[-1]["parts"] = parts
             elif t == "reasoning":
                 summ = "\n".join(s if isinstance(s, str) else s.get("text", "") for s in it.get("summary") or [])
                 if summ.strip():

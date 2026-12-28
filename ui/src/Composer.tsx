@@ -1,9 +1,10 @@
 import { StepCard } from './Step'
 import { droppedPaths } from './text'
+import { continueSession, repairSession } from './Restart'
 import { DockPanel } from './Panels'
 import { panel, resume, focusComposer, leaveSearchHistory, leftoverWork, closeSession } from './controls'
 import { useLayoutEffect, useEffect, useRef, useState, memo } from 'react'
-import { useStore, needs } from './store'
+import { useStore, needs, load, save } from './store'
 import { draft, addFiles, persist, refresh, restore, release, lease } from './drafts'
 import { post, report, perform, notice } from './actions'
 import { enqueue, inTransit } from './delivery'
@@ -271,6 +272,39 @@ const Editor = memo(function Editor({
     </>
   )
 })
+export function SessionOffer({ s, terminal }: { s: Session; terminal: boolean }) {
+  const storage = 'sess.session-offer:' + s.sid
+  const [hidden, hide] = useState(() => load(storage, false))
+  const waiting = useStore((st) => !!st.data && needs(s, st.data))
+  const busy = useStore((st) => st.busy['life:' + s.key] || st.busy['restart:' + s.key] || st.busy['resume:' + s.sid])
+  const moving = useStore((st) => st.panel?.kind === 'move' && st.panel.key === s.key)
+  const conversion = useStore((st) => st.conversions[s.sid])
+  const recover = !s.running && !!conversion?.error
+  if (!recover && (hidden || moving || (!conversion?.progress && (!s.running || (!terminal && s.sess_hooks))))) return null
+  const reason = conversion?.progress || (busy ? 'Working…' : recover ? ''
+    : waiting ? 'Answer the waiting dialog first.'
+    : s.status !== 'idle' ? 'Available when Claude is idle.'
+    : terminal && s.pending?.length ? 'Waiting for ' + s.pending.join(', ')
+    : !terminal && !s.job ? 'Waiting for the background job.' : '')
+  return (
+    <section className="card session-offer">
+      <div>
+        <strong>{recover ? 'The session stopped.' : terminal ? 'This session runs in a terminal.' : 'This session was started without Simmer.'}</strong>
+        {!recover && <div>{terminal
+          ? 'Continue it here to write to it, get question cards and answer its dialogs. The terminal window is no longer needed.'
+          : 'Restart it to get question cards and to answer its dialogs here. The conversation stays.'}</div>}
+        {conversion?.error && <div role="alert">{conversion.error}</div>}
+        {reason && <div role="status">{reason}</div>}
+      </div>
+      <button className="primary" disabled={!!reason} onClick={() =>
+        terminal || recover ? continueSession(s, recover) : repairSession(s)}>
+        {recover ? 'Start again' : terminal ? 'Continue it here' : 'Restart with Simmer’s features'}
+      </button>
+      {!recover && <button disabled={!!conversion?.progress} onClick={() => { save(storage, true); hide(true) }}>Not now</button>}
+    </section>
+  )
+}
+
 export function Composer({ s }: { s: Session }) {
   const { sid } = s
   const codex = s.cli === 'codex',
@@ -421,12 +455,10 @@ export function Composer({ s }: { s: Session }) {
           blocked={blocked}
         />
       )}
-      {terminal ? (
-        <p className="notice">
-          Runs in a terminal window (iTerm), so it is read-only here: <b>Move to background</b> below makes it
-          usable from Simmer.
-        </p>
-      ) : (
+      {!codex && (
+        <SessionOffer key={sid} s={s} terminal={terminal} />
+      )}
+      {!terminal && (
         <Editor
           s={s}
           placeholder={placeholder}
@@ -436,14 +468,14 @@ export function Composer({ s }: { s: Session }) {
       )}
       <div className="status">
         <span id="sendmsg" role="status">
-          {status || (!terminal && s.running && !codex && !s.sess_hooks ? 'no Simmer hooks' : '')}
+          {status || (!terminal && s.running && !codex && !s.sess_hooks ? 'started without Simmer' : '')}
         </span>
         <span>
           {codex ? (
             'codex · ' + (s.model || '') + (s.running ? '' : ' · not loaded (sending loads it)')
           ) : cold ? (
             <>
-              {s.bg_state ? 'continues its background job' : 'starts as a background session with Simmer hooks'}
+              {s.bg_state ? 'continues its background job' : 'starts as a background session in Simmer'}
               {s.ctx ? ' · wake ≈ ' + usd(s.cost.turn_cold, s.account) : ''} ·{' '}
               <a
                 href="#"

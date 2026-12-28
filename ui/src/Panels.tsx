@@ -19,7 +19,7 @@ import {
 } from './controls'
 import { Stick } from './Row'
 import { Slim } from './Slim'
-import { Restart } from './Restart'
+import { continueSession, Restart } from './Restart'
 import { ForkForTask } from './Fork'
 import type { Session } from './types'
 export function DockButtons({ s }: { s: Session }) {
@@ -103,15 +103,20 @@ function Lifecycle({ s, move }: { s: Session; move: boolean }) {
           className={move ? 'primary' : 'danger'}
           data-tip={move ? 'Continue the same conversation in the background' : 'End this process and keep the conversation'}
           disabled={busy || !allowed || time >= end}
-          onClick={() =>
-            !move ? closeSession(s, true) : perform(s.sid, key, async () => {
-              if (now() >= end) return
+          onClick={() => {
+            if (!move) return closeSession(s, true)
+            if (now() >= end) return
+            if (!codex) {
+              panel()
+              return continueSession(s, false)
+            }
+            return perform(s.sid, key, async () => {
               const r = await post('move', { sid: s.sid })
               notice(s.sid, 'Moved to background.')
               report(s.sid, r)
               panel()
             })
-          }
+          }}
         >
           {busy ? 'Working…' : move ? 'Confirm move' : 'Close session'}
         </button>
@@ -394,7 +399,7 @@ export function Modal() {
             close={() => { if (useStore.getState().panel === state) panel() }} />
         )
       ) : state.kind === 'restart' ? (
-        <Restart key={state.target} s={s} busy={busy} />
+        <Restart key={state.target} repair={state.repair} s={s} busy={busy} />
       ) : state.kind === 'notes' ? (
         <>
           <pre>{state.target}</pre>

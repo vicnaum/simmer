@@ -1030,6 +1030,17 @@ label.strip-option, .fork-kinds label.strip-option { display: flex; align-items:
 :is(.msg.md, .ask) .run-command { display: inline-block; }
 .ask.settled .run-command { display: none; }
 
+.session-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border-color: var(--line);
+  overflow-wrap: anywhere;
+}
+.session-offer > div { flex: 1 1 360px; }
+.session-offer [role="alert"] { color: var(--bad); }
+
 .card.step { border-color: var(--accent); }
 .card.step h3 { display: flex; align-items: center; gap: 8px; }
 .step-time { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--mute); }

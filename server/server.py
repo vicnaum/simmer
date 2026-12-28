@@ -18,7 +18,7 @@ import ctypes
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache, wraps
 import glob
 import hashlib
@@ -313,6 +313,16 @@ def codex_rows(days, kept, names, wait=False, *, paths=None, cache=None):
         inputs = (t, mark, settings, tid in terminals, names.get(tid))
         rows.append(cache.row(key, inputs, lambda _: codex_row(t, names, terminals, settings)))
     return rows
+
+
+def codex_card_sources(rows, paths):
+    for row in rows:
+        key = row["key"]
+        try:
+            if key in paths and os.path.isfile(codex_bridge.card_marker(key.removeprefix("codex:"))):
+                yield key, key, key, paths[key], None, 0
+        except ValueError:  # not a Codex UUID
+            continue
 
 
 def codex_row(t, names, terminals, settings):
@@ -1518,6 +1528,10 @@ def _collect(days, wait_codex, now, rev, cache):
 
         rows.append(cache.row(bid, inputs, build, warnings))
 
+    kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
+    codex = codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths, cache=cache)
+    rows.extend(codex)
+    asked.extend(codex_card_sources(codex, agent_paths))
     try:
         updates = asks.collect(asked)
         for i, row in enumerate(rows):
@@ -1528,8 +1542,6 @@ def _collect(days, wait_codex, now, rev, cache):
                 rows[i] = dict(row, attention=info)
     except Exception as e:       # a question must never take the session list down
         warnings.append(f"Couldn't read the questions to you: {e!r}")
-    kept_keys = {key for key, b in branches.items() if b.get("kept") or b.get("since", 0) >= cut}
-    rows.extend(codex_rows(days, kept_keys, names, wait=wait_codex, paths=agent_paths, cache=cache))
     if cache.check:
         # Keep rows outside a shorter lookback until the next safety rebuild.
         cache.rows = {r["key"]: cache.rows[r["key"]] for r in rows if r["key"] in cache.rows}
@@ -1806,8 +1818,39 @@ def resume_title(sid, path, rec=None):
                                               sid, branch, rec)[0]
 
 
-def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False):
+# Claude may remove the session record before its process exits. Keep the PID
+# across a failed stop so Start again cannot race the old transcript writer.
+_stopping = {}
+
+
+def process_start(pid):
+    # Same UTC epoch as the skills session record. An inconclusive ps result
+    # cannot prove that the old writer exited.
+    try:
+        out = subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True,
+                                      env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}, timeout=5)
+        return datetime.strptime(" ".join(out.split()), "%a %b %d %H:%M:%S %Y").replace(tzinfo=timezone.utc).timestamp()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
+def check_stopped(sid):
+    if sid not in _stopping:
+        return
+    pid, started = _stopping[sid]
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        pass
+    else:
+        if process_start(pid) in (None, started):
+            raise ValueError("The previous process has not exited. Wait for it to finish.")
+    _stopping.pop(sid, None)
+
+
+def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False, convert=False):
     """Continue the selected transcript, then follow the daemon's verified job and SID."""
+    check_stopped(sid)
     steps.phase("Starting it")
     head = head_facts(path)
     title = None if same_session else name or resume_title(sid, path)
@@ -1818,7 +1861,8 @@ def resume_claude(sid, path, facts, *, name=None, cwd=None, same_session=False):
     owned = os.path.basename(path) == sid + ".jsonl" and head.get("cwd") == cwd
     profile = session_profile(sid, path)
     result = with_workspace_retry(cwd, lambda: actions.resume(sid, cwd, head.get("perm"), title, model,
-                                                               same_session=same_session, profile=profile), owned=owned)
+                                                               same_session=same_session, profile=profile,
+                                                               **({"convert": True} if convert else {})), owned=owned)
     actual = result["sid"]
     if actual != sid and STORE:
         STORE.link_continuation(sid, actual)
@@ -4547,6 +4591,8 @@ def api_resume(body):
     facts = scan(path, 0)
     if forked:      # the copy may no longer have the record of the switch to a weaker model
         facts = {**facts, "model": wake_model({}, facts, transcript_of(source))}
+    if body.get("recover") is True and mode is None:
+        return resume_claude(sid, path, facts, same_session=True, convert=True)
     r = (resume_fork if forked else resume_claude)(sid, path, facts, name=body.get("name"))
     if mode is not None:
         acknowledge_resume(source, r, choice, facts)
@@ -4749,14 +4795,27 @@ def api_move(body):
     f = scan(path, lr["_proc_start"])
     if f["pending"]:
         raise ValueError("it is waiting on background work: " + "; ".join(f["pending"][:3]))
-    name = resume_title(sid, path, lr)
+    profile = session_profile(sid, path)
+    existing = actions.jobs(fresh=True, profile=profile).get(sid)
+    if existing:
+        _, saved = actions.restart_state(profile, existing["id"], sid)
+        actions.with_session_hooks(saved["respawnFlags"], profile)
     msg = skills_api.require().stop_process(lr)  # checks the holder is still idle
+    _stopping[sid] = lr["pid"], lr["_proc_start"]
     _live_cache["at"] = 0
     try:
-        r = resume_claude(sid, path, f, name=name, cwd=lr.get("cwd"))
+        # A registry entry can disappear before the terminal process exits.
+        for _ in range(50):
+            try:
+                os.kill(lr["pid"], 0)
+            except (ProcessLookupError, PermissionError):
+                _stopping.pop(sid, None)
+                break
+            time.sleep(0.1)
+        r = resume_claude(sid, path, f, cwd=lr.get("cwd"), same_session=True, convert=True)
     except actions.WorkspaceNotTrusted as e:
         raise actions.WorkspaceNotTrusted(e.cwd, f"Stopped the terminal process ({msg}). {e}", account=e.account, profile=e.profile) from e
-    except ValueError as e:
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as e:
         raise ValueError(f"stopped the terminal process ({msg}) but resuming failed: {e}. "
                          "Resume it from Simmer.")
     r["stopped"] = msg
@@ -6225,7 +6284,7 @@ def api_continue_account(body):
         actions.DIALOGS.bump()
 
 
-def restart_preview(sid, profile, job, flags, rec):
+def restart_preview(sid, profile, job, flags, rec, repair=False):
     facts = scan(transcript_of(sid), rec["_proc_start"]) if rec else {}
     dialogs = [d for d in actions.DIALOGS.pending() if d["sid"] == sid]
     risks = []
@@ -6233,9 +6292,11 @@ def restart_preview(sid, profile, job, flags, rec):
         risks.append("the current turn")
     if dialogs or rec and rec.get("status") == "waiting":
         risks.append("the waiting dialog")
+    if repair and (not rec or rec.get("status") != "idle" or risks):
+        raise ValueError("Wait until Claude is idle and answer any waiting dialogs first.")
     if facts.get("pending"):
-        risks.append("background work")
-    binding = ["restart", sid, profile.id, str(profile.home), job, flags, risks,
+        risks.extend(facts["pending"] if repair else ["background work"])
+    binding = ["restart", sid, profile.id, str(profile.home), job, flags, repair, risks,
                [(rec or {}).get(k) for k in ("pid", "_proc_start", "status", "statusUpdatedAt", "cwd")],
                [d["id"] for d in dialogs], sorted(facts.get("pending_tasks", {}))]
     return {"ticket": hmac.digest(TOKEN.encode(), json.dumps(binding).encode(), "sha256").hex(), "risks": risks}
@@ -6256,9 +6317,13 @@ def current_permission(sid, job, rec, flags):
     return driver.permission_mode(sid, job, rec["pid"])
 
 
-def stop_for_restart(profile, job, pid):
+def stop_for_restart(profile, job, pid, *, holder=None):
     actions.stop(job, profile=profile)
+    if holder:
+        _stopping[holder["sessionId"]] = pid, holder["_proc_start"]
     actions._wait_for_end(job, profile=profile)
+    if holder:
+        return check_stopped(holder["sessionId"])
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -6287,29 +6352,46 @@ def api_restart(body):
     cwd = actions.session_folder(sid, (rec or {}).get("cwd") or row.get("cwd") or saved.get("cwd"))
     if not cwd or not os.path.isdir(cwd):
         raise ValueError("The session folder is unavailable.")
-    if "mode" not in body:
-        current = current_permission(sid, job, rec, flags)
-        return {**restart_preview(sid, profile, job, flags, rec), "current": current}
-    mode = body["mode"]
+    repair = body.get("repair") is True
+    preview = restart_preview(sid, profile, job, flags, rec, repair)
+    launch_flags = actions.with_session_hooks(flags, profile) if repair else flags
+    direct = repair and body.get("start") is True
+    if direct or "mode" not in body:
+        mode = current_permission(sid, job, rec, flags)
+        if repair and mode not in actions.RESTART_MODES:
+            raise ValueError("Cannot verify Claude’s permissions. Wait for the prompt and try again.")
+        if not direct or preview["risks"]:
+            return {**preview, "current": mode}
+    else:
+        mode = body["mode"]
     if mode not in actions.RESTART_MODES:
         raise ValueError("Choose a supported permission mode")
-    _, updated = actions.permission_flags(flags, mode)
-    preview = restart_preview(sid, profile, job, flags, rec)
-    if body.get("ticket") != preview["ticket"] or (preview["risks"] and body.get("confirm") is not True):
+    _, updated = actions.permission_flags(launch_flags, mode)
+    if not direct and (body.get("ticket") != preview["ticket"] or (preview["risks"] and body.get("confirm") is not True)):
         raise ValueError("The session changed or needs confirmation. Reopen Restart with… to review it.")
     if outbox.for_session(sid):
         raise ValueError("Resolve this session's queued messages before restarting.")
     if rec:
+        if repair and current_permission(sid, job, rec, flags) != mode:
+            raise ValueError("Claude’s permissions changed or could not be verified. Try again.")
         latest = restart_holder(sid, profile, job)
-        if not latest or restart_preview(sid, profile, job, flags, latest)["ticket"] != preview["ticket"]:
+        if not latest or restart_preview(sid, profile, job, flags, latest, repair)["ticket"] != preview["ticket"]:
             raise ValueError("The session changed. Reopen Restart with… to review it.")
-        stop_for_restart(profile, job, rec["pid"])
-    if live_rec(sid) or session_profile(sid) != profile:
-        raise ValueError("The session changed during restart. No permissions changed.")
-    path, stopped = actions.restart_state(profile, job, sid)
-    if stopped["respawnFlags"] != flags or stopped.get("state") in ("starting", "working", "queued"):
-        raise ValueError("The saved job changed during restart. No permissions changed.")
-    actions.atomic_json(path, {**stopped, "respawnFlags": updated})
+        stop_for_restart(profile, job, rec["pid"], holder=rec)
+    try:
+        if live_rec(sid) or session_profile(sid) != profile:
+            raise ValueError("The session changed during restart. No permissions changed.")
+        path, stopped = actions.restart_state(profile, job, sid)
+        if stopped["respawnFlags"] != flags or stopped.get("state") in ("starting", "working", "queued"):
+            raise ValueError("The saved job changed during restart. No permissions changed.")
+        if repair:
+            # A recovery wake must use the live choice even if the old flags were stale.
+            actions.remember_permission(sid, mode)
+        actions.atomic_json(path, {**stopped, "respawnFlags": updated})
+    except (ValueError, OSError) as error:
+        if not rec:
+            raise
+        raise ValueError(f"Restart interrupted. Refresh and resume the session from Simmer if stopped. {error}") from error
     expected = None
     try:
         result = actions.resume(sid, cwd, same_session=True, profile=profile, required_job=job)
@@ -6317,6 +6399,8 @@ def api_restart(body):
         if result["sid"] != sid or result["job"] != job or not new or new["pid"] == (rec or {}).get("pid"):
             raise ValueError("Claude did not restart the same job.")
         expected = (new["pid"], new["_proc_start"])
+        if repair and not actions.job_hooks(profile.id, job, new["pid"]):
+            raise ValueError("Claude did not load Simmer’s settings.")
         actual = driver.permission_mode(sid, job, new["pid"])
         latest = restart_holder(sid, profile, job)
         if actual != mode or not latest or (latest["pid"], latest["_proc_start"]) != expected:
@@ -6329,7 +6413,7 @@ def api_restart(body):
         # Never stop a different process to compensate for a failed verification.
         holder = restart_holder(sid, profile, job)
         if holder and expected == (holder["pid"], holder["_proc_start"]):
-            stop_for_restart(profile, job, holder["pid"])
+            stop_for_restart(profile, job, holder["pid"], holder=holder)
         if not live_rec(sid):
             _, failed = actions.restart_state(profile, job, sid)
             # Claude can move --model to the end of the saved options on wake.
@@ -6337,9 +6421,9 @@ def api_restart(body):
             failed_mode, remaining = actions.permission_flags(failed["respawnFlags"])
             if failed.get("state") in ("stopped", "done", "failed") and failed_mode == mode:
                 original_mode, original_rest = actions.permission_flags(flags)
-                restored = flags if remaining == original_rest else actions.permission_flags(remaining, original_mode)[1]
+                restored = flags if repair or remaining == original_rest else actions.permission_flags(remaining, original_mode)[1]
                 actions.atomic_json(path, {**failed, "respawnFlags": restored})
-                raise ValueError(f"Restart failed. Restored the saved permissions. {error}") from error
+                raise ValueError(f"Restart failed. Restored the saved permissions. Resume the session from Simmer. {error}") from error
         raise ValueError(f"Restart could not be verified. Check Claude before sending. {error}") from error
     finally:
         _live_cache["at"] = 0
