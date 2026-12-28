@@ -2,7 +2,7 @@ import { droppedPaths } from './text'
 import { DockPanel } from './Panels'
 import { panel, resume, focusComposer, leaveSearchHistory, leftoverWork, closeSession } from './controls'
 import { useLayoutEffect, useEffect, useRef, useState, memo } from 'react'
-import { useStore, needs } from './store'
+import { useStore, needs, load, save } from './store'
 import { draft, addFiles, persist, refresh, restore, release, lease } from './drafts'
 import { post, report, perform, notice } from './actions'
 import { enqueue, inTransit } from './delivery'
@@ -270,6 +270,34 @@ const Editor = memo(function Editor({
     </>
   )
 })
+export function SessionOffer({ s, terminal }: { s: Session; terminal: boolean }) {
+  const storage = 'session-offer:' + s.sid
+  const [hidden, hide] = useState(() => load(storage, false))
+  const waiting = useStore((st) => !!st.data && needs(s, st.data))
+  const busy = useStore((st) => st.busy['life:' + s.key] || st.busy['restart:' + s.key])
+  const moving = useStore((st) => st.panel?.kind === 'move' && st.panel.key === s.key)
+  if (hidden || moving) return null
+  const reason = busy ? 'Working…' : waiting ? 'Answer the waiting dialog first.'
+    : s.status !== 'idle' ? 'Available when Claude is idle.'
+    : terminal && s.pending?.length ? 'Waiting for ' + s.pending.join(', ')
+    : !terminal && !s.job ? 'Waiting for the background job.' : ''
+  return (
+    <section className="session-offer">
+      <div>
+        <strong>{terminal ? 'This session runs in a terminal.' : 'This session runs without Simmer hooks.'}</strong>
+        <div>{terminal ? 'Write here, get' : 'Get'} question cards and answer dialogs in Simmer.</div>
+        {reason && <div role="status">{reason}</div>}
+      </div>
+      <button className="primary" disabled={!!reason} onClick={() => panel(terminal
+        ? { kind: 'move', key: s.key }
+        : { kind: 'restart', key: s.key, target: s.sid, repair: true })}>
+        {terminal ? 'Continue it here' : 'Restart with Simmer’s features'}
+      </button>
+      <button onClick={() => { save(storage, true); hide(true) }}>Not now</button>
+    </section>
+  )
+}
+
 export function Composer({ s }: { s: Session }) {
   const { sid } = s
   const codex = s.cli === 'codex',
@@ -418,12 +446,10 @@ export function Composer({ s }: { s: Session }) {
           blocked={blocked}
         />
       )}
-      {terminal ? (
-        <p className="notice">
-          Runs in a terminal window (iTerm), so it is read-only here: <b>Move to background</b> below makes it
-          usable from Simmer.
-        </p>
-      ) : (
+      {!codex && s.running && (terminal || !s.sess_hooks) && (
+        <SessionOffer key={sid} s={s} terminal={terminal} />
+      )}
+      {!terminal && (
         <Editor
           s={s}
           placeholder={placeholder}

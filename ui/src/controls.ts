@@ -13,6 +13,7 @@ export type Panel = {
   account?: string
   /** Continue on …: the other account */
   destination?: string
+  repair?: boolean
   detach?: boolean
   risk?: string
 }

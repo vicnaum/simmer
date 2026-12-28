@@ -394,7 +394,7 @@ export function Modal() {
             close={() => { if (useStore.getState().panel === state) panel() }} />
         )
       ) : state.kind === 'restart' ? (
-        <Restart key={state.target} s={s} busy={busy} />
+        <Restart key={state.target} repair={state.repair} s={s} busy={busy} />
       ) : state.kind === 'notes' ? (
         <>
           <pre>{state.target}</pre>

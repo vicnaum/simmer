@@ -18,8 +18,8 @@ export function restartTarget(s: Session) {
   return { sid: s.sid, job: s.job, account: s.account || 'a' }
 }
 
-export function Restart({ s, busy }: { s: Session; busy: boolean }) {
-  const [target] = useState(() => restartTarget(s))
+export function Restart({ s, busy, repair }: { s: Session; busy: boolean; repair?: boolean }) {
+  const [target] = useState(() => ({ ...restartTarget(s), repair }))
   const [preview, show] = useState<Preview>()
   const [mode, choose] = useState('')
   const [confirmed, confirm] = useState(false)
@@ -57,18 +57,18 @@ export function Restart({ s, busy }: { s: Session; busy: boolean }) {
   }
   return (
     <>
-      <h2 id="restart-title">Restart with…</h2>
+      <h2 id="restart-title">{repair ? "Restart with Simmer’s features" : 'Restart with…'}</h2>
       <p>{s.title} · Claude {target.account.toUpperCase()}</p>
       {error ? <p role="alert">{error}</p> : !preview ? <p>Checking permissions…</p> : (
         <>
           <label>
             Permissions{' '}
-            <select id="restart-mode" value={mode} disabled={busy} onChange={(e) => choose(e.target.value)}>
+            <select id="restart-mode" value={mode} disabled={busy || repair} onChange={(e) => choose(e.target.value)}>
               {!mode && <option value="" disabled>Choose a mode</option>}
               {modes.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
           </label>
-          {!preview.current && <p>Claude’s current mode could not be verified. Choose a mode to restart.</p>}
+          {!mode && repair ? <p>Cannot verify permissions. Wait for Claude’s prompt and try again.</p> : !preview.current && <p>Claude’s current mode could not be verified. Choose a mode to restart.</p>}
           <p className="small">Keeps this conversation and account.</p>
           {!!risk && (
             <label>
@@ -81,7 +81,7 @@ export function Restart({ s, busy }: { s: Session; busy: boolean }) {
       )}
       <div className="row">
         <button disabled={busy} onClick={() => panel()}>Cancel</button>
-        <button className="primary" disabled={busy || !!error || !mode || (!!risk && !confirmed)} onClick={restart}>
+        <button className="primary" disabled={busy || (repair && (!s.running || s.status !== 'idle')) || !!error || !mode || (!!risk && !confirmed)} onClick={restart}>
           {busy ? 'Restarting…' : 'Restart'}
         </button>
       </div>
