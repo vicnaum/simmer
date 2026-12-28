@@ -61,6 +61,19 @@ class SecondAccountTest(unittest.TestCase):
         self.assertFalse(status["shared"])
         self.assertFalse(any((self.a / "projects").iterdir()) if (self.a / "projects").exists() else False)
 
+    def test_closed_sessions_of_an_account_with_its_own_folder_are_found(self):
+        import server
+        sids = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+        shared = accounts.choose(str(self.root / "shared"), "c")
+        self.assertTrue(shared["shared"])
+        folder = self.root / "own" / "projects" / "p"
+        folder.mkdir(parents=True)
+        for sid, age in zip((*sids, "x"), (10, 5000, 10)):
+            (folder / (sid + ".jsonl")).write_text("{}\n")
+            os.utime(folder / (sid + ".jsonl"), (1_000_000 - age,) * 2)
+        accounts.choose(str(self.root / "own"))
+        self.assertEqual(server.separate_sessions(1_000_000 - 60), {sids[0]})
+
     def test_refused_folders_leave_the_setting_alone(self):
         for folder in ("relative/path", str(self.a), str(self.a / "inside")):
             with self.subTest(folder=folder), self.assertRaises(ValueError):

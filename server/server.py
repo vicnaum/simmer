@@ -883,6 +883,20 @@ def extra_transcripts():
     return tuple(path for _, path in paths.values())
 
 
+def separate_sessions(since):
+    """Recent sessions of accounts with a projects folder of their own. The store finds closed ones only in project
+    folders where it knows one already, and in such a folder there may be none."""
+    found = set()
+    for profile in claude_profiles.separate(claude_profiles.configured()):
+        for path in (profile.home / "projects").glob("*/*.jsonl"):
+            try:
+                if re.fullmatch(r"[a-f0-9-]{36}", path.stem) and path.stat().st_mtime >= since:
+                    found.add(path.stem)
+            except OSError:
+                continue
+    return found
+
+
 def session_profile(sid, path=None):
     return claude_profiles.for_session(sid, path or PATHS.get(sid))
 
@@ -1409,7 +1423,7 @@ def _collect(days, wait_codex, now, rev, cache):
     live_by_sid = {}
     for r in live():
         live_by_sid.setdefault(r["sessionId"], []).append(r)
-    cands = {sid for sid, h in hist.items() if h["last"] >= cut} | set(live_by_sid)
+    cands = {sid for sid, h in hist.items() if h["last"] >= cut} | set(live_by_sid) | separate_sessions(cut)
     try:
         view = STORE.view(live=live_by_sid, candidates=cands, paths=extra_transcripts()) if STORE else None
     except (OSError, ValueError) as e:
