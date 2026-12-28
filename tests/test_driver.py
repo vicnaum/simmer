@@ -135,6 +135,30 @@ class SendRecoveryTests(unittest.TestCase):
 
         self.assertEqual(outbox.find(sid, item["id"])["state"], "queued")
 
+    def test_a_turn_that_starts_just_before_the_send_leaves_the_message_queued(self):
+        sid = "test-race"
+        item = outbox.add(sid, "wait for the next turn")
+        rec = {"kind": "bg", "jobId": "test-job", "status": "busy"}       # agent mail came first
+        box = SimpleNamespace(view=lambda: (SimpleNamespace(), None))
+
+        def deliver(sid, items, *, allow_busy):
+            driver._check_composer(box, sid, "test-job", allow_busy)
+
+        with patch.object(server, "SKILLS", SimpleNamespace()), \
+                patch.object(server.driver, "registry_record", return_value={**rec, "status": "idle"}), \
+                patch.object(server.driver, "_check_not_waiting", return_value=rec), \
+                patch.object(server.driver, "_leave_plan_sidebar"), \
+                patch.object(server, "at_prompt", return_value=True), \
+                patch.object(server, "deliver", side_effect=deliver):
+            server._deliver_queued(sid)
+
+        self.assertEqual(outbox.find(sid, item["id"])["state"], "queued")
+        self.assertIsNone(outbox.find(sid, item["id"])["error"])
+
+    def test_a_busy_session_with_text_left_in_the_box_is_not_retried(self):
+        self.assertTrue(server.retryable_delivery(driver.DriverError("the session is busy", retryable=True)))
+        self.assertFalse(server.retryable_delivery(driver.DriverError("the session is busy", typed=True, retryable=True)))
+
     def test_send_now_requeues_when_attach_is_unavailable(self):
         sid = "test-now"
         item = outbox.add(sid, "keep after send now")

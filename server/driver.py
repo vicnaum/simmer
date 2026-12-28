@@ -468,7 +468,7 @@ def _check_composer(attached, session_id, job, allow_busy):
     if composer is None:
         raise DriverError("the session's input box isn't visible")
     if rec.get("status") == "busy" and not allow_busy:
-        raise DriverError("the session is busy")
+        raise DriverError("the session is busy", retryable=True)     # another message started a turn: ours waits
     return composer
 
 
@@ -797,6 +797,8 @@ def send(session_id, job, text, image_paths=(), transcript_path=None, *, allow_b
                 message += ". Enter may already have been sent. Check the conversation before retrying."
             elif not _clear_composer(a, session_id, job, typed_len):
                 message += ". The input box may still hold text. Check it before retrying."
+            elif getattr(error, "retryable", False):
+                raise       # the box is as it was before
             raise DriverError(message, typed=True) from error
         finally:
             a.close()
