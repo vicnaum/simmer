@@ -188,7 +188,7 @@ function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
   const older = view && (!view.at_latest || (!!s && s.sid !== hit.sid))
   const found = view?.rows.some((r) => r.pos === hit.pos && r.k === (hit.who === 'user' ? 'prompt' : 'text'))
   const more = (page: 'before' | 'after') => (
-    <div className="more">
+    <div className={'more ' + page}>
       <button disabled={!!loading} aria-busy={loading === page}
         data-tip={page === 'before' ? 'Read messages before this window' : 'Read messages after this window'}
         onClick={() => loadPage(page)}>
@@ -204,7 +204,9 @@ function SearchHistory({ hit, s }: { hit: SearchTarget; s?: Session }) {
           Jump to latest
         </button>
       </div>
-      <ChatFrame sid={hit.sid} box={box} quoteSid={s?.sid}>
+      <ChatFrame sid={hit.sid} box={box} quoteSid={s?.sid} footer={
+        <button className="new-messages" onClick={() => leaveSearchHistory(s)}
+          data-tip="Return to the latest messages and follow new replies">↓ latest messages</button>}>
         {!view && !error && <div className="empty" role="status">Finding the message…</div>}
         {view && view.start > 0 && more('before')}
         {view && !found && <div className="notice">The indexed message is no longer at this position.</div>}
