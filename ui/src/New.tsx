@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useStore } from './store'
 import { Menu, useClock } from './common'
 import type { Meter } from './types'
-import { open } from './controls'
+import { closeNew, open } from './controls'
 import { accountsOf, providerOf } from './format'
 import { claudeModels } from './Settings'
 import { failure, post, report, notice, Rejection, type ResponseInfo } from './actions'
@@ -27,6 +27,9 @@ function allowance(meter: Meter | null | undefined, now: number) {
     values.push(Math.round(meter.week) + '% of week')
   return values.join(' · ') || 'No usage data yet'
 }
+
+// What was typed outlives closing the form by mistake, until a session starts with it.
+let draft = { name: '', prompt: '' }
 
 type Started = ResponseInfo & { job?: string; first_turn?: { status: string }; created_folder?: string }
 export function New({ folder }: { folder: string }) {
@@ -115,6 +118,22 @@ export function New({ folder }: { folder: string }) {
     if (found) open(found, true)
   }, [found])
   const blocked = cli === 'claude' && !!unavailable(account)
+  // While it starts, the answer has to arrive here.
+  const closable = !busy || !!result
+  useEffect(() => {
+    if (!closable) return
+    const escape = (event: KeyboardEvent) => {
+      const target = event.target as Element
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented ||
+        useStore.getState().drawer || document.querySelector('dialog[open],#lightbox,#ctxmenu') ||
+        (target !== document.body && !target.closest?.('#main')))
+        return
+      event.preventDefault()
+      closeNew()
+    }
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [closable])
   function resetOffer() {
     ask(undefined)
     offer(false)
@@ -143,6 +162,7 @@ export function New({ folder }: { folder: string }) {
         ...(missing ? { create_folder: true } : {}),
       })
       started(r)
+      draft = { name: '', prompt: '' }
       note((r.created_folder ? 'Created folder ' + r.created_folder + '. ' : '') + 'Session started.')
       if (r.sid) {
         const state = r.first_turn?.status
@@ -202,12 +222,12 @@ export function New({ folder }: { folder: string }) {
           <label>
             Name (optional)
             <br />
-            <input id="new-name" type="text" name="name" style={{ width: '100%' }} />
+            <input id="new-name" type="text" name="name" defaultValue={draft.name} onChange={(e) => { draft.name = e.target.value }} style={{ width: '100%' }} />
           </label>
           <label>
             First message (optional)
             <br />
-            <textarea id="new-prompt" name="prompt" rows={5} style={{ width: '100%' }} />
+            <textarea id="new-prompt" name="prompt" rows={5} defaultValue={draft.prompt} onChange={(e) => { draft.prompt = e.target.value }} style={{ width: '100%' }} />
           </label>
           {cli === 'claude' && others && (
             <fieldset className="account-choice">
@@ -281,9 +301,13 @@ export function New({ folder }: { folder: string }) {
               </label>
             )}
           </div>
+        </fieldset>
           <div className="new-actions">
-            <button disabled={blocked} className="primary" data-tip={missing ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={missing ? 'new-create' : 'new-start'}>
+            <button disabled={blocked || busy} className="primary" data-tip={missing ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={missing ? 'new-create' : 'new-start'}>
               {missing ? 'Create folder and start' : 'Start session'}
+            </button>
+            <button type="button" id="new-cancel" disabled={!closable} onClick={closeNew} data-tip="Back to where you were (Esc). What you typed is kept">
+              {result ? 'Close' : 'Cancel'}
             </button>
             <span id="new-msg" className={'small ' + (error ? 'new-error' : '')} role="status">
               {msg}
@@ -292,6 +316,7 @@ export function New({ folder }: { folder: string }) {
           {trust && !blocked && (
             <button
               type="button"
+              disabled={busy}
               id="new-trust"
               data-tip={'Let Claude work in ' + trust.cwd + ', then start the session'}
               onClick={async (event) => {
@@ -314,7 +339,6 @@ export function New({ folder }: { folder: string }) {
               Trust this folder and start
             </button>
           )}
-        </fieldset>
       </form>
     </div>
   )

@@ -574,7 +574,7 @@ main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   .usage-table .usage-detail { padding-inline: 9px; }
 }
 .new-fields { display: grid; gap: 10px; max-width: 720px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.new-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.new-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 10px 0; }
 #new-msg { overflow-wrap: anywhere; }
 #new-msg.new-error { color: var(--bad); }
 .overview h3 { font-size: 13px; color: var(--mute); margin: 18px 0 6px; }

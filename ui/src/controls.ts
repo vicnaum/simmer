@@ -46,7 +46,11 @@ export function leaveSearchHistory(session?: Session) {
   history.replaceState(null, '', session ? href(session) : '#' + encodeURIComponent(key))
   useStore.setState({ selected: key, searchHit: undefined })
 }
+// Where the New session form was opened from: Cancel goes back there.
+let origin: { hash: string; selected: string; searchHit: ReturnType<typeof useStore.getState>['searchHit'] } | undefined
 export function startNew(cwd?: string) {
+  const { newFolder, selected, searchHit } = useStore.getState()
+  if (newFolder === undefined) origin = { hash: location.hash, selected, searchHit }
   history.replaceState(null, '', location.pathname + location.search)
   useStore.setState({
     selected: '',
@@ -54,6 +58,10 @@ export function startNew(cwd?: string) {
     drawer: false,
     newFolder: cwd ?? useStore.getState().data?.order[0] ?? '',
   })
+}
+export function closeNew() {
+  history.replaceState(null, '', location.pathname + location.search + (origin?.hash || ''))
+  useStore.setState({ selected: origin?.selected || '', searchHit: origin?.searchHit, newFolder: undefined })
 }
 export function toggleSessionFold(path: string, kind: SessionFold) {
   const { sessionFolds } = useStore.getState().prefs
