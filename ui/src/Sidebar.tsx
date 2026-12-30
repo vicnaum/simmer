@@ -1,6 +1,6 @@
 import { groupActivity } from './unread'
 import { Name } from './Menus'
-import { startNew, menu, projectAction, toggleSessionFold } from './controls'
+import { startNew, startQuick, menu, projectAction, toggleSessionFold } from './controls'
 import { dragHandlers } from './drag'
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { preferences, useStore } from './store'
@@ -598,6 +598,9 @@ export const Sidebar = memo(function Sidebar() {
           >
             ⚙
           </a>
+          <button aria-label="Quick session" data-tip="Quick session: just ask something, no project needed (⇧⌘N)" onClick={startQuick} style={{ fontSize: 12, padding: '2px 7px' }}>
+            ⚡
+          </button>
           <button data-tip="Start a new session (⌘N)" onClick={() => startNew()} style={{ fontSize: 12, padding: '2px 9px' }}>
             ＋ New
           </button>

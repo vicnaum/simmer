@@ -5,6 +5,7 @@ import type { Meter } from './types'
 import { closeNew, open } from './controls'
 import { accountsOf, providerOf } from './format'
 import { claudeModels } from './Settings'
+import { agentName, agentsOf, defaultAgent } from './newDefaults'
 import { failure, post, report, notice, Rejection, type ResponseInfo } from './actions'
 const perms = {
   claude: [
@@ -32,12 +33,32 @@ function allowance(meter: Meter | null | undefined, now: number) {
 let draft = { name: '', prompt: '' }
 
 type Started = ResponseInfo & { job?: string; first_turn?: { status: string }; created_folder?: string }
-export function New({ folder }: { folder: string }) {
+/** A choice other than the default one can become the default right here. */
+function MakeDefault({ agent }: { agent: string }) {
+  const current = useStore((st) => defaultAgent(st.data))
+  const several = useStore((st) => agentsOf(st.data?.usage).length > 2)
+  const [error, fail] = useState('')
+  if (agent === current) return null
+  return (
+    <span className="small">
+      <button type="button" className="link" data-tip="New sessions start on this from now on"
+        onClick={() => { fail(''); post('new-defaults', { agent }).catch((e) => fail(failure(e))) }}>
+        Always start on {agentName(agent, several)}
+      </button>
+      {error && <span className="new-error"> {error}</span>}
+    </span>
+  )
+}
+
+export function New({ folder, quick: short = false }: { folder: string; quick?: boolean }) {
+  // "More options" turns the quick form into the full one.
+  const [quick, shorten] = useState(short)
+  const usualAgent = useStore((st) => defaultAgent(st.data))
   const usage = useStore((st) => st.data?.usage)
   const now = useClock(30000)
   const accounts = accountsOf(usage).join('')
   const others = accounts.slice(1)
-  const [account, choose] = useState('a')
+  const [account, choose] = useState(usualAgent === 'codex' ? 'a' : usualAgent)
   const [permission, setPermission] = useState('')
   const [attempt, retry] = useState(0)
   // Why a further account can't be used, null when it can.
@@ -57,7 +78,7 @@ export function New({ folder }: { folder: string }) {
   const folders = useStore((st) => st.data?.order)
   const models = useStore((st) => st.data?.codex_models)
   const usual = useStore((st) => st.data?.new_session_permission)
-  const [cli, agent] = useState<'codex' | 'claude'>('claude'),
+  const [cli, agent] = useState<'codex' | 'claude'>(usualAgent === 'codex' ? 'codex' : 'claude'),
     [model, pick] = useState('')
   const [missing, offer] = useState(false),
     [busy, set] = useState(false),
@@ -117,7 +138,8 @@ export function New({ folder }: { folder: string }) {
   useEffect(() => {
     if (found) open(found, true)
   }, [found])
-  const blocked = cli === 'claude' && !!unavailable(account)
+  // Not while the login is still being checked: the server checks it again before it starts anything.
+  const blocked = cli === 'claude' && account !== 'a' && (!others.includes(account) || !!reasons[account])
   // While it starts, the answer has to arrive here.
   const closable = !busy || !!result
   useEffect(() => {
@@ -159,7 +181,7 @@ export function New({ folder }: { folder: string }) {
         prompt: value('prompt'),
         name: value('name').trim(),
         daybreak: available === 'available' && data.has('daybreak'),
-        ...(missing ? { create_folder: true } : {}),
+        ...(missing || quick ? { create_folder: true } : {}),
       })
       started(r)
       draft = { name: '', prompt: '' }
@@ -193,7 +215,7 @@ export function New({ folder }: { folder: string }) {
   return (
     <div className="overview">
       <Menu />
-      <h2 style={{ margin: '0 0 14px' }}>New background session</h2>
+      <h2 style={{ margin: '0 0 14px' }}>{quick ? 'Quick session' : 'New background session'}</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -201,6 +223,42 @@ export function New({ folder }: { folder: string }) {
         }}
       >
         <fieldset id="new-fields" className="new-fields" disabled={busy}>
+          {quick && (
+            <>
+              <input type="hidden" name="cwd" value={folder} />
+              <input type="hidden" name="perm" value={permission || (cli === 'claude' ? usual || 'default' : 'default')} />
+              <textarea id="new-prompt" name="prompt" rows={4} autoFocus defaultValue={draft.prompt} aria-label="Message"
+                placeholder="What do you need? (Enter to start, Shift+Enter for a new line)" style={{ width: '100%' }}
+                onChange={(e) => { draft.prompt = e.target.value }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+                  e.preventDefault()
+                  e.currentTarget.form?.requestSubmit()
+                }} />
+              <fieldset className="account-choice">
+                {agentsOf(usage).map((id) => {
+                  const why = id === 'codex' ? null : unavailable(id)
+                  return (
+                    <label key={id}>
+                      <input type="radio" name="agent" value={id} checked={(cli === 'codex' ? 'codex' : account) === id}
+                        disabled={!!why} onChange={() => {
+                          resetOffer(); setPermission(''); pick('')
+                          agent(id === 'codex' ? 'codex' : 'claude')
+                          if (id !== 'codex') choose(id)
+                        }} />
+                      <strong>{agentName(id, !!others)}</strong>
+                      <span>{why || allowance(usage?.[id === 'codex' ? 'codex' : providerOf(id)], now)}</span>
+                    </label>
+                  )
+                })}
+              </fieldset>
+              <span className="small">
+                In {folder}.{' '}
+                <button type="button" className="link" onClick={() => shorten(false)}>More options</button>
+              </span>
+            </>
+          )}
+          {!quick && <>
           <label>
             Folder
             <br />
@@ -301,10 +359,12 @@ export function New({ folder }: { folder: string }) {
               </label>
             )}
           </div>
+          </>}
+          <MakeDefault agent={cli === 'codex' ? 'codex' : account} />
         </fieldset>
           <div className="new-actions">
             <button disabled={blocked || busy} className="primary" data-tip={missing ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={missing ? 'new-create' : 'new-start'}>
-              {missing ? 'Create folder and start' : 'Start session'}
+              {missing && !quick ? 'Create folder and start' : quick ? 'Start' : 'Start session'}
             </button>
             <button type="button" id="new-cancel" disabled={!closable} onClick={closeNew} data-tip="Back to where you were (Esc). What you typed is kept">
               {result ? 'Close' : 'Cancel'}

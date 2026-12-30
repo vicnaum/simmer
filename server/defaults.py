@@ -6,9 +6,11 @@ import actions
 
 PATH = os.path.join(actions.SESS, "settings.json")
 # keep_warm: "chosen" pings only sessions the user keeps warm, "auto" also those that seem to wait for something.
+# new_session_agent: what a new session starts on, a Claude account's letter or "codex".
+# quick_folder: where quick sessions live, for small things that belong to no project.
 # start_codex: start Codex's background process at login, so its sessions are there.
 NEW_INSTALL = {"new_session_permission": "default", "keep_warm": "chosen", "helpers": False, "start_codex": True,
-               "setup_done": False}
+               "setup_done": False, "new_session_agent": "a", "quick_folder": "~/Simmer"}
 # Before settings.json existed every new Claude session skipped permission questions. Those installs keep that.
 BEFORE_SETTINGS = {"new_session_permission": "bypassPermissions", "keep_warm": "auto", "helpers": False,
                    "start_codex": True, "setup_done": True}
@@ -36,6 +38,9 @@ def load(path=None):
     settings = {**NEW_INSTALL, **(saved or {})}
     if settings["new_session_permission"] not in PERMISSIONS:
         settings["new_session_permission"] = NEW_INSTALL["new_session_permission"]
+    for key in ("new_session_agent", "quick_folder"):
+        if not isinstance(settings[key], str) or not settings[key]:
+            settings[key] = NEW_INSTALL[key]
     return settings
 
 

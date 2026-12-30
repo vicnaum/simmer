@@ -48,7 +48,7 @@ export function leaveSearchHistory(session?: Session) {
 }
 // Where the New session form was opened from: Cancel goes back there.
 let origin: { hash: string; selected: string; searchHit: ReturnType<typeof useStore.getState>['searchHit'] } | undefined
-export function startNew(cwd?: string) {
+export function startNew(cwd?: string, quick = false) {
   const { newFolder, selected, searchHit } = useStore.getState()
   if (newFolder === undefined) origin = { hash: location.hash, selected, searchHit }
   history.replaceState(null, '', location.pathname + location.search)
@@ -57,8 +57,10 @@ export function startNew(cwd?: string) {
     searchHit: undefined,
     drawer: false,
     newFolder: cwd ?? useStore.getState().data?.order[0] ?? '',
+    newQuick: quick,
   })
 }
+export const startQuick = () => startNew(useStore.getState().data?.quick_folder || '~/Simmer', true)
 export function closeNew() {
   history.replaceState(null, '', location.pathname + location.search + (origin?.hash || ''))
   useStore.setState({ selected: origin?.selected || '', searchHit: origin?.searchHit, newFolder: undefined })

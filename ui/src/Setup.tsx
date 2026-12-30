@@ -4,6 +4,7 @@ import { Menu } from './common'
 import { get } from './stream'
 import { failure, post } from './actions'
 import { Accounts, Command, Login } from './Accounts'
+import { agentName, agentsOf, defaultAgent } from './newDefaults'
 
 type Tool = { found: boolean; version?: string; logged_in?: boolean }
 type Status = {
@@ -63,6 +64,43 @@ export function SlimSetting() {
           </span>
         </span>
       </label>
+      {error && <div className="new-error">{error}</div>}
+    </>
+  )
+}
+
+/** Live: what new sessions start on, and where quick ones live. */
+export function NewDefaults() {
+  const usage = useStore((st) => st.data?.usage)
+  const agent = useStore((st) => defaultAgent(st.data))
+  const saved = useStore((st) => st.data?.quick_folder || '~/Simmer')
+  const [folder, type] = useState<string>()
+  const [busy, work] = useState(false)
+  const [error, fail] = useState('')
+  const agents = agentsOf(usage)
+  function change(body: { agent?: string; folder?: string }) {
+    work(true)
+    fail('')
+    post('new-defaults', body).then(() => { if (body.folder) type(undefined) }, (e) => fail(failure(e))).finally(() => work(false))
+  }
+  return (
+    <>
+      <h3>Starting sessions</h3>
+      <label className="setup-field">
+        New sessions start on{' '}
+        <select value={agent} disabled={busy} onChange={(e) => change({ agent: e.target.value })}>
+          {agents.map((id) => <option key={id} value={id}>{agentName(id, agents.length > 2)}</option>)}
+        </select>
+        <span className="small">You can still choose another one for each session.</span>
+      </label>
+      <form className="setup-field" onSubmit={(e) => { e.preventDefault(); change({ folder: folder ?? saved }) }}>
+        <label>
+          Folder for quick sessions (⚡){' '}
+          <input type="text" value={folder ?? saved} onChange={(e) => type(e.target.value)} />
+        </label>{' '}
+        <button disabled={busy || folder === undefined || folder.trim() === saved}>Change</button>
+        <span className="small">For small things that belong to no project. Simmer creates it if needed.</span>
+      </form>
       {error && <div className="new-error">{error}</div>}
     </>
   )
@@ -238,6 +276,7 @@ export function Setup() {
         </button>
         {error && <span className="new-error">{error}</span>}
       </div>
+      {!first && <NewDefaults />}
       {!first && <SlimSetting />}
       {!first && <Accounts />}
     </div>

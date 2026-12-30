@@ -789,6 +789,11 @@ button.archgroup { border-top: 1px solid var(--line); }
 .setup-check { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
 .setup-choice { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: baseline; padding: 7px 0; cursor: pointer; }
 .setup-choice .small { display: block; }
+.setup-field { display: block; padding: 7px 0; }
+.setup-field .small { display: block; margin-top: 3px; }
+.setup-field input { width: min(100%, 300px); }
+button.link { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; }
+button.link:hover { text-decoration: underline; }
 .leftover { font-size: 13px; margin: 6px 0 2px; padding: 7px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); background: color-mix(in srgb, var(--warm) 10%, transparent); }
 /* Fork for a task */
 .keep-warm-dialog.fork-wide { width: min(620px, calc(100% - 32px)); }

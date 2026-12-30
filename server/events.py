@@ -94,6 +94,7 @@ def normalize(data):
     return dict(sessions=sessions, projects=projects, order=list(projects), usage=usage,
                 usage_period=True, plan_value=data.get("plan_value"), auto_slim=data.get("auto_slim", True),
                 new_session_permission=data.get("new_session_permission"), setup_done=data.get("setup_done"),
+                new_session_agent=data.get("new_session_agent"), quick_folder=data.get("quick_folder"),
                 **{k: data[k] for k in ("dialogs", "warnings", "codex", "codex_models", "totals", "days", "now")})
 
 

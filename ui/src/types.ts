@@ -132,6 +132,10 @@ export type Snapshot = {
   plan_value?: Record<string, { ratio: number; week: number } | null> | null
   new_session_permission?: string
   setup_done?: boolean
+  /** what a new session starts on: a Claude account's letter or "codex" */
+  new_session_agent?: string
+  /** where quick sessions live */
+  quick_folder?: string
   totals: { running: number }
   now: number
   days: number

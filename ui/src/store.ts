@@ -51,6 +51,8 @@ type State = {
   context?: import('./controls').MenuState
   panel?: import('./controls').Panel
   newFolder?: string
+  /** the short form: only a message, in the folder for quick sessions */
+  newQuick?: boolean
   rename?: string
   slim: string
   planShown: Record<string, number>

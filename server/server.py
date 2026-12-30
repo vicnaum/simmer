@@ -1611,7 +1611,7 @@ def _collect(days, wait_codex, now, rev, cache):
     codex_models = BRIDGE.models_shown()
     return dict(now=now, days=days, projects=out, usage=usage(snaps, now, wait=wait_codex),
                 codex_models=codex_models,
-                plan_value=plan_values(), **{k: settings[k] for k in ("new_session_permission", "setup_done")},
+                plan_value=plan_values(), **{k: settings[k] for k in ("new_session_permission", "setup_done", "new_session_agent", "quick_folder")},
                 claude_accounts=[p.id for p in claude_profiles.configured()],
                 dialogs=actions.DIALOGS.pending() + BRIDGE.dialogs(), warnings=warnings,
                 rev=rev, codex=BRIDGE.error is None and BRIDGE.client is not None,
@@ -4398,6 +4398,32 @@ def api_auto_slim(body):
         data["agents"] = on
     actions.DIALOGS.bump()
     return {"ok": True, "agents": on}
+
+
+def api_new_defaults(body):
+    """What new sessions start on, and the folder of quick ones. Only what is sent changes."""
+    if not body or set(body) - {"agent", "folder"}:
+        raise ValueError("send an agent, a folder or both")
+    changed = {}
+    if "agent" in body:
+        if body["agent"] != "codex" and body["agent"] not in [p.id for p in claude_profiles.configured()]:
+            raise ValueError("choose one of your Claude accounts or Codex")
+        changed["new_session_agent"] = body["agent"]
+    if "folder" in body:
+        folder = body["folder"]
+        if not isinstance(folder, str) or not folder.strip() or any(ch in folder for ch in "\0\r\n\t"):
+            raise ValueError("Enter a folder path on one line.")
+        path = os.path.realpath(os.path.expanduser(folder.strip()))
+        home = os.path.realpath(HOME)
+        # Claude starts no background session in the home folder itself.
+        if path == home or os.path.commonpath((home, path)) != home:
+            raise ValueError("Choose a folder inside your home folder, for example ~/Simmer.")
+        if os.path.exists(path) and not os.path.isdir(path):
+            raise ValueError(f"That is a file, not a folder: {path}")
+        changed["quick_folder"] = "~" + path[len(home):]
+    defaults.save(**changed)
+    actions.DIALOGS.bump()
+    return {"ok": True, **changed}
 
 
 def agent_session(row):
@@ -7320,6 +7346,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, api_rewind(body))
             if u.path == "/api/slim":
                 return self.send(200, api_slim_restart(body))
+            if u.path == "/api/new-defaults":
+                return self.send(200, api_new_defaults(body))
             if u.path == "/api/auto-slim":
                 return self.send(200, api_auto_slim(body))
             if u.path == "/agent/slim":

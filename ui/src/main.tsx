@@ -3,7 +3,7 @@ import { ImageMenu } from './ImageMenu'
 import { Weekly } from './Usage'
 import { New } from './New'
 import { Setup, useNeedsSetup } from './Setup'
-import { startNew, runCommand } from './controls'
+import { startNew, startQuick, runCommand } from './controls'
 import { Tooltip } from './Tooltip'
 import { Context } from './Menus'
 import { Modal } from './Panels'
@@ -87,6 +87,7 @@ function App() {
   const days = 3650
   const menu = useStore((s) => s.drawer)
   const folder = useStore((st) => st.newFolder)
+  const quick = useStore((st) => !!st.newQuick)
   const selected = useStore((s) => s.selected)
   const searchHit = useStore((s) => s.searchHit)
   const provider = !searchHit && /^usage\/(claude(-[b-z])?|codex)$/.test(selected) ? selected.slice(6) : ''
@@ -121,6 +122,11 @@ function App() {
     const escape = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open],#lightbox')) return
       if (event.key === 'Escape' && useStore.getState().drawer) drawer(false)
+      if (event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        startQuick()
+        return
+      }
       if (!event.metaKey || event.shiftKey || event.ctrlKey || event.altKey) return
       switch (event.key.toLowerCase()) {
         case 'n':
@@ -161,7 +167,7 @@ function App() {
         {needsSetup ? (
           <Setup />
         ) : folder !== undefined ? (
-          <New key={folder} folder={folder} />
+          <New key={quick + folder} folder={folder} quick={quick} />
         ) : settings ? (
           <Setup />
         ) : provider ? (
