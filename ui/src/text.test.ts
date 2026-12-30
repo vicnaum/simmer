@@ -102,6 +102,18 @@ test('sent files written as text, also inside a list, are unpacked', () => {
   expect(sentPaths(undefined)).toEqual([])
 })
 
+test('an email address is something to copy, not a file or a link', () => {
+  for (const render of [md, renderPromptText])
+    for (const text of ['Write to ann.lee@example.com.', '(ann.lee@example.com)', 'Ann <ann.lee@example.com>, hi', 'mailto:ann.lee@example.com']) {
+      const html = render(text)
+      expect(html).toContain('data-mail="ann.lee@example.com"')
+      expect(html).not.toContain('<a ')
+    }
+  expect(md('Ann <ann.lee@example.com>, hi')).toMatch(/&lt;<span[^>]*>ann.lee@example.com<\/span>&gt;, hi/)
+  expect(md('`ann@example.com`')).toMatch(/<code><span class="mail"/)
+  expect(md('[Ann](mailto:ann@example.com)')).toMatch(/data-mail="ann@example.com"[^>]*>Ann<\/span>/)
+  expect(md('icon@2x.png and @scope/name and https://ann@example.com/x')).not.toContain('data-mail')
+})
 test('file:// links open the file on this Mac', () => {
   const named = md('[seven samples](file:///Users/demo/app/update-3/index.html). Next')
   expect(named).toContain('data-path="/Users/demo/app/update-3/index.html"')

@@ -88,7 +88,27 @@ export function Links({ sid }: { sid: string }) {
     const out = (e: PointerEvent) => {
       if (hover && !hover.contains(e.relatedTarget as Node)) clear()
     }
+    async function copyMail(mail: HTMLElement) {
+      let note = 'Copied'
+      try {
+        await navigator.clipboard.writeText(mail.dataset.mail!)
+      } catch {
+        note = 'Could not copy'
+      }
+      let status = mail.nextElementSibling as HTMLElement | null
+      if (!status?.matches('.path-link-status')) mail.after((status = document.createElement('span')))
+      status.className = 'path-link-status small'
+      status.setAttribute('role', 'status')
+      status.textContent = ' ' + note
+      setTimeout(() => status!.remove(), 1500)
+    }
+    function key(e: KeyboardEvent) {
+      const mail = e.key === 'Enter' && (e.target as Element).closest<HTMLElement>('.mail[data-mail]')
+      if (mail) void copyMail(mail)
+    }
     async function click(e: MouseEvent) {
+      const mail = (e.target as Element).closest<HTMLElement>('.mail[data-mail]')
+      if (mail) return copyMail(mail)
       const a = (e.target as Element).closest<HTMLAnchorElement>('a.fpath[data-path]')
       if (!a || a.closest('.subagent-head')) return
       e.preventDefault()
@@ -173,12 +193,14 @@ export function Links({ sid }: { sid: string }) {
     document.addEventListener('pointerover', over)
     document.addEventListener('pointerout', out)
     document.addEventListener('click', click)
+    document.addEventListener('keydown', key)
     return () => {
       live = false
       clear()
       document.removeEventListener('pointerover', over)
       document.removeEventListener('pointerout', out)
       document.removeEventListener('click', click)
+      document.removeEventListener('keydown', key)
     }
   }, [sid, token])
   async function perform(action: string) {

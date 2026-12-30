@@ -626,7 +626,8 @@ main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   .overview-row-path { grid-column: 2; }
 }
 a.fpath{color:inherit;text-decoration:underline dotted;text-underline-offset:2px;cursor:pointer}
-a.fpath:hover{text-decoration-style:solid}
+a.fpath:hover,.mail:hover{text-decoration-style:solid}
+.mail{text-decoration:underline dotted;text-underline-offset:2px;cursor:pointer;-webkit-user-select:all;user-select:all}
 a.fpath.fpath-missing{text-decoration-color:#c0392b}
 .path-link-status{overflow-wrap:anywhere}
 .path-link-status button{font-size:11px;padding:1px 5px}

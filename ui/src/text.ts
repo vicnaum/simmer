@@ -16,6 +16,14 @@ function webUrl(token: string) {
   )
   return host && !fileSuffix.test(host[1]) ? `https://${token}` : null
 }
+/** "ann@example.com", also with mailto: in front. Not "icon@2x.png". */
+function mailAddress(token: string) {
+  const [, address, tld] = token.match(/^(?:mailto:)?([\w.+-]+@(?:[a-z0-9-]+\.)+([a-z]{2,24}))$/i) || []
+  return address && !fileSuffix.test(tld) ? address : null
+}
+// Not a link: "Copy Link" would copy mailto: with it. A click copies the address, and so does a right-click's Copy.
+const mailCopy = (address: string, label = address) =>
+  `<span class="mail" role="button" tabindex="0" data-mail="${address}" data-tip="Click to copy ${address}">${label}</span>`
 const filePathSegment = /(?:^|\/)[^/.][^/]*\.(?!\d+(?:\/|$))[a-z0-9]{1,12}(?=\/|$)/i
 const looksPath = (p: string) =>
   !!p &&
@@ -65,6 +73,8 @@ function linkify(s: string, base: string, keep: (markup: string) => string) {
   s = s.replace(/\[([^\]]+)\]\(([^\s)]*)\)/g, (m, t, u) => {
     const url = webUrl(u)
     if (url) return keep(extLink(url, t))
+    const mail = mailAddress(u)
+    if (mail) return keep(mailCopy(mail, t))
     // Codex cites with empty or pseudo targets ("[0](ctx)", "[0]()"): show the label, not a broken link.
     if (!u || u === 'ctx') return t
     const file = fileUrl(u)
@@ -93,6 +103,9 @@ function linkTokens(s: string, base: string, keep: (markup: string) => string) {
             const tail = (token.match(/(?:[.,;:!?)]+|&quot;|&#39;)+$/) || [''])[0]
             const path = tail ? token.slice(0, -tail.length) : token
             if (path.includes('\u0000')) return m
+            const [, open, inner, close] = path.match(/^((?:&lt;)?)(.*?)((?:&gt;?)?)$/)!
+            const mail = mailAddress(inner)
+            if (mail) return `${pre}${open}${keep(mailCopy(mail, inner))}${close}${tail}`
             const url = webUrl(path)
             const file = fileUrl(path)
             const link = url
@@ -124,7 +137,7 @@ function inline(s: string, base = '') {
     const spacedPath =
       /^(?:~\/|\/)[^\n*?\[\]<>|;&$`"']+$/.test(c) && /\s/.test(c) && !/\s-{1,2}[A-Za-z]/.test(c)
     return keep(
-      `<code>${url ? extLink(url, c) : fileUrl(c) ? pathLink(fileUrl(c)!, c, base) : looksPath(c) || spacedPath ? pathLink(c, c, base) : c}</code>`,
+      `<code>${mailAddress(c) ? mailCopy(mailAddress(c)!, c) : url ? extLink(url, c) : fileUrl(c) ? pathLink(fileUrl(c)!, c, base) : looksPath(c) || spacedPath ? pathLink(c, c, base) : c}</code>`,
     )
   })
   const styled = linkify(text, base, keep)
