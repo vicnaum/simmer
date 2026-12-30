@@ -334,6 +334,10 @@ class Hub:
                 send("activity", dict(sid=page.sid, **activity))
 
 
+# The id follows from the key in chromex's manifest, so no website can have it.
+CHROMEX = "chrome-extension://mficbpohcfgifjhdpgeacbpfkoolhkep"
+
+
 def serve_ui(handler, path, token):
     html = path in ("/next", "/next/", "/next/index.html")
     relative = "index.html" if html else path[len("/next/"):]
@@ -350,7 +354,7 @@ def serve_ui(handler, path, token):
                 # The first session list can take a minute. The setup page must not wait for it.
                 done = b"done" if defaults.load()["setup_done"] else b"needed"
                 data = data.replace(b"__SESS_TOKEN__", token.encode()).replace(b"__SESS_SETUP__", done)
-                return handler.send(200, data, "text/html")
+                return handler.send(200, data, "text/html", framed_by=CHROMEX)
             media = "text/javascript" if match[1] == "js" else "text/css"
             return handler.send(200, data, media, cache="public, max-age=31536000, immutable")
     return handler.send(404, {"error": "not found"})
