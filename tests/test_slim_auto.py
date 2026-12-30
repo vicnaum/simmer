@@ -127,7 +127,7 @@ class AutoSlimTest(Sandboxed):
 
 
 class NewerCopyTest(Sandboxed):
-    """A closed session that already runs on as a copy is not slimmed again (30 Dec 2026: two edeon-leads)."""
+    """A closed session that already runs on as a copy is not slimmed again (on 30 Dec 2026 this left two of the same session)."""
 
     def setUp(self):
         super().setUp()
