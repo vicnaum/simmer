@@ -277,6 +277,19 @@ class ClaudeProfilesTest(unittest.TestCase):
         self.assertTrue(actions.known_workspace(str(self.state), identity))
         self.assertFalse(actions.known_workspace(str(self.state), identity, account="b"))
 
+    def test_a_folder_trusted_on_one_account_is_known_on_the_others(self):
+        folder = self.state / "repos" / "law"
+        folder.mkdir(parents=True)
+        cwd = os.path.realpath(folder)
+        identity = actions.workspace_identity(cwd)
+        config = claude_profiles.get("a").config
+        config.parent.mkdir(parents=True, exist_ok=True)
+        for trusted in (False, True):
+            config.write_text(json.dumps({"projects": {os.path.dirname(cwd): {"hasTrustDialogAccepted": trusted}}}))
+            self.assertIs(actions.known_workspace(cwd, identity, account="b"), trusted)
+        # Only another account's word counts here: this one was just asked by Claude itself.
+        self.assertFalse(actions.known_workspace(cwd, identity, account="a"))
+
     def test_saved_b_job_cannot_enable_remote_control_on_attach(self):
         profile = claude_profiles.get("b")
         job = self.b / "jobs" / "example"

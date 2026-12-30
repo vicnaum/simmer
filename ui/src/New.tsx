@@ -63,19 +63,20 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
   const usual = useStore((st) => st.data?.new_session_permission)
   const [cli, agent] = useState<'codex' | 'claude'>(usualAgent === 'codex' ? 'codex' : 'claude'),
     [model, pick] = useState('')
-  const [missing, offer] = useState(false),
+  const [missing, offer] = useState(''),
     [busy, set] = useState(false),
     [msg, note] = useState(''),
     [result, started] = useState<Started>()
   const [error, failed] = useState(false),
     [trust, ask] = useState<ResponseInfo['trust']>()
   const lock = useRef(false)
+  const question = useRef<HTMLDivElement>(null)
   // The default was changed at the usage meters while this form is open.
   const before = useRef(usualAgent)
   useEffect(() => {
     if (before.current === usualAgent || lock.current) return
     before.current = usualAgent
-    ask(undefined); offer(false); note(''); setPermission(''); pick('')
+    ask(undefined); offer(''); note(''); setPermission(''); pick('')
     agent(usualAgent === 'codex' ? 'codex' : 'claude')
     if (usualAgent !== 'codex') choose(usualAgent)
   }, [usualAgent])
@@ -132,6 +133,17 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
   }, [found])
   // Not while the login is still being checked: the server checks it again before it starts anything.
   const blocked = cli === 'claude' && account !== 'a' && (!others.includes(account) || !!reasons[account])
+  // One question at a time takes the place of the start button, so it can't be missed.
+  const asking = !blocked && (trust ? 'trust' : missing && !quick ? 'folder' : '')
+  const [settled, settle] = useState(false)
+  useEffect(() => {
+    settle(false)
+    if (!asking) return
+    question.current?.scrollIntoView({ block: 'nearest' })
+    // The answer appears where Start was: a double click must not give it.
+    const timer = setTimeout(() => settle(true), 700)
+    return () => clearTimeout(timer)
+  }, [asking])
   // While it starts, the answer has to arrive here.
   const closable = !busy || !!result
   useEffect(() => {
@@ -150,8 +162,26 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
   }, [closable])
   function resetOffer() {
     ask(undefined)
-    offer(false)
+    offer('')
     note('')
+  }
+  async function trustAndStart(data: FormData) {
+    if (!trust || busy) return
+    set(true)
+    failed(false)
+    note('Trusting the folder…')
+    try {
+      await post('trust-workspace', trust)
+    } catch (e) {
+      ask(undefined)
+      failed(true)
+      note(failure(e))
+      return
+    } finally {
+      set(false)
+    }
+    ask(undefined)
+    void submit(data)
   }
   // Read FormData before locking the form, since disabled fields are omitted.
   async function submit(data: FormData) {
@@ -195,7 +225,7 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
         ask(e.body.trust)
         if (cli === 'claude' && account !== 'a' && !e.body.trust) retry((n) => n + 1)
       }
-      offer(missingFolder)
+      offer(missingFolder ? cwd : '')
       failed(!missingFolder && !(e instanceof Rejection && e.body.trust))
       note(missingFolder ? 'New folder: ' + cwd + ' will be created when you start.' : failure(e))
       if (e instanceof Rejection) {
@@ -211,6 +241,9 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
       <form
         onSubmit={(e) => {
           e.preventDefault()
+          // Enter in a field answers nothing: the question wants a click.
+          if (asking === 'trust') return question.current?.scrollIntoView({ block: 'center' })
+          if (asking && !settled) return
           void submit(new FormData(e.currentTarget))
         }}
       >
@@ -353,43 +386,38 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
           </div>
           </>}
         </fieldset>
+          {asking && (
+            <div className="new-question" ref={question} role="alert">
+              <strong>{asking === 'trust' ? 'Is this folder yours?' : 'This folder doesn’t exist yet'}</strong>
+              <code>{asking === 'trust' ? trust!.cwd : missing}</code>
+              <span>
+                {asking === 'trust'
+                  ? 'Claude hasn’t worked here before. Files in it can run code, so say yes only if you know what is in it. Simmer asks once.'
+                  : 'Simmer creates it and starts the session there.'}
+              </span>
+            </div>
+          )}
           <div className="new-actions">
-            <button disabled={blocked || busy} className="primary" data-tip={missing ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={missing ? 'new-create' : 'new-start'}>
-              {missing && !quick ? 'Create folder and start' : quick ? 'Start' : 'Start session'}
-            </button>
+            {asking === 'trust' ? (
+              <button type="button" className="primary" disabled={busy || !settled} id="new-trust"
+                data-tip={'Let Claude work in ' + trust!.cwd + ', then start the session'}
+                onClick={(event) => void trustAndStart(new FormData(event.currentTarget.form!))}>
+                Yes, trust it and start
+              </button>
+            ) : (
+              <button disabled={blocked || busy || (!!asking && !settled)} className="primary" data-tip={asking ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={asking ? 'new-create' : 'new-start'}>
+                {asking ? 'Create folder and start' : quick ? 'Start' : 'Start session'}
+              </button>
+            )}
             <button type="button" id="new-cancel" disabled={!closable} onClick={closeNew} data-tip="Back to where you were (Esc). What you typed is kept">
               {result ? 'Close' : 'Cancel'}
             </button>
-            <span id="new-msg" className={'small ' + (error ? 'new-error' : '')} role="status">
-              {msg}
-            </span>
+            {(busy || !asking) && (
+              <span id="new-msg" className={'small ' + (error ? 'new-error' : '')} role="status">
+                {msg}
+              </span>
+            )}
           </div>
-          {trust && !blocked && (
-            <button
-              type="button"
-              disabled={busy}
-              id="new-trust"
-              data-tip={'Let Claude work in ' + trust.cwd + ', then start the session'}
-              onClick={async (event) => {
-                const data = new FormData(event.currentTarget.form!)
-                set(true)
-                note('Trusting the folder…')
-                try {
-                  await post('trust-workspace', trust)
-                } catch (e) {
-                  failed(true)
-                  note(failure(e))
-                  return
-                } finally {
-                  set(false)
-                }
-                ask(undefined)
-                void submit(data)
-              }}
-            >
-              Trust this folder and start
-            </button>
-          )}
       </form>
     </div>
   )

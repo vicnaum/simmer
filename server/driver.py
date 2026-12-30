@@ -1222,7 +1222,7 @@ def _workspace_trust_saved(cwd, profile=None):
         return False
 
 
-def _workspace_trusted(cwd, profile=None):
+def workspace_trusted(cwd, profile=None):
     """Whether Claude already trusts cwd: it inherits trust from any trusted parent folder and shows no dialog then."""
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     config = profile.config if profile else os.path.join(os.path.expanduser(config_dir or "~"), ".claude.json")
@@ -1252,7 +1252,7 @@ def trust_workspace(path, *, expected=None, empty=False, profile=None):
     if any(unicodedata.category(char) in ("Cc", "Cs") for char in cwd) or cwd[-1].isspace():
         raise DriverError("Claude's workspace path cannot be verified on a single terminal line")
     verify_folder()
-    if _workspace_trusted(cwd, profile):
+    if workspace_trusted(cwd, profile):
         return False
     terminal = _Terminal(["claude", "--model", "haiku", "--safe-mode"],
                          cwd=cwd, cols=max(140, wcswidth(cwd) + 4), env=profile.env() if profile else None)

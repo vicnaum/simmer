@@ -229,7 +229,7 @@ class TrustFolderTests(unittest.TestCase):
         with (patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(root / "config")}),
               patch.object(driver, "_Terminal", side_effect=AssertionError("no trust dialog expected"))):
             self.assertFalse(driver.trust_workspace(str(root / "repos/laws")))
-            self.assertFalse(driver._workspace_trusted(str(root / "elsewhere")))
+            self.assertFalse(driver.workspace_trusted(str(root / "elsewhere")))
 
 
 class PicturesOnlyTests(unittest.TestCase):

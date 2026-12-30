@@ -1049,9 +1049,12 @@ def known_workspace(cwd, identity, *, account="a"):
                 return True
     except (OSError, ValueError, AttributeError):
         pass
-    return any(isinstance(row, dict) and row.get("cwd") == cwd and row.get("folder") == identity
-               and row.get("account", "a") == account
-               for row in launched().values())
+    if any(isinstance(row, dict) and row.get("cwd") == cwd and row.get("folder") == identity
+           and row.get("account", "a") == account
+           for row in launched().values()):
+        return True
+    # Claude keeps trust per account, but it is about what is in the folder: the user already said yes on another one.
+    return any(driver.workspace_trusted(cwd, other) for other in claude_profiles.configured() if other.id != account)
 
 
 def trust_workspace(cwd, identity, *, empty=False, account="a", profile=None):

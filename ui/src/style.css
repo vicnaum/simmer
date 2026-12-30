@@ -583,6 +583,9 @@ main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .new-fields { display: grid; gap: 10px; max-width: 720px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .new-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 10px 0; }
 #new-msg { overflow-wrap: anywhere; }
+.new-question { display: grid; gap: 5px; max-width: 720px; margin: 14px 0 0; padding: 11px 14px; border-radius: 8px;
+  border: 1px solid var(--accent); border-left-width: 4px; background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.new-question code { overflow-wrap: anywhere; }
 #new-msg.new-error { color: var(--bad); }
 .overview h3 { font-size: 13px; color: var(--mute); margin: 18px 0 6px; }
 .ovrow { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); cursor: pointer; align-items: center; }
