@@ -2147,7 +2147,7 @@ def api_send(body, *, command_only=False, session_only=False):
                 raise ValueError("Smart distill feedback accepts text.")
             distill_feedback(work, body.get("text"))
             return 200, {"ok": True}
-        fork = None if command_only or session_only or live_rec(sid) else agent_slim.successor(sid)
+        fork = None if command_only or session_only or live_rec(sid) else agent_slim.successor(sid) or newer_copy(sid)
         if not fork:
             resolve_transfer(sid)
             distill_guard(sid)
@@ -4071,9 +4071,32 @@ def slim_into_fork(sid, mode, keep, *, untouched=True):
     return fork
 
 
+def newer_copy(sid):
+    """The running session that already continues this closed one, else None. Its own forks don't count."""
+    live_by_sid = {}
+    for record in live():
+        live_by_sid.setdefault(record["sessionId"], []).append(record)
+    if not STORE or sid in live_by_sid:
+        return None
+    view = STORE.view(live=live_by_sid, candidates={sid, *live_by_sid}, paths=extra_transcripts())
+    branch = view.ids.get(sid, sid)
+    return next((other for other in live_by_sid
+                 if other not in view.abandoned and view.ids.get(other, other) == branch), None)
+
+
+def refuse_second_copy(sid):
+    """30 Dec 2026: an agent slimmed itself, and a minute later the page slimmed the closed original once more. Two
+    copies of one session ran: the older kept the chat name, the newer lacked what had been said since."""
+    newer = newer_copy(sid)
+    if newer:
+        raise ValueError(f"This session was already continued: it runs on as {newer[:8]}, under the same title in the "
+                         "list. Go on in that one. Nothing was changed.")
+
+
 @locked_session
 def api_slim_restart(body):
     sid, mode, keep = body.get("sid", ""), body.get("slim"), body.get("keep", 0)
+    refuse_second_copy(sid)
     choice = resume_cost_choice(body)
     result = restart_slim(sid, mode, keep, stop_work=body.get("stop_work") is True)
     agent_slim.supersede(sid, result["sid"])
@@ -4604,6 +4627,7 @@ def api_resume(body):
     path = transcript_of(sid)
     if not path:
         raise ValueError("no transcript for that session")
+    refuse_second_copy(sid)
     mode, choice = body.get("slim"), resume_cost_choice(body)
     if mode is not None and mode != "asis" and not slim.mode_ok(mode):
         raise ValueError("choose a resume mode")
@@ -6187,6 +6211,7 @@ def api_continue_account(body):
     mode = body.get("mode")
     if not slim.keep_ok(keep) or not (mode in (None, "asis") or slim.mode_ok(mode)):
         raise ValueError("Choose a Slim option and keep between 0 and 200 messages.")
+    refuse_second_copy(sid)
     stop_work = body.get("stop_work") is True
     target, source, path, target_job, rec, facts, head, cwd, folder = continue_context(body)
     revision = stat_key(path)
@@ -6367,6 +6392,7 @@ def api_restart(body):
     sid, job = body.get("sid"), body.get("job")
     if not isinstance(sid, str) or not re.fullmatch(r"[a-f0-9-]{36}", sid):
         raise ValueError("Choose a Claude session")
+    refuse_second_copy(sid)
     profile = session_profile(sid)
     if profile.id != body.get("account"):
         raise ValueError("This session's account changed. Refresh and retry.")

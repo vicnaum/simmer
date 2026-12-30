@@ -126,6 +126,39 @@ class AutoSlimTest(Sandboxed):
         self.assertRegex(server.AUTO_SLIM_BY, server.SLIM_BY)
 
 
+class NewerCopyTest(Sandboxed):
+    """A closed session that already runs on as a copy is not slimmed again (30 Dec 2026: two edeon-leads)."""
+
+    def setUp(self):
+        super().setUp()
+        self.running = [{"sessionId": FORK}]
+        self.enterContext(patch.object(server, "live", side_effect=lambda: self.running))
+        self.enterContext(patch.object(server, "extra_transcripts", return_value={}))
+        self.view = MagicMock(ids={FORK: SID, SID: SID, FORK2: FORK2}, abandoned=set())
+        self.enterContext(patch.object(server, "STORE")).view.return_value = self.view
+        self.enterContext(patch.object(server, "distill_guard"))
+        self.enterContext(patch.object(server, "resolve_transfer"))
+
+    def test_both_ways_of_the_page_refuse_and_change_nothing(self):
+        with patch.object(server, "restart_slim") as restart, patch.object(server, "slim_into_fork") as fork, \
+                patch.object(server, "transcript_of", return_value="/x.jsonl"), patch.object(server.skills_api, "require"):
+            for call in (server.api_slim_restart, server.api_resume):
+                with self.assertRaisesRegex(ValueError, FORK[:8]):
+                    call({"sid": SID, "slim": "strip", "keep": 10})
+            restart.assert_not_called()
+            fork.assert_not_called()
+
+    def test_running_sessions_and_sessions_of_their_own_are_no_newer_copy(self):
+        self.assertEqual(server.newer_copy(SID), FORK)
+        self.running = [{"sessionId": FORK2}]           # a fork the user made: its own branch
+        self.assertIsNone(server.newer_copy(SID))
+        self.running = [{"sessionId": SID}, {"sessionId": FORK}]
+        self.assertIsNone(server.newer_copy(SID))       # still running itself: slimming it is right
+        self.running = [{"sessionId": FORK}]
+        self.view.abandoned = {FORK}
+        self.assertIsNone(server.newer_copy(SID))
+
+
 class DuplicateForkTest(Sandboxed):
     def setUp(self):
         super().setUp()

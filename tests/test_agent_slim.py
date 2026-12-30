@@ -75,6 +75,35 @@ def row(sid=SID, **extra):
     return {"cli": "claude", "sid": sid, "key": sid, "agent": None, "title": "t", "name": None, "holders": 1, **extra}
 
 
+class ReplacedSessionTest(Sandboxed):
+    """A window still shows a session that was slimmed meanwhile (the lead slimmed itself while the user had its Slim
+    dialog open): acting on the old one started a second lead beside the first."""
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(server, "live_rec", return_value=None))
+        self.enterContext(patch.object(server, "newer_copy", side_effect={SID: FORK}.get))
+        self.enterContext(patch.object(server, "transcript_of", return_value=self.root / "t.jsonl"))
+        self.enterContext(patch.object(server, "distill_guard"))
+        self.enterContext(patch.object(server, "resolve_transfer"))
+        self.enterContext(patch.object(server.skills_api, "require"))
+
+    def test_nothing_is_started_beside_the_running_copy(self):
+        with (patch.object(server, "restart_slim") as slimmed, patch.object(server, "slim_into_fork") as forked,
+              patch.object(server, "resume_claude") as woken, patch.object(server, "continue_context") as moved):
+            for call, body in ((server.api_slim_restart, {"slim": "strip"}), (server.api_resume, {}),
+                               (server.api_resume, {"slim": "strip"}), (server.api_restart, {"job": "x", "account": "a"}),
+                               (server.api_continue_account, {"account": "b", "mode": "strip"})):
+                with self.subTest(call.__name__, **body), self.assertRaisesRegex(ValueError, "runs on as.*Nothing was changed"):
+                    call({"sid": SID, **body})
+        for mock in (slimmed, forked, woken, moved):
+            mock.assert_not_called()
+
+    def test_a_message_to_the_old_one_reaches_the_copy(self):
+        with patch.object(server, "_api_send", return_value=(200, {"ok": True})) as send:
+            server.api_send({"sid": SID, "text": "you fell asleep", "slim": "strip"})
+        self.assertEqual(send.call_args.args[0]["sid"], FORK)
+
+
 class RequestTest(Sandboxed):
     def setUp(self):
         super().setUp()
