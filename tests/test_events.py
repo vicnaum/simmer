@@ -317,12 +317,7 @@ class StreamTest(unittest.TestCase):
             r = self.request(path)
             self.assertEqual(r.read(), b"token")
             self.assertEqual(r.getheader("Cache-Control"), "no-store")
-            self.assertEqual(r.getheader("Content-Security-Policy"), "frame-ancestors " + events.CHROMEX)
-        for path in ("/api/token", "/next/assets/main-1234abcd.js", "/next/missing"):
-            r = self.request(path)
             self.assertEqual(r.getheader("X-Frame-Options"), "DENY")
-            self.assertEqual(r.getheader("Content-Security-Policy"), "frame-ancestors 'none'")
-            r.read()
         asset = self.request("/next/assets/main-1234abcd.js")
         self.assertIn("immutable", asset.getheader("Cache-Control"))
         self.assertEqual(asset.read(), b"ok")

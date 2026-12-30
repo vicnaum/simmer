@@ -7073,22 +7073,19 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 60          # a stalled connection can't hold a thread forever
     port = 8787
 
-    def common_headers(self, ctype, cache="no-store", framed_by=None):
+    def common_headers(self, ctype, cache="no-store"):
         self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith(("text", "application"))
                                                    else ""))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
-        if framed_by:
-            self.send_header("Content-Security-Policy", f"frame-ancestors {framed_by}")
-            return
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
 
-    def send(self, code, body, ctype="application/json", *, cache="no-store", framed_by=None):
+    def send(self, code, body, ctype="application/json", *, cache="no-store"):
         steps.finish(code, body)        # before the answer: the page may no longer be there to get it
         data = body if isinstance(body, bytes) else body.encode() if isinstance(body, str) else fastjson.dumps(body)
         self.send_response(code)
-        self.common_headers(ctype, cache, framed_by)
+        self.common_headers(ctype, cache)
         self.send_header("Content-Length", str(len(data)))
         try:
             self.end_headers()
@@ -7142,8 +7139,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "bad host"})
         try:
             if u.path in ("/", "/index.html", "/next") or u.path.startswith("/next/"):
-                # Opening it from anywhere is fine. Other sites can neither read nor frame it;
-                # only the chromex extension may show it, in Chrome's side panel.
+                # Opening it from anywhere is fine. Other sites can neither read nor frame it.
                 return events.serve_ui(self, u.path if u.path.startswith("/next") else "/next", TOKEN)
             if u.path in ("/api/events", "/api/branch-cost", "/api/search") or (
                     u.path == "/api/transcript" and "around" in q):
