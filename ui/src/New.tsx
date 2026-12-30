@@ -33,23 +33,6 @@ function allowance(meter: Meter | null | undefined, now: number) {
 let draft = { name: '', prompt: '' }
 
 type Started = ResponseInfo & { job?: string; first_turn?: { status: string }; created_folder?: string }
-/** A choice other than the default one can become the default right here. */
-function MakeDefault({ agent }: { agent: string }) {
-  const current = useStore((st) => defaultAgent(st.data))
-  const several = useStore((st) => agentsOf(st.data?.usage).length > 2)
-  const [error, fail] = useState('')
-  if (agent === current) return null
-  return (
-    <span className="small">
-      <button type="button" className="link" data-tip="New sessions start on this from now on"
-        onClick={() => { fail(''); post('new-defaults', { agent }).catch((e) => fail(failure(e))) }}>
-        Always start on {agentName(agent, several)}
-      </button>
-      {error && <span className="new-error"> {error}</span>}
-    </span>
-  )
-}
-
 export function New({ folder, quick: short = false }: { folder: string; quick?: boolean }) {
   // "More options" turns the quick form into the full one.
   const [quick, shorten] = useState(short)
@@ -87,6 +70,15 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
   const [error, failed] = useState(false),
     [trust, ask] = useState<ResponseInfo['trust']>()
   const lock = useRef(false)
+  // The default was changed at the usage meters while this form is open.
+  const before = useRef(usualAgent)
+  useEffect(() => {
+    if (before.current === usualAgent || lock.current) return
+    before.current = usualAgent
+    ask(undefined); offer(false); note(''); setPermission(''); pick('')
+    agent(usualAgent === 'codex' ? 'codex' : 'claude')
+    if (usualAgent !== 'codex') choose(usualAgent)
+  }, [usualAgent])
   const [checking, check] = useState<{ before: Set<string>; cwd: string; name: string }>()
   useEffect(() => {
     if (!checking && !result) return
@@ -360,7 +352,6 @@ export function New({ folder, quick: short = false }: { folder: string; quick?: 
             )}
           </div>
           </>}
-          <MakeDefault agent={cli === 'codex' ? 'codex' : account} />
         </fieldset>
           <div className="new-actions">
             <button disabled={blocked || busy} className="primary" data-tip={missing ? 'Create this folder before starting the conversation' : 'Start with the selected folder, provider, and settings'} id={missing ? 'new-create' : 'new-start'}>

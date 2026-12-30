@@ -12,6 +12,8 @@ import { AskCount, QuietDot, SessionRow } from './Row'
 import { openCount, useAsks } from './questions'
 import type { Entry } from './plan'
 import { useLayoutWorker } from './useLayoutWorker'
+import { post } from './actions'
+import { defaultAgent } from './newDefaults'
 
 const Stats = memo(function Stats() {
   const data = useStore((s) => s.data)
@@ -46,6 +48,29 @@ const Stats = memo(function Stats() {
     </span>
   )
 })
+/** The name of a meter chooses what new sessions start on. */
+function DefaultAgent({ id, name }: { id: string; name: string }) {
+  const chosen = useStore((st) => defaultAgent(st.data)) === id
+  const [state, set] = useState<'busy' | 'failed' | ''>('')
+  return (
+    <button
+      type="button"
+      className="uname"
+      aria-pressed={chosen}
+      disabled={state === 'busy'}
+      data-tip={state === 'failed' ? 'That didn’t work. Click to try again' : chosen ? 'New sessions start on ' + name : 'Start new sessions on ' + name}
+      onClick={() => {
+        if (chosen) return
+        set('busy')
+        post('new-defaults', { agent: id }).then(() => set(''), () => set('failed'))
+      }}
+    >
+      <i aria-hidden="true" />
+      {name}
+      {state === 'failed' && ' !'}
+    </button>
+  )
+}
 function Usage() {
   const selected = useStore((st) => st.selected)
   const enabled = useStore((st) => st.data?.usage_period)
@@ -60,7 +85,7 @@ function Usage() {
           const meter = meters[provider]
           const url = '#usage/' + provider
           const five = provider.startsWith('claude-') && meter?.five_hour != null ? (
-            <div className="usub">5-hour {Math.round(meter.five_hour)}%{meter.five_resets ? ' · resets in ' + dur(meter.five_resets - time) : ''}</div>
+            <span className="usub">5-hour {Math.round(meter.five_hour)}%{meter.five_resets ? ' · resets in ' + dur(meter.five_resets - time) : ''}</span>
           ) : null
           const link = enabled
             ? {
@@ -74,54 +99,46 @@ function Usage() {
                 },
               }
             : {}
-          if (meter?.week == null)
-            return (
-              <Fragment key={name}>
-                <Tag {...link} className="urow">
-                  <span className="un">{name}</span>
-                  <span className="hint">no data yet</span>
-                </Tag>
-                {five}
-              </Fragment>
-            )
-          const pct = Math.round(meter.week),
-            resets = meter.resets
+          const used = meter?.week ?? null
+          const pct = Math.round(used ?? 0),
+            resets = meter?.resets
           const week = provider === 'codex' ? null : planWeek(accountOf(provider))
-          const pace = weeklyPace(meter.week, resets, time)
-          const credits = meter.reset_credits || 0
+          const pace = used != null ? weeklyPace(used, resets ?? 0, time) : null
+          const credits = meter?.reset_credits || 0
           return (
-            <Fragment key={name}>
-              <Tag
-                {...link}
-                className="urow"
-                data-tip={enabled ? 'Open ' + name + ' weekly usage report' : 'Weekly plan usage'}
-              >
-                <span className="un">{name}</span>
-                <span className="ubar" data-tip={pct + '% of the weekly plan used' + (week != null
-                  ? ' ($' + (meter.week * week / 100).toFixed(2) + ' of $' + week.toFixed(2) + ')' : '')}>
-                  <i className={lvl(pct)} style={{ width: pct + '%' }} />
-                </span>
-                <span className="up">{pct}%</span>
-                {pace != null && (
-                  <span data-tip="Usage pace compared to elapsed time in the weekly period" className={'pace ' + (pace > 1.25 ? 'red' : pace > 1 ? 'yellow' : 'green')}>
-                    ×{pace.toFixed(2)}
+            <div className="umeter" key={name}>
+              <DefaultAgent id={provider === 'codex' ? 'codex' : accountOf(provider)} name={name} />
+              <Tag {...link} className="ureport" aria-label={enabled ? name + ' weekly usage report' : undefined}
+                data-tip={enabled ? 'Open ' + name + ' weekly usage report' : 'Weekly plan usage'}>
+                {used == null || !meter ? <span className="hint">no data yet</span> : <>
+                  <span className="urow">
+                    <span className="ubar" data-tip={pct + '% of the weekly plan used' + (week != null
+                      ? ' ($' + (used * week / 100).toFixed(2) + ' of $' + week.toFixed(2) + ')' : '')}>
+                      <i className={lvl(pct)} style={{ width: pct + '%' }} />
+                    </span>
+                    <span className="up">{pct}%</span>
+                    {pace != null && (
+                      <span data-tip="Usage pace compared to elapsed time in the weekly period" className={'pace ' + (pace > 1.25 ? 'red' : pace > 1 ? 'yellow' : 'green')}>
+                        ×{pace.toFixed(2)}
+                      </span>
+                    )}
                   </span>
-                )}
+                  <span className="usub">
+                    resets in {resets ? dur(resets - time) : '?'}
+                    {credits > 0 && (
+                      <>
+                        {' '}
+                        · {credits} reset{credits > 1 ? 's' : ''}
+                        {meter.next_credit_expires
+                          ? ' (1 expires in ' + dur(meter.next_credit_expires - time) + ')'
+                          : ''}
+                      </>
+                    )}
+                  </span>
+                </>}
+                {five}
               </Tag>
-              <div className="usub">
-                resets in {resets ? dur(resets - time) : '?'}
-                {credits > 0 && (
-                  <>
-                    {' '}
-                    · {credits} reset{credits > 1 ? 's' : ''}
-                    {meter.next_credit_expires
-                      ? ' (1 expires in ' + dur(meter.next_credit_expires - time) + ')'
-                      : ''}
-                  </>
-                )}
-              </div>
-              {five}
-            </Fragment>
+            </div>
           )
         })}
     </div>

@@ -188,16 +188,23 @@ aside.resorting .item, aside.resorting .proj { will-change: transform; }
 .pst .dot { width: 7px; height: 7px; }
 .pst.warmt { color: var(--side-warm-text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .usage { border-top: 1px solid var(--line); padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 2px; }
-.urow { display: grid; grid-template-columns: 58px 1fr auto auto; gap: 8px; align-items: center; font-size: 12px;
-  margin-top: 4px; color: inherit; text-decoration: none; border-radius: 3px; }
-.urow:hover .un, .urow[aria-current] .un { text-decoration: underline; text-underline-offset: 3px; }
-.urow:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.urow .un { font-weight: 600; }
+.umeter { display: grid; grid-template-columns: 78px 1fr; gap: 6px; align-items: start; font-size: 12px; }
+.uname { display: flex; align-items: center; gap: 5px; border: 0; background: none; padding: 3px 4px 3px 0; color: inherit;
+  font: inherit; font-weight: 600; text-align: left; white-space: nowrap; cursor: pointer; border-radius: 5px; }
+.uname i { flex: none; box-sizing: border-box; width: 11px; height: 11px; border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--ink) 35%, transparent); }
+.uname:hover i { border-color: var(--accent); }
+.uname[aria-pressed=true] { color: var(--accent); cursor: default; }
+.uname[aria-pressed=true] i { border: 3.5px solid var(--accent); }
+.ureport { display: block; min-width: 0; padding: 3px 4px; color: inherit; text-decoration: none; border-radius: 5px; }
+a.ureport:hover, a.ureport[aria-current] { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.uname:focus-visible, .ureport:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.urow { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; }
 .ubar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 10%, transparent); overflow: hidden; }
 .ubar i { display: block; height: 100%; }
 .urow .up { font-variant-numeric: tabular-nums; }
 .urow .pace { font-weight: 600; font-variant-numeric: tabular-nums; }
-.usub { font-size: 11px; color: var(--side-text); padding-left: 66px; }
+.usub { display: block; font-size: 11px; color: var(--side-text); }
 .sbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; font-size: 12px; color: var(--mute); margin-top: 8px; }
 .sfacts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
 .dock-fact { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
